@@ -1,0 +1,29 @@
+# fly.toml — CuidaGo standalone (Fly.io)
+# Deploy: flyctl auth login && flyctl volumes create cuidago_data --size 3 --region gru && flyctl deploy
+# The volume persists data/data.json across restarts (see DEPLOY.md).
+app = "cuidago"
+primary_region = "gru"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  CUIDAGO_DATA = "/data/data.json"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[mounts]]
+  source = "cuidago_data"
+  destination = "/data"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory_mb = 256

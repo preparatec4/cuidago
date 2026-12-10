@@ -1,0 +1,1036 @@
+/* CuidaGo — vanilla JS SPA. All API calls same-origin /api/... with Bearer token in localStorage 'cuidago_token'. */
+'use strict';
+const A = {
+  token: localStorage.getItem('cuidago_token') || null,
+  user: null,
+  screen: 'role',       // role | auth | app | order | chat
+  authRole: 'family',   // family | caregiver | manager
+  authMode: 'login',    // login | register | forgot
+  tab: 'home',
+  settings: null,
+  ads: [],
+  orders: [],
+  mine: [],
+  messages: [],
+  inbox: [],
+  wallet: null,
+  prime: null,
+  certInfo: null,
+  manager: { people: [], finances: null, ads: [], alerts: [] },
+  orderForm: { place: 'home', duration: 12, level: null, paymentMethod: 'pix' },
+  currentOrder: null,
+  currentChat: null,
+  primeTab: 'tools',
+  primeLib: [], primeChecklist: [],
+  err: '', msg: '',
+  audioUnlocked: false,
+  audioCtx: null,
+  alertTimer: null,
+  alertedOrderIds: new Set(),
+  pollTimer: null,
+  tickTimer: null,
+  lastGps: null,
+  gpsDist: null,
+  managerSetupNeeded: false,
+};
+
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const BRL = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+const dt = iso => { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
+const hm = iso => { if (!iso) return '—'; return new Date(iso).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
+function fmtLeft(ms){ if (ms == null) return '—'; if (ms <= 0) return '00:00:00'; const s = Math.floor(ms/1000); const h = String(Math.floor(s/3600)).padStart(2,'0'), m = String(Math.floor(s%3600/60)).padStart(2,'0'), ss = String(s%60).padStart(2,'0'); return h+':'+m+':'+ss; }
+function haversineKm(a, b, c, d){ const R=6371, r=x=>x*Math.PI/180; const dLa=r(c-a), dLo=r(d-b); const x=Math.sin(dLa/2)**2 + Math.cos(r(a))*Math.cos(r(c))*Math.sin(dLo/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
+function fileToDataURL(file){ return new Promise((res, rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+const moneyNote = '<div class="money-note">Atenção: a movimentação de dinheiro real ainda não está ativa — os valores aparecem apenas na carteira dentro do app.</div>';
+
+/* ---------- API ---------- */
+async function api(method, path, body){
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (A.token) opts.headers['Authorization'] = 'Bearer ' + A.token;
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch('/api' + path, opts);
+  let data = null;
+  try { data = await res.json(); } catch(e) { data = null; }
+  if (!res.ok) { const err = new Error((data && (data.message || data.error)) || ('Erro ' + res.status)); err.status = res.status; err.data = data; throw err; }
+  return data;
+}
+function saveToken(t){ A.token = t; if (t) localStorage.setItem('cuidago_token', t); else localStorage.removeItem('cuidago_token'); }
+
+/* ---------- app shell ---------- */
+function setTabbar(){
+  const bar = $('#tabbar');
+  if (!A.user) { bar.classList.add('hidden'); bar.innerHTML=''; $('#btn-logout').classList.add('hidden'); $('#top-role').classList.add('hidden'); return; }
+  $('#btn-logout').classList.remove('hidden');
+  const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
+  roleEl.textContent = A.user.role === 'family' ? 'Família' : A.user.role === 'caregiver' ? 'Cuidador(a)' : 'Gestora';
+  const tabs = A.user.role === 'family'
+    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    : A.user.role === 'caregiver'
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['prime','Plantão Prime','✦'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    : [['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
+  bar.classList.remove('hidden');
+  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
+}
+A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); };
+A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
+A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render(); };
+A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
+
+/* ---------- render ---------- */
+function render(){
+  setTabbar();
+  const app = $('#app');
+  if (A.screen === 'role') { app.innerHTML = viewRole(); return; }
+  if (A.screen === 'auth') { app.innerHTML = viewAuth(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = viewOrderDetail(); wireOrderTimers(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = viewChat(); return; }
+  if (!A.user) { app.innerHTML = viewRole(); return; }
+  if (A.user.role === 'family') app.innerHTML = viewFamily();
+  else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
+  else app.innerHTML = viewManager();
+}
+function banner(){
+  let h = '';
+  if (A.err) h += `<div class="err">${esc(A.err)}</div>`;
+  if (A.msg) h += `<div class="ok">${esc(A.msg)}</div>`;
+  return h;
+}
+function adsStrip(){
+  if (!A.ads.length) return '';
+  return `<h3>Anúncios</h3><div class="ads-strip">` + A.ads.map(ad =>
+    `<div class="ad-card"><div class="ad-logo" style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.initials||(ad.name||'C').slice(0,2).toUpperCase())}</div><h4>${esc(ad.name)}</h4><p>${esc(ad.description||'')}</p><button style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.buttonText||'Ver oferta')}</button></div>`).join('') + `</div>`;
+}
+function statusPill(st){
+  const map = { pending:['grey','Pendente'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
+  const m = map[st] || ['grey', st];
+  return `<span class="pill ${m[0]}">${m[1]}</span>`;
+}
+const levelLabel = l => ({independente:'Independente', semi:'Semi-dependente', dependente:'Dependente'})[l] || l || '—';
+const placeLabel = p => p === 'hospital' ? 'Hospital' : 'Em casa';
+
+/* ---------- role chooser ---------- */
+function viewRole(){
+  return `<h1>Bem-vindo(a) ao CuidaGo</h1>
+  <p class="muted">Cuidador de idosos quando você precisa. Escolha como você vai entrar:</p>
+  <div class="role-grid">
+    <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou família</h2><p>Peça um(a) cuidador(a) para casa ou hospital.</p></button>
+    <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
+    <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Preços, finanças, anúncios, alertas e pessoas.</p></button>
+  </div>`;
+}
+
+/* ---------- auth ---------- */
+function viewAuth(){
+  const role = A.authRole, mode = A.authMode;
+  const title = role==='family' ? 'Família' : role==='caregiver' ? 'Cuidador(a)' : 'Gestora';
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
+  if (role === 'manager') {
+    h += `<p class="muted">${A.managerSetupNeeded ? 'Primeiro acesso: crie a conta da Gestora.' : 'Entre com o e-mail e a senha da Gestora.'}</p>
+    <form onsubmit="return A.submitManagerAuth(event)">
+      <label>Nome ${A.managerSetupNeeded?'(primeiro acesso)':''}</label>
+      ${A.managerSetupNeeded?'<input name="name" required placeholder="Seu nome">':''}
+      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
+      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="••••••••">
+      <button class="btn btn-blue" type="submit">${A.managerSetupNeeded?'Criar conta da Gestora':'Entrar'}</button>
+    </form>`;
+    return h;
+  }
+  if (mode === 'login') {
+    h += `<form onsubmit="return A.submitLogin(event)">
+      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
+      <label>Senha</label><input name="password" type="password" required placeholder="••••••••">
+      <button class="btn btn-blue" type="submit">Entrar</button>
+    </form>
+    <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
+    <button class="btn btn-ghost" onclick="A.setAuthMode('forgot')">Esqueci minha senha</button>`;
+  } else if (mode === 'forgot') {
+    h += `<p class="muted">Informe seu e-mail. O código de recuperação aparece na tela (demonstração — nenhum e-mail é enviado).</p>
+    <form onsubmit="return A.submitForgot(event)">
+      <label>E-mail</label><input name="email" type="email" required>
+      <button class="btn btn-blue" type="submit">Enviar código</button>
+    </form>
+    <div id="forgot-code"></div>
+    <form onsubmit="return A.submitReset(event)" class="hidden" id="reset-form">
+      <label>Código</label><input name="code" required placeholder="Código recebido">
+      <label>Nova senha</label><input name="newPassword" type="password" required minlength="4">
+      <button class="btn btn-green" type="submit">Redefinir senha</button>
+    </form>
+    <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login</button>`;
+  } else {
+    h += `<form onsubmit="return A.submitRegister(event)" id="reg-form">
+      <label>Nome completo</label><input name="name" required placeholder="Seu nome completo">
+      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
+      <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
+      <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
+      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
+      ${role==='caregiver' ? `
+      <label>Há quanto tempo você cuida de idosos?</label>
+      <select name="experienceYears" required>
+        <option value="">Selecione…</option>
+        <option value="0">Menos de 1 ano</option><option value="1">1 ano</option><option value="2">2 anos</option>
+        <option value="3">3 anos</option><option value="5">5 anos</option><option value="8">8 anos</option>
+        <option value="10">10 anos ou mais</option>
+      </select>
+      <label>Foto do certificado de cuidador(a) <span class="pill red">obrigatória</span></label>
+      <input name="certPhoto" type="file" accept="image/*" required>
+      <p class="small muted">Envie uma foto legível do seu certificado. Sem ela o cadastro não é concluído. Não pedimos data de validade do certificado.</p>
+      <label>Foto de perfil (opcional)</label>
+      <input name="photo" type="file" accept="image/*">`
+      : `
+      <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
+      <input name="docPhoto" type="file" accept="image/*" required>
+      <p class="small muted">Envie uma foto legível do seu documento com foto.</p>`}
+      <button class="btn btn-blue" type="submit">Criar conta</button>
+    </form>
+    <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Já tenho conta — Entrar</button>`;
+  }
+  return h;
+}
+A.setAuthMode = function(m){ A.authMode=m; A.err=''; A.msg=''; render(); };
+async function afterLogin(data){
+  saveToken(data.token);
+  A.user = data.user;
+  A.screen = 'app'; A.tab = 'home'; A.err=''; A.msg='';
+  await loadCommon();
+  startPolling();
+  render();
+}
+A.submitLogin = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  try { const data = await api('POST','/auth/login',{email:f.get('email'),password:f.get('password')}); await afterLogin(data); }
+  catch(e){ A.err = e.message; render(); }
+  return false;
+};
+A.submitRegister = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password') };
+  try {
+    if (A.authRole === 'caregiver') {
+      const cert = f.get('certPhoto');
+      if (!cert || !cert.size) throw new Error('Envie a foto do seu certificado para concluir o cadastro.');
+      body.certPhoto = await fileToDataURL(cert);
+      body.experienceYears = Number(f.get('experienceYears'));
+      const photo = f.get('photo');
+      if (photo && photo.size) body.photo = await fileToDataURL(photo);
+    } else {
+      const doc = f.get('docPhoto');
+      if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
+      body.docPhoto = await fileToDataURL(doc);
+    }
+    const data = await api('POST','/auth/register', body);
+    await afterLogin(data);
+    if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado está em conferência pela Gestora.';
+  } catch(e){ A.err = e.message; render(); }
+  return false;
+};
+A.submitForgot = async function(ev){
+  ev.preventDefault(); A.err='';
+  const f = new FormData(ev.target);
+  try {
+    const data = await api('POST','/auth/forgot',{email:f.get('email')});
+    A.forgotEmail = f.get('email');
+    const box = $('#forgot-code');
+    if (box) box.innerHTML = `<div class="ok">Seu código de recuperação é: <b style="font-size:20px">${esc(data.code||'')}</b><br><span class="small">Demonstração: o código aparece aqui porque nenhum e-mail é enviado.</span></div>`;
+    const rf = $('#reset-form'); if (rf) rf.classList.remove('hidden');
+  } catch(e){ A.err = e.message; render(); }
+  return false;
+};
+A.submitReset = async function(ev){
+  ev.preventDefault(); A.err='';
+  const f = new FormData(ev.target);
+  try { await api('POST','/auth/reset',{email: A.forgotEmail, code:f.get('code'), newPassword:f.get('newPassword')}); A.msg='Senha redefinida. Faça login.'; A.authMode='login'; render(); }
+  catch(e){ A.err = e.message; render(); }
+  return false;
+};
+A.submitManagerAuth = async function(ev){
+  ev.preventDefault(); A.err='';
+  const f = new FormData(ev.target);
+  try {
+    let data;
+    if (A.managerSetupNeeded) data = await api('POST','/manager/setup',{email:f.get('email'),password:f.get('password'),name:f.get('name')});
+    else data = await api('POST','/manager/login',{email:f.get('email'),password:f.get('password')});
+    await afterLogin(data);
+  } catch(e){
+    if (e.status === 409) { A.managerSetupNeeded = false; A.err = 'Já existe uma Gestora cadastrada. Faça login.'; }
+    else A.err = e.message;
+    render();
+  }
+  return false;
+};
+
+/* ---------- common loads / polling ---------- */
+async function loadCommon(){
+  try { A.settings = await api('GET','/settings'); } catch(e){}
+  try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
+  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} }
+  if (A.user && A.user.role === 'caregiver') {
+    try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){}
+    try { A.orders = await api('GET','/orders/available'); } catch(e){}
+    try { A.mine = await api('GET','/orders/mine'); } catch(e){}
+    try { A.wallet = await api('GET','/wallet'); } catch(e){}
+    try { A.prime = await api('GET','/prime/status'); } catch(e){}
+    try { A.inbox = await api('GET','/messages'); } catch(e){}
+    try { const al = await api('GET','/alerts'); A.alerts = al.alerts || al || []; } catch(e){ A.alerts = []; }
+  }
+  if (A.user && A.user.role === 'manager') {
+    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+    try { A.manager.finances = await api('GET','/manager/finances'); } catch(e){}
+    try { A.manager.ads = await api('GET','/manager/ads'); } catch(e){}
+    try { A.manager.orders = await api('GET','/manager/orders'); } catch(e){}
+  }
+}
+function startPolling(){
+  stopPolling();
+  A.pollTimer = setInterval(pollOnce, 4000);
+  A.tickTimer = setInterval(()=>{ document.querySelectorAll('[data-countdown]').forEach(el=>{ const end = Number(el.dataset.countdown); el.textContent = fmtLeft(end - Date.now()); }); }, 1000);
+}
+function stopPolling(){ if (A.pollTimer) clearInterval(A.pollTimer); if (A.tickTimer) clearInterval(A.tickTimer); A.pollTimer = A.tickTimer = null; }
+async function pollOnce(){
+  if (!A.user || !A.token) return;
+  try {
+    if (A.user.role === 'caregiver') {
+      const avail = await api('GET','/orders/available');
+      const prev = new Set(A.orders.map(o=>o.id));
+      A.orders = avail;
+      avail.forEach(o => { if (!prev.has(o.id) && !A.alertedOrderIds.has(o.id)) A.alertedOrderIds.add(o.id); });
+      if (A.certInfo) { try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){} }
+      if (A.screen==='app' && A.tab==='home') render();
+      if (A.screen==='app' && A.tab==='agenda') render();
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
+      maybeAlert();
+    } else if (A.user.role === 'family') {
+      const mine = await api('GET','/orders/mine');
+      const changed = JSON.stringify(mine.map(o=>o.id+o.status)) !== JSON.stringify(A.mine.map(o=>o.id+o.status));
+      A.mine = mine;
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
+      else if (changed && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
+      if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); render(); }
+    }
+  } catch(e){ /* polling silencioso; token expirado volta ao login na próxima ação */ }
+}
+
+/* ---------- caregiver voice/beep alert ---------- */
+function unlockAudio(){
+  try {
+    if (!A.audioCtx) A.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (A.audioCtx.state === 'suspended') A.audioCtx.resume();
+    A.audioUnlocked = true;
+  } catch(e){}
+  render();
+}
+function playBeep(){
+  if (!A.audioCtx) return;
+  try {
+    const t = A.audioCtx.currentTime;
+    [0, .18, .36].forEach((off,i)=>{
+      const o = A.audioCtx.createOscillator(), g = A.audioCtx.createGain();
+      o.type='sine'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, t+off); g.gain.exponentialRampToValueAtTime(0.5, t+off+0.02); g.gain.exponentialRampToValueAtTime(0.0001, t+off+0.16);
+      o.connect(g); g.connect(A.audioCtx.destination); o.start(t+off); o.stop(t+off+0.18);
+    });
+  } catch(e){}
+}
+function speakAlert(){
+  try {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance('Preciso de cuidador');
+    u.lang = 'pt-BR'; u.rate = 1; u.volume = 1;
+    window.speechSynthesis.speak(u);
+  } catch(e){}
+}
+function maybeAlert(){
+  const online = A.certInfo && A.certInfo.online;
+  const hasNew = A.orders && A.orders.length > 0;
+  const active = online && hasNew && A.user && A.user.role==='caregiver';
+  if (active) {
+    if (!A.alertTimer) {
+      const fire = () => { if (A.audioUnlocked) { playBeep(); speakAlert(); } };
+      fire();
+      A.alertTimer = setInterval(()=>{
+        const still = A.orders && A.orders.length>0 && A.certInfo && A.certInfo.online;
+        if (!still) { stopAlert(); return; }
+        fire();
+      }, 3200);
+    }
+  } else stopAlert();
+}
+function stopAlert(){ if (A.alertTimer) clearInterval(A.alertTimer); A.alertTimer = null; try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch(e){} }
+
+/* ---------- family views ---------- */
+function viewFamily(){
+  if (A.tab==='order') return viewOrderForm();
+  if (A.tab==='reports') return viewFamilyReports();
+  if (A.tab==='messages') return viewMessagesList();
+  if (A.tab==='account') return viewFamilyAccount();
+  return viewFamilyHome();
+}
+function activeOrders(){ return A.mine.filter(o=>['pending','accepted','arrived','in_progress'].includes(o.status)); }
+function viewFamilyHome(){
+  const act = activeOrders();
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${banner()}${adsStrip()}`;
+  h += `<h2>Pedidos ativos</h2>`;
+  if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Pedir cuidador</b> abaixo para solicitar.</div>`;
+  act.forEach(o => { h += orderCard(o, true); });
+  const done = A.mine.filter(o=>o.status==='completed');
+  if (done.length) { h += `<h2>Últimos concluídos</h2>`; done.slice(0,3).forEach(o => { h += orderCard(o, true); }); }
+  return h;
+}
+function orderCard(o, clickable){
+  const click = clickable ? `onclick="A.openOrder('${o.id}')"` : '';
+  const style = clickable ? 'style="cursor:pointer"' : '';
+  return `<div class="order-card" ${click} ${style}>
+    <h3>${placeLabel(o.place)} ${o.level? '· '+levelLabel(o.level):''} · ${o.duration}h ${statusPill(o.status)}</h3>
+    <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')} · ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
+    <div class="meta">📅 ${dt(o.createdAt)} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
+    <div class="price-big">${BRL(o.total)}</div>
+  </div>`;
+}
+A.openOrder = async function(id){
+  try { A.currentOrder = await api('GET','/orders/'+id); A.screen='order'; render(); }
+  catch(e){ A.err = e.message; render(); }
+};
+A.backToApp = function(){ A.screen='app'; A.currentOrder=null; A.currentChat=null; render(); };
+
+function priceFor(place, level, dur){
+  if (!A.settings) return null;
+  if (place==='hospital') return dur===12 ? A.settings.hospital.h12 : A.settings.hospital.h24;
+  const l = A.settings.home[level]; if (!l) return null;
+  return dur===12 ? l.h12 : l.h24;
+}
+function viewOrderForm(){
+  const f = A.orderForm, s = A.settings;
+  let h = `<h1>Pedir cuidador</h1>${banner()}`;
+  h += `<div class="seg" role="tablist">
+    <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">Em casa</button>
+    <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">Hospital</button>
+  </div>`;
+  h += `<label>Duração do plantão</label>
+  <div class="seg">
+    <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)">12 horas</button>
+    <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)">24 horas</button>
+  </div>`;
+  if (f.place==='home') {
+    const levels = [['independente','Independente','Consegue se virar sozinho(a) na maior parte do tempo; precisa de companhia, ajuda leve e supervisão.'],['semi','Semi-dependente','Precisa de ajuda para banho, vestir-se, andar ou se alimentar em parte do dia.'],['dependente','Dependente','Precisa de ajuda total: banho, alimentação, locomoção e cuidados constantes.']];
+    h += `<label>Como está o(a) idoso(a)? Toque em uma opção:</label><div class="levels">` + levels.map(([k,t,d])=>{
+      const p = priceFor('home', k, f.duration);
+      return `<button type="button" class="level-card ${f.level===k?'sel':''}" onclick="A.setLevel('${k}')"><h3>${t}</h3><p>${d}</p><span class="price">${p!=null?BRL(p)+' · '+f.duration+'h':'—'}</span></button>`;
+    }).join('') + `</div>`;
+  } else {
+    const p = priceFor('hospital', null, f.duration);
+    h += `<div class="card"><h3>Plantão no hospital</h3><p class="muted">No hospital o valor é fixo — há uma equipe no local e não há níveis de dependência.</p><div class="price-big">${p!=null?BRL(p)+' · '+f.duration+'h':'—'}</div></div>
+    <label>Nome do hospital</label><input id="of-hosp-name" required placeholder="Ex.: Hospital Santa Rita">
+    <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar"></div></div>
+    <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305">`;
+  }
+  h += `<h2>Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do hospital'}</h2>
+  <p class="small muted">Digite o endereço — não usamos só o GPS, pois quem pede pode não estar no local.</p>
+  <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores">
+  <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro"></div></div>
+  <label>Cidade</label><input id="of-city" required value="Contagem" placeholder="Contagem">
+  <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Usar minha localização (GPS)</button>
+  <div id="gps-note" class="small muted">${A.lastGps ? 'GPS capturado: ' + A.lastGps.lat.toFixed(5) + ', ' + A.lastGps.lng.toFixed(5) : ''}</div>
+  <h2>Quem vai receber o cuidado</h2>
+  <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria">
+  <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78"></div></div>
+  <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h, prefere banho de manhã…"></textarea>
+  <h2>Pagamento</h2>
+  <div class="seg">
+    <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
+    <button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button>
+  </div>
+  <p class="small muted">Não aceitamos dinheiro em espécie.</p>
+  ${moneyNote}
+  <div class="sticky-cta"><button class="btn btn-red" onclick="A.submitOrder()">Pedir cuidador agora${f.place==='home' && f.level ? ' · ' + BRL(priceFor('home', f.level, f.duration)) : f.place==='hospital' ? ' · ' + BRL(priceFor('hospital', null, f.duration)) : ''}</button></div>`;
+  return h;
+}
+A.setPlace = function(p){ A.orderForm.place=p; render(); };
+A.setDuration = function(d){ A.orderForm.duration=d; render(); };
+A.setLevel = function(l){ A.orderForm.level=l; render(); };
+A.setPay = function(m){ A.orderForm.paymentMethod=m; render(); };
+A.useMyLocation = function(){
+  if (!navigator.geolocation) { A.err='Seu aparelho não suporta GPS.'; render(); return; }
+  navigator.geolocation.getCurrentPosition(pos=>{
+    A.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    A.msg='Localização capturada. Confira e complete o endereço digitado.';
+    render();
+  }, ()=>{ A.err='Não foi possível obter sua localização. Digite o endereço manualmente.'; render(); }, {enableHighAccuracy:true, timeout:10000});
+};
+A.submitOrder = async function(){
+  const f = A.orderForm;
+  const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  const street=val('of-street'), number=val('of-number'), neighborhood=val('of-neighborhood'), city=val('of-city'), elderName=val('of-elder-name');
+  if (f.place==='home' && !f.level) { A.err='Escolha o nível de dependência do(a) idoso(a).'; render(); return; }
+  if (!street || !number || !neighborhood || !city) { A.err='Preencha o endereço completo (rua, número, bairro e cidade).'; render(); return; }
+  if (!elderName) { A.err='Informe o nome do(a) idoso(a).'; render(); return; }
+  const body = { place: f.place, duration: f.duration, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
+  if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
+  if (A.lastGps) { body.lat = A.lastGps.lat; body.lng = A.lastGps.lng; }
+  try {
+    const o = await api('POST','/orders', body);
+    A.msg = 'Pedido enviado! Um(a) cuidador(a) será avisado(a).';
+    A.mine = await api('GET','/orders/mine');
+    A.currentOrder = o; A.screen='order'; A.tab='home'; render();
+  } catch(e){ A.err = e.message; render(); }
+};
+function viewFamilyReports(){
+  const done = A.mine.filter(o=>o.status==='completed');
+  let h = `<h1>Relatórios</h1>${banner()}${moneyNote}`;
+  if (!done.length) return h + `<div class="empty">Nenhum plantão concluído ainda.</div>`;
+  done.forEach(o=>{
+    h += `<div class="order-card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
+    <div class="meta">👵 ${esc(o.elder && o.elder.name || '')} · ${dt(o.completedAt||o.endsAt)}</div>
+    ${o.report ? `<p><b>Relatório:</b> ${esc(o.report.descricao||'')}</p><p class="small muted">Medicação: ${esc(o.report.medicacao||'—')} · Alimentação: ${esc(o.report.alimentacao||'—')} · Higiene: ${esc(o.report.higiene||'—')} · Humor/sono: ${esc(o.report.humorSono||'—')} · Ocorrências: ${esc(o.report.ocorrencias||'—')}</p>` : '<p class="muted small">Sem relatório registrado.</p>'}
+    ${o.vitals && o.vitals.length ? `<h3>Sinais vitais</h3>` + o.vitals.map(v=>`<div class="kv"><span>${dt(v.at)}</span><span>PA ${esc(v.pressao||'—')} · FC ${esc(v.freqCardiaca||'—')} · T ${esc(v.temperatura||'—')}°C · Sat ${esc(v.saturacao||'—')}% · Glic ${esc(v.glicemia||'—')} · FR ${esc(v.freqRespiratoria||'—')}</span></div>`).join('') : ''}
+    ${o.endedEarly ? `<p class="pill amber">Encerramento antecipado: ${esc(o.earlyEndReason||'')}</p>` : ''}
+    <div class="kv"><span>Total pago</span><b>${BRL(o.total)}</b></div>
+    ${o.ratings && o.ratings.familyToCaregiver ? `<p class="small">Sua avaliação: ${'★'.repeat(o.ratings.familyToCaregiver.stars)}${o.ratings.familyToCaregiver.comment ? ' — ' + esc(o.ratings.familyToCaregiver.comment) : ''}</p>` : `<button class="btn btn-ghost btn-sm" onclick="A.openOrder('${o.id}')">Avaliar cuidador(a)</button>`}
+    </div>`;
+  });
+  return h;
+}
+function viewMessagesList(){
+  let h = `<h1>Mensagens</h1>${banner()}<p class="small muted">Todas as conversas passam pelo app — não compartilhamos telefone de ninguém.</p>`;
+  const chats = A.mine.filter(o=>['accepted','arrived','in_progress','completed'].includes(o.status));
+  if (!chats.length && !A.inbox.length) return h + `<div class="empty">Nenhuma conversa ainda.</div>`;
+  chats.forEach(o=>{ h += `<div class="order-card" style="cursor:pointer" onclick="A.openChat('${o.id}')"><h3>💬 Plantão ${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3><div class="meta">👵 ${esc(o.elder && o.elder.name||'')} · ${dt(o.createdAt)}</div><div class="small muted">Toque para abrir a conversa</div></div>`; });
+  if (A.inbox.length) {
+    h += `<h2>Relatórios e avisos recebidos</h2>`;
+    A.inbox.slice(0,20).forEach(m=>{ h += `<div class="card"><span class="pill ${m.kind==='vital'?'blue':m.kind==='report'?'green':'grey'}">${esc(m.kind||'chat')}</span><p>${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)}</div></div>`; });
+  }
+  return h;
+}
+function viewFamilyAccount(){
+  const card = JSON.parse(localStorage.getItem('cuidago_card') || 'null');
+  let h = `<h1>Minha conta</h1>${banner()}
+  <div class="card"><h3>Foto de perfil</h3>
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
+  <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
+  <div class="card"><h3>Meus documentos</h3>
+  ${(A.user.documents||[]).map(d=>`<div class="kv"><span>${esc(d.type||'Documento')}</span><span>${esc(d.name||'')}</span></div>`).join('') || '<p class="muted small">Nenhum documento enviado além do cadastro.</p>'}
+  <label>Enviar outro documento</label><input type="file" accept="image/*" id="acc-doc"><button class="btn btn-blue btn-sm" onclick="A.uploadDoc()">Enviar documento</button></div>
+  <div class="card"><h3>Cartão cadastrado</h3>
+  ${card ? `<p>•••• •••• •••• ${esc(card.last4)} — ${esc(card.brand||'Cartão')}</p>` : '<p class="muted small">Nenhum cartão cadastrado.</p>'}
+  <label>Número do cartão</label><input id="card-num" inputmode="numeric" placeholder="0000 0000 0000 0000" maxlength="19">
+  <div class="row"><div><label>Validade</label><input id="card-exp" placeholder="MM/AA" maxlength="5"></div><div><label>CVV</label><input id="card-cvv" inputmode="numeric" maxlength="4" placeholder="123"></div></div>
+  <button class="btn btn-blue btn-sm" onclick="A.saveCard()">Cadastrar cartão</button>
+  <p class="small muted">O cartão fica salvo apenas neste aparelho (demonstração).</p></div>
+  <div class="card"><h3>Meus dados</h3>
+  <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
+  <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
+  <div class="kv"><span>Telefone</span><b>${esc(A.user.phone||'')}</b></div></div>`;
+  return h;
+}
+A.uploadPhoto = async function(){
+  const inp = $('#acc-photo'); if (!inp || !inp.files[0]) { A.err='Escolha uma foto.'; render(); return; }
+  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/photo',{photo:dataUrl}); A.user.photo = dataUrl; A.msg='Foto atualizada.'; render(); } catch(e){ A.err=e.message; render(); }
+};
+A.uploadDoc = async function(){
+  const inp = $('#acc-doc'); if (!inp || !inp.files[0]) { A.err='Escolha um documento.'; render(); return; }
+  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/documents',{type:'Documento', dataUrl, name: inp.files[0].name}); A.user = await api('GET','/me'); A.msg='Documento enviado.'; render(); } catch(e){ A.err=e.message; render(); }
+};
+A.saveCard = function(){
+  const num = ($('#card-num')||{}).value || '';
+  const digits = num.replace(/\D/g,'');
+  if (digits.length < 15) { A.err='Número de cartão inválido.'; render(); return; }
+  localStorage.setItem('cuidago_card', JSON.stringify({last4: digits.slice(-4), brand: digits[0]==='4'?'Visa':digits[0]==='5'?'Mastercard':'Cartão'}));
+  A.msg='Cartão cadastrado.'; render();
+};
+
+/* ---------- caregiver views ---------- */
+function certBannerHtml(){
+  const c = A.certInfo; if (!c) return '';
+  const st = c.certReview || (A.user && A.user.certReview);
+  if (st === 'approved') return `<div class="cert-banner ok">✅ Certificado aprovado pela Gestora.</div>`;
+  if (st === 'blocked') return `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Seu certificado não foi aprovado. Envie um certificado válido abaixo para voltar a receber pedidos.</div>`;
+  if (st === 'renewal') {
+    const days = c.daysLeft != null ? c.daysLeft : null;
+    return `<div class="cert-banner renewal blink-slow"><b>⚠️ Renove seu certificado!</b><br>Prazo: ${c.renewalDeadline ? dt(c.renewalDeadline) : '—'}${days!=null ? ` · faltam <b>${days} dia(s)</b>` : ''}. Se o prazo passar sem novo certificado, sua conta será bloqueada.</div>`;
+  }
+  return `<div class="cert-banner pending">📄 <b>Seu certificado está em conferência</b> pela Gestora. Você poderá receber pedidos após a aprovação.</div>`;
+}
+function viewCaregiver(){
+  if (A.tab==='agenda') return viewCaregiverAgenda();
+  if (A.tab==='prime') return viewPrime();
+  if (A.tab==='reports') return viewCaregiverReports();
+  if (A.tab==='account') return viewCaregiverAccount();
+  return viewCaregiverHome();
+}
+function viewCaregiverHome(){
+  const c = A.certInfo || {};
+  const online = !!c.online;
+  const blocked = c.certReview === 'blocked' || (c.certReview==='renewal' && c.daysLeft != null && c.daysLeft <= 0);
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 💙</h1>${banner()}${certBannerHtml()}`;
+  if (!A.audioUnlocked) h += `<button class="btn btn-red blink" onclick="A.unlockAudio()">🔊 Ativar som — toque aqui para ouvir os alertas de pedido</button>`;
+  else h += `<p class="small muted">🔊 Som de alerta ativado.</p>`;
+  h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber pedidos</h3><p class="muted small" style="margin:2px 0 0">${online ? 'Você está ONLINE e pode receber pedidos.' : 'Você está OFFLINE — ative para receber pedidos.'}</p></div>
+  <label class="toggle"><input type="checkbox" ${online?'checked':''} ${blocked?'disabled':''} onchange="A.setOnline(this.checked)"><span class="slider"></span></label></div>
+  ${blocked ? '<p class="small" style="color:var(--red-dark)">Conta bloqueada — não é possível ficar online.</p>' : ''}</div>`;
+  if (A.alerts && A.alerts.length) {
+    h += `<h2>Avisos da Gestora</h2>` + A.alerts.map(a=>`<div class="card red"><b>${esc(a.title)}</b><p>${esc(a.message)}</p><div class="small muted">${dt(a.createdAt)}</div></div>`).join('');
+  }
+  const primeActive = A.prime && A.prime.active;
+  if (!primeActive) h += `<div class="banner-prime blink-slow"><h3>✦ Plantão Prime — R$ ${A.settings ? Number(A.settings.primePrice||19.99).toFixed(2).replace('.',',') : '19,99'}/mês</h3><p>5 dias grátis · Biblioteca de cuidados, IA do Cuidador, checklist e apoio emocional.</p><button class="btn" onclick="A.goTab('prime')">Quero testar grátis</button></div>`;
+  h += `<h2>Novos pedidos ${online?'(online)':''}</h2>`;
+  if (!online) h += `<div class="empty">Ative o modo online para ver os pedidos disponíveis.</div>`;
+  else if (!A.orders.length) h += `<div class="empty">Nenhum pedido disponível no momento.<br>Deixe o som ativado — avisamos quando chegar um.</div>`;
+  else A.orders.forEach(o=>{
+    const isNew = A.alertedOrderIds.has(o.id);
+    h += `<div class="order-card alert"><h3>${isNew?'<span class="blink" style="color:var(--red)">🔔 NOVO PEDIDO</span><br>':''}${placeLabel(o.place)} ${o.level?'· '+levelLabel(o.level):''} · ${o.duration}h</h3>
+    <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''}</div>
+    <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
+    ${o.hospital ? `<div class="meta">🏥 ${esc(o.hospital.name||'')} ${esc(o.hospital.sector||'')} ${esc(o.hospital.bed||'')}</div>` : ''}
+    ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
+    <div class="meta">💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'} · 📅 ${dt(o.createdAt)}</div>
+    <div class="price-big">${BRL(o.total)}</div>
+    <div class="small muted">Você recebe ${A.settings ? (A.settings.caregiverPct||80) : 80}% = ${BRL(o.total * ((A.settings?A.settings.caregiverPct:80)||80)/100)}</div>
+    ${moneyNote}
+    <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">Aceitar plantão</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
+  });
+  h += adsStrip();
+  return h;
+}
+A.unlockAudio = function(){ unlockAudio(); };
+A.setOnline = async function(on){
+  try { const r = await api('POST','/caregiver/online',{online:on}); A.certInfo = Object.assign({}, A.certInfo, r); if (!on) stopAlert(); if (on) { A.orders = await api('GET','/orders/available'); maybeAlert(); } A.msg = on ? 'Você está online.' : 'Você está offline.'; render(); }
+  catch(e){ A.err = e.message; render(); }
+};
+A.acceptOrder = async function(id){
+  try { const o = await api('POST','/orders/'+id+'/accept'); A.alertedOrderIds.delete(id); stopAlert(); A.mine = await api('GET','/orders/mine'); A.currentOrder = o; A.screen='order'; render(); }
+  catch(e){ A.err = e.message; render(); }
+};
+A.refuseOrder = async function(id){
+  try { await api('POST','/orders/'+id+'/refuse'); A.alertedOrderIds.delete(id); A.orders = A.orders.filter(o=>o.id!==id); maybeAlert(); render(); }
+  catch(e){ A.err = e.message; render(); }
+};
+function viewCaregiverAgenda(){
+  const upcoming = A.mine.filter(o=>['accepted','arrived','in_progress'].includes(o.status));
+  const done = A.mine.filter(o=>o.status==='completed');
+  let h = `<h1>Agenda</h1>${banner()}`;
+  h += `<h2>Plantões ativos</h2>`;
+  if (!upcoming.length) h += `<div class="empty">Nenhum plantão ativo.</div>`;
+  upcoming.forEach(o=>{ h += orderCard(o, true); });
+  h += `<h2>Concluídos</h2>`;
+  if (!done.length) h += `<div class="empty">Nenhum plantão concluído ainda.</div>`;
+  done.slice(0,10).forEach(o=>{ h += orderCard(o, true); });
+  return h;
+}
+function viewCaregiverReports(){
+  const done = A.mine.filter(o=>o.status==='completed');
+  let h = `<h1>Relatórios</h1>${banner()}${moneyNote}`;
+  if (!done.length) return h + `<div class="empty">Nenhum plantão concluído ainda.</div>`;
+  done.forEach(o=>{
+    h += `<div class="order-card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
+    <div class="meta">👵 ${esc(o.elder && o.elder.name||'')} · ${dt(o.completedAt||o.endsAt)}</div>
+    <div class="kv"><span>Você recebeu</span><b>${BRL(o.split ? o.split.caregiver : o.total*0.8)}</b></div>
+    ${o.endedEarly ? `<p class="pill amber">Encerramento antecipado: ${esc(o.earlyEndReason||'')}</p>` : ''}
+    ${o.report ? `<p><b>Relatório enviado:</b> ${esc(o.report.descricao||'')}</p>` : ''}
+    ${o.ratings && o.ratings.caregiverToFamily ? `<p class="small">Sua avaliação da família: ${'★'.repeat(o.ratings.caregiverToFamily.stars)}</p>` : `<button class="btn btn-ghost btn-sm" onclick="A.openOrder('${o.id}')">Avaliar família</button>`}
+    </div>`;
+  });
+  return h;
+}
+function viewCaregiverAccount(){
+  const w = A.wallet || {available:0, pending:0, entries:[]};
+  const c = A.certInfo || {};
+  let h = `<h1>Minha conta</h1>${banner()}${certBannerHtml()}`;
+  h += `<div class="card"><h3>💰 Minha carteira</h3>
+  <div class="kv"><span>Disponível para saque</span><b>${BRL(w.available)}</b></div>
+  <div class="kv"><span>A receber (pendente)</span><b>${BRL(w.pending)}</b></div>
+  ${moneyNote}
+  <label>Valor do saque (R$)</label><input id="wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 100,00">
+  <label>Chave Pix</label><input id="wd-pix" placeholder="CPF, e-mail, telefone ou chave aleatória">
+  <button class="btn btn-green" onclick="A.withdraw()">Sacar via Pix</button>
+  <h3>Extrato</h3>
+  ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':'Recebimento')} · ${dt(e.createdAt)}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${esc(e.status||'')}</span></b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
+  </div>`;
+  h += `<div class="card"><h3>📄 Certificado</h3>
+  <div class="kv"><span>Status</span><b>${esc(c.certReview || A.user.certReview || '—')}</b></div>
+  ${c.renewalDeadline ? `<div class="kv"><span>Prazo de renovação</span><b>${dt(c.renewalDeadline)}</b></div><div class="kv"><span>Dias restantes</span><b>${c.daysLeft!=null?c.daysLeft:'—'}</b></div>` : ''}
+  ${A.user.certPhoto ? `<img class="preview" src="${esc(A.user.certPhoto)}" alt="Certificado">` : ''}
+  <label>Enviar novo certificado (foto)</label><input type="file" accept="image/*" id="acc-cert">
+  <button class="btn btn-blue btn-sm" onclick="A.uploadCert()">Enviar novo certificado</button>
+  <p class="small muted">Ao enviar, o certificado volta para conferência da Gestora.</p></div>`;
+  h += `<div class="card"><h3>Foto de perfil</h3>
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
+  <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
+  <div class="card"><h3>Meus dados</h3>
+  <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
+  <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
+  <div class="kv"><span>Tempo de cuidador(a)</span><b>${A.user.experienceYears!=null ? A.user.experienceYears + ' ano(s)' : '—'}</b></div></div>`;
+  if ((c.certReview||A.user.certReview)==='blocked') {
+    h += `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Envie um certificado válido acima para solicitar nova conferência.</div>`;
+  }
+  return h;
+}
+A.withdraw = async function(){
+  const amount = Number(($('#wd-amount')||{}).value || 0);
+  const pixKey = (($('#wd-pix')||{}).value || '').trim();
+  if (!amount || amount <= 0) { A.err='Informe o valor do saque.'; render(); return; }
+  if (!pixKey) { A.err='Informe sua chave Pix.'; render(); return; }
+  try { await api('POST','/wallet/withdraw',{amount, pixKey}); A.wallet = await api('GET','/wallet'); A.msg='Saque solicitado (demonstração — sem movimentação real).'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.uploadCert = async function(){
+  const inp = $('#acc-cert'); if (!inp || !inp.files[0]) { A.err='Escolha a foto do certificado.'; render(); return; }
+  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/certificate',{photo:dataUrl}); A.user.certPhoto = dataUrl; A.certInfo = await api('GET','/caregiver/me'); A.msg='Novo certificado enviado para conferência.'; render(); } catch(e){ A.err=e.message; render(); }
+};
+
+/* ---------- Plantão Prime ---------- */
+function viewPrime(){
+  const p = A.prime || {};
+  const active = !!p.active;
+  const trialUntil = p.trialEndsAt ? dt(p.trialEndsAt) : null;
+  let h = `<h1>✦ Plantão Prime</h1>${banner()}
+  <div class="samu"><div style="font-size:14px">🚨 Emergência — SAMU</div><a href="tel:192">192</a><div style="font-size:12px">Ligue grátis, sempre disponível — com ou sem Prime.</div></div>
+  <div class="card"><h3>Apoio emocional — CVV</h3><p>Precisa conversar? Ligue <b>188</b> (Centro de Valorização da Vida), gratuito e 24h.</p></div>`;
+  if (!active) {
+    h += `<div class="banner-prime"><h3>✦ Plantão Prime</h3><p>R$ ${A.settings ? Number(A.settings.primePrice||19.99).toFixed(2).replace('.',',') : '19,99'}/mês · <b>5 dias grátis</b> para testar.</p><p>Biblioteca de cuidados, IA do Cuidador, checklist de rotina e apoio emocional.</p>
+    <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['boleto','Boleto'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
+    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>
+    ${moneyNote}
+    <div class="locked"><h2>Ferramentas Prime (bloqueadas)</h2><p class="lock-note">🔒 Assine o Prime para desbloquear a biblioteca, a IA do Cuidador e o checklist.</p></div>`;
+    return h;
+  }
+  h += `<div class="cert-banner ok">✦ Prime ativo${trialUntil ? ' — período de teste gratuito até ' + trialUntil : ''}.</div>`;
+  const tabs = [['tools','Ferramentas'],['library','Biblioteca'],['ask','IA do Cuidador'],['checklist','Checklist']];
+  h += `<div class="tabs2">` + tabs.map(([id,l])=>`<button class="${A.primeTab===id?'on':''}" onclick="A.setPrimeTab('${id}')">${l}</button>`).join('') + `</div>`;
+  if (A.primeTab==='library') {
+    h += `<h2>Biblioteca de cuidados</h2>` + (A.primeLib.length ? A.primeLib.map(it=>`<div class="card"><h3>${esc(it.title||it.name||'')}</h3><p>${esc(it.text||it.content||it.description||'')}</p></div>`).join('') : '<p class="muted">Carregando…</p>');
+  } else if (A.primeTab==='ask') {
+    h += `<h2>IA do Cuidador</h2><p class="muted small">Respostas baseadas em regras de cuidado seguro. Em caso de emergência, ligue 192.</p>
+    <label>Sua pergunta</label><textarea id="prime-q" placeholder="Ex.: como virar um idoso acamado com segurança?"></textarea>
+    <button class="btn btn-blue" onclick="A.askPrime()">Perguntar</button><div id="prime-answer"></div>`;
+  } else if (A.primeTab==='checklist') {
+    h += `<h2>Checklist da rotina</h2>` + (A.primeChecklist.length ? A.primeChecklist.map((it,i)=>`<label class="card" style="display:block;cursor:pointer"><input type="checkbox" style="width:auto;margin-right:8px" ${it.done?'checked':''} onchange="A.toggleChecklist(${i}, this.checked)"> ${esc(it.title||it.label||it.text||('Item '+(i+1)))}</label>`).join('') : '<p class="muted">Carregando…</p>');
+  } else {
+    h += `<div class="card"><h3>🛠️ Ferramentas do plantão</h3><p>• Biblioteca de cuidados e apostila<br>• IA do Cuidador para dúvidas rápidas<br>• Checklist da rotina do plantão<br>• Apoio emocional (CVV 188) e SAMU 192</p></div>`;
+  }
+  return h;
+}
+A.primeMethod = 'pix';
+A.setPrimeTab = async function(t){
+  A.primeTab = t;
+  if (t==='library' && !A.primeLib.length) { try { const r = await api('GET','/prime/library'); A.primeLib = r.items || r.library || r || []; } catch(e){} }
+  if (t==='checklist' && !A.primeChecklist.length) { try { const r = await api('GET','/prime/checklist'); A.primeChecklist = r.items || r.checklist || r || []; } catch(e){} }
+  render();
+};
+A.subscribePrime = async function(){
+  try { const r = await api('POST','/prime/subscribe',{method: A.primeMethod||'pix'}); A.prime = r; A.msg='Prime ativado! Aproveite os 5 dias grátis.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.askPrime = async function(){
+  const q = (($('#prime-q')||{}).value||'').trim();
+  if (!q) { A.err='Digite sua pergunta.'; render(); return; }
+  try { const r = await api('POST','/prime/ask',{question:q}); const box = $('#prime-answer'); if (box) box.innerHTML = `<div class="card"><b>Resposta:</b><p>${esc(r.answer||r.text||JSON.stringify(r))}</p><p class="small muted">Resposta automática por regras. Não substitui orientação de profissional de saúde.</p></div>`; }
+  catch(e){ A.err=e.message; render(); }
+};
+A.toggleChecklist = async function(i, done){
+  if (A.primeChecklist[i]) A.primeChecklist[i].done = done;
+  try { await api('POST','/prime/checklist',{items: A.primeChecklist}); } catch(e){}
+  render();
+};
+
+/* ---------- order detail / shift ---------- */
+function stepIndex(st){ return {pending:0, accepted:1, arrived:2, in_progress:3, completed:3}[st] ?? 0; }
+function viewOrderDetail(){
+  const o = A.currentOrder, me = A.user;
+  const isCaregiver = me.role === 'caregiver';
+  const isFamily = me.role === 'family';
+  const active = ['accepted','arrived','in_progress'].includes(o.status);
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToApp()">← Voltar</button><h1>Plantão ${placeLabel(o.place)} · ${o.duration}h</h1>${banner()}${statusPill(o.status)}`;
+  // 4-step tracking
+  const steps = ['Confirmado','A caminho','Chegou','Em andamento'];
+  const idx = o.status==='pending' ? 0 : stepIndex(o.status);
+  h += `<div class="steps">` + steps.map((s,i)=>`<div class="step ${i<=idx && o.status!=='pending' || (o.status==='pending'&&i===0) ? 'done':''}">${s}</div>`).join('') + `</div>`;
+  h += `<div class="card">
+    <div class="kv"><span>Idoso(a)</span><b>${esc(o.elder && o.elder.name || '—')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''}</b></div>
+    <div class="kv"><span>Nível</span><b>${o.level ? levelLabel(o.level) : '— (hospital)'}</b></div>
+    <div class="kv"><span>Endereço</span><b>${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '—')}</b></div>
+    ${o.hospital ? `<div class="kv"><span>Hospital</span><b>${esc([o.hospital.name,o.hospital.sector,o.hospital.floor,o.hospital.bed].filter(Boolean).join(' · ')||'—')}</b></div>` : ''}
+    ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
+    <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
+    <div class="kv"><span>Total</span><b>${BRL(o.total)}</b></div>
+    ${o.split ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
+  </div>`;
+  h += moneyNote;
+  // live timer
+  if (o.status === 'in_progress' && o.startedAtReal && o.endsAt) {
+    const endMs = new Date(o.endsAt).getTime();
+    h += `<div class="timer-box"><div class="lbl">Plantão em andamento</div><div class="big" data-countdown="${endMs}">--:--:--</div>
+    <div class="lbl">Início: ${hm(o.startedAtReal)} · Término exato: ${hm(o.endsAt)} (${dt(o.endsAt)})</div></div>`;
+  } else if (o.status === 'completed') {
+    h += `<div class="cert-banner ok">✅ Plantão concluído em ${dt(o.completedAt || o.endsAt)}.</div>`;
+  }
+  // caregiver actions
+  if (isCaregiver && active) {
+    if (o.status === 'accepted') {
+      h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço. Ao chegar, confirme abaixo.</p>
+      <button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button></div>`;
+    }
+    if (o.status === 'arrived') {
+      const distTxt = A.gpsDist != null ? `Distância ao endereço: <b>${A.gpsDist < 1 ? Math.round(A.gpsDist*1000)+' m' : A.gpsDist.toFixed(2)+' km'}</b>` : 'Distância ainda não verificada.';
+      h += `<div class="card"><h3>▶️ Iniciar plantão</h3><p class="muted small">O plantão só inicia quando você estiver no endereço (até 300 m). O tempo de ${o.duration}h conta a partir do início real.</p>
+      <p>${distTxt}</p>
+      <button class="btn btn-blue" id="btn-start-shift" onclick="A.startShift('${o.id}')">Iniciar plantão</button>
+      <button class="btn btn-ghost" onclick="A.recheckGps('${o.id}')">📍 Reverificar GPS</button></div>`;
+    }
+    if (o.status === 'in_progress') {
+      const endMs = new Date(o.endsAt).getTime();
+      const locked = Date.now() < endMs;
+      h += `<div class="card"><h3>⏹️ Encerrar plantão</h3>
+      <p class="muted small">Término exato: <b>${hm(o.endsAt)}</b> · falta <b data-countdown="${endMs}">--:--:--</b></p>
+      ${locked ? `<button class="btn btn-red" onclick="A.showEarlyEnd()">Encerrar antes do horário (com motivo)</button>` : `<button class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar plantão</button>`}
+      <div id="early-end-box" class="hidden"><label>Motivo do encerramento antecipado (obrigatório)</label><textarea id="early-reason" placeholder="Ex.: família pediu para encerrar mais cedo…"></textarea><button class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value)">Confirmar encerramento antecipado</button></div></div>`;
+      h += `<div class="card"><h3>🩺 Registrar sinais vitais</h3>
+      <div class="row"><div><label>Pressão</label><input id="v-pressao" placeholder="120/80"></div><div><label>Freq. cardíaca</label><input id="v-fc" inputmode="numeric" placeholder="72"></div></div>
+      <div class="row"><div><label>Temperatura °C</label><input id="v-temp" inputmode="decimal" placeholder="36,5"></div><div><label>Saturação %</label><input id="v-sat" inputmode="numeric" placeholder="98"></div></div>
+      <div class="row"><div><label>Glicemia</label><input id="v-glic" inputmode="numeric" placeholder="110"></div><div><label>Freq. respiratória</label><input id="v-fr" inputmode="numeric" placeholder="16"></div></div>
+      <button class="btn btn-blue btn-sm" onclick="A.sendVitals('${o.id}')">Enviar sinais vitais</button></div>`;
+      h += `<div class="card"><h3>📋 Relatório do plantão</h3>
+      <label>Descrição geral</label><textarea id="r-desc" placeholder="Como foi o plantão?"></textarea>
+      <label>Medicação</label><input id="r-med" placeholder="Remédios dados e horários">
+      <label>Alimentação</label><input id="r-alim" placeholder="Refeições e líquidos">
+      <label>Higiene</label><input id="r-hig" placeholder="Banho, troca de fralda…">
+      <label>Humor / sono</label><input id="r-humor" placeholder="Humor, sono, disposição">
+      <label>Ocorrências</label><input id="r-ocor" placeholder="Algo fora do normal?">
+      <button class="btn btn-blue" onclick="A.sendReport('${o.id}')">Enviar relatório</button></div>`;
+    }
+    h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com a família</button>`;
+  }
+  if (isFamily && active) {
+    h += `<div class="card"><h3>📍 Acompanhamento</h3><p class="muted small">O(a) cuidador(a) registra os sinais vitais e o relatório aqui e na aba Mensagens.</p>
+    <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o(a) cuidador(a)</button></div>`;
+    if (o.vitals && o.vitals.length) h += `<div class="card"><h3>Sinais vitais (ao vivo)</h3>` + o.vitals.map(v=>`<div class="kv"><span>${dt(v.at)}</span><span>PA ${esc(v.pressao||'—')} · FC ${esc(v.freqCardiaca||'—')} · T ${esc(v.temperatura||'—')}°C · Sat ${esc(v.saturacao||'—')}%</span></div>`).join('') + `</div>`;
+    if (o.report) h += `<div class="card"><h3>Relatório</h3><p>${esc(o.report.descricao||'')}</p><p class="small muted">Medicação: ${esc(o.report.medicacao||'—')} · Alimentação: ${esc(o.report.alimentacao||'—')} · Higiene: ${esc(o.report.higiene||'—')} · Humor/sono: ${esc(o.report.humorSono||'—')} · Ocorrências: ${esc(o.report.ocorrencias||'—')}</p></div>`;
+  }
+  if (o.status === 'completed') {
+    const mine = isFamily, theirs = isCaregiver;
+    const rated = isFamily ? (o.ratings && o.ratings.familyToCaregiver) : (o.ratings && o.ratings.caregiverToFamily);
+    if (!rated) {
+      h += `<div class="card"><h3>⭐ Avalie ${isFamily?'o(a) cuidador(a)':'a família'}</h3>
+      <div class="stars" id="rate-stars">${[1,2,3,4,5].map(n=>`<button type="button" onclick="A.setStars(${n})">${'★'}</button>`).join('')}</div>
+      ${isFamily ? `<label>O que foi bom?</label><div id="rate-tags">${['Pontual','Carinhoso(a)','Atencioso(a)','Profissional','Comunicativo(a)'].map(t=>`<span class="tagchip" onclick="this.classList.toggle('on')">${t}</span>`).join('')}</div>` : ''}
+      <label>Comentário (opcional)</label><textarea id="rate-comment" placeholder="Conte como foi…"></textarea>
+      <button class="btn btn-blue" onclick="A.sendRating('${o.id}')">Enviar avaliação</button></div>`;
+    } else {
+      h += `<div class="cert-banner ok">Avaliação enviada: ${'★'.repeat(isFamily?o.ratings.familyToCaregiver.stars:o.ratings.caregiverToFamily.stars)}</div>`;
+    }
+  }
+  return h;
+}
+A.stars = 0;
+A.setStars = function(n){ A.stars = n; document.querySelectorAll('#rate-stars button').forEach((b,i)=>b.classList.toggle('on', i<n)); };
+function wireOrderTimers(){
+  document.querySelectorAll('[data-countdown]').forEach(el=>{ const end = Number(el.dataset.countdown); el.textContent = fmtLeft(end - Date.now()); });
+}
+A.arriveOrder = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/arrive'); render(); } catch(e){ A.err=e.message; render(); } };
+A.recheckGps = async function(id){
+  if (!navigator.geolocation) { A.err='Seu aparelho não suporta GPS.'; render(); return; }
+  navigator.geolocation.getCurrentPosition(pos=>{
+    A.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    const o = A.currentOrder;
+    if (o && o.lat != null && o.lng != null) A.gpsDist = haversineKm(pos.coords.latitude, pos.coords.longitude, o.lat, o.lng);
+    else A.gpsDist = null;
+    A.msg = A.gpsDist != null ? 'GPS verificado: ' + (A.gpsDist<1? Math.round(A.gpsDist*1000)+' m' : A.gpsDist.toFixed(2)+' km') + ' do endereço.' : 'GPS capturado. O servidor usará sua posição como referência.';
+    render();
+  }, ()=>{ A.err='Não foi possível obter sua localização.'; render(); }, {enableHighAccuracy:true, timeout:10000});
+};
+A.startShift = async function(id){
+  if (!navigator.geolocation) { A.err='GPS indisponível neste aparelho.'; render(); return; }
+  navigator.geolocation.getCurrentPosition(async pos=>{
+    try {
+      const o = await api('POST','/orders/'+id+'/start',{lat: pos.coords.latitude, lng: pos.coords.longitude});
+      A.currentOrder = o; A.msg='Plantão iniciado! O tempo começou a contar agora.'; render();
+    } catch(e){
+      if (e.data && e.data.distanceKm != null) A.gpsDist = e.data.distanceKm;
+      A.err = e.message; render();
+    }
+  }, ()=>{ A.err='Ative o GPS para iniciar o plantão.'; render(); }, {enableHighAccuracy:true, timeout:10000});
+};
+A.showEarlyEnd = function(){ const b = $('#early-end-box'); if (b) b.classList.remove('hidden'); };
+A.endShift = async function(id, reason){
+  reason = (reason||'').trim();
+  const o = A.currentOrder;
+  if (o && o.endsAt && Date.now() < new Date(o.endsAt).getTime() && !reason) { A.err='Para encerrar antes do horário, escreva o motivo.'; render(); return; }
+  try { const res = await api('POST','/orders/'+id+'/end', reason?{reason}:{}); A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg='Plantão encerrado. Valor liberado na carteira.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.sendVitals = async function(id){
+  const v = id2 => { const el=document.getElementById(id2); return el?el.value.trim():''; };
+  try { const o = await api('POST','/orders/'+id+'/vitals',{pressao:v('v-pressao'),freqCardiaca:v('v-fc'),temperatura:v('v-temp'),saturacao:v('v-sat'),glicemia:v('v-glic'),freqRespiratoria:v('v-fr')}); A.currentOrder=o; A.msg='Sinais vitais enviados à família.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.sendReport = async function(id){
+  const v = id2 => { const el=document.getElementById(id2); return el?el.value.trim():''; };
+  try { const o = await api('POST','/orders/'+id+'/report',{descricao:v('r-desc'),medicacao:v('r-med'),alimentacao:v('r-alim'),higiene:v('r-hig'),humorSono:v('r-humor'),ocorrencias:v('r-ocor')}); A.currentOrder=o; A.msg='Relatório enviado à família.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.sendRating = async function(id){
+  const tags = [...document.querySelectorAll('#rate-tags .tagchip.on')].map(t=>t.textContent.trim());
+  const comment = (($('#rate-comment')||{}).value||'').trim();
+  if (!A.stars) { A.err='Escolha de 1 a 5 estrelas.'; render(); return; }
+  try { const o = await api('POST','/orders/'+id+'/rate',{stars:A.stars, tags, comment}); A.currentOrder=o; A.stars=0; A.msg='Obrigado pela avaliação!'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+
+/* ---------- chat ---------- */
+A.openChat = async function(id){
+  try { A.currentChat = await api('GET','/orders/'+id); A.messages = await api('GET','/orders/'+id+'/messages'); A.screen='chat'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+function viewChat(){
+  const o = A.currentChat;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToOrder()">← Voltar ao plantão</button><h1>💬 Conversa</h1>${banner()}
+  <p class="small muted">Plantão ${placeLabel(o.place)} · ${o.duration}h · ${esc(o.elder && o.elder.name||'')}</p>
+  <div class="chat-box">` + (A.messages||[]).map(m=>{
+    const mine = m.fromUserId === A.user.id;
+    const cls = m.kind && m.kind!=='chat' ? 'sys' : (mine ? 'mine' : 'theirs');
+    return `<div class="msg ${cls}">${esc(m.text)}<div class="t">${esc(m.kind||'chat')} · ${dt(m.createdAt)}</div></div>`;
+  }).join('') + `</div>
+  <form onsubmit="return A.sendChat(event)"><div class="row"><input name="text" required placeholder="Escreva sua mensagem…" style="margin:0"><button class="btn btn-blue" style="width:auto;margin:0;padding:11px 18px" type="submit">Enviar</button></div></form>
+  <p class="small muted">Sem troca de telefone — a conversa fica só aqui no app.</p>`;
+  return h;
+}
+A.backToOrder = function(){ A.screen='order'; render(); };
+A.sendChat = async function(ev){
+  ev.preventDefault();
+  const f = new FormData(ev.target); const text = (f.get('text')||'').trim(); if (!text) return false;
+  try { const m = await api('POST','/orders/'+A.currentChat.id+'/messages',{text}); A.messages.push(m); render(); } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+
+/* ---------- manager views ---------- */
+function viewManager(){
+  if (A.tab==='finances') return viewManagerFinances();
+  if (A.tab==='ads') return viewManagerAds();
+  if (A.tab==='alerts') return viewManagerAlerts();
+  if (A.tab==='people') return viewManagerPeople();
+  return viewManagerPrices();
+}
+function viewManagerPrices(){
+  const s = A.settings || {home:{independente:{h12:190,h24:340},semi:{h12:250,h24:440},dependente:{h12:320,h24:560}},hospital:{h12:240,h24:420},caregiverPct:80,primePrice:19.99};
+  let h = `<h1>Preços</h1>${banner()}
+  <form onsubmit="return A.saveSettings(event)">
+  <div class="card"><h3>Em casa — Independente</h3><div class="row"><div><label>12h (R$)</label><input name="ind12" type="number" step="0.01" value="${s.home.independente.h12}"></div><div><label>24h (R$)</label><input name="ind24" type="number" step="0.01" value="${s.home.independente.h24}"></div></div></div>
+  <div class="card"><h3>Em casa — Semi-dependente</h3><div class="row"><div><label>12h (R$)</label><input name="semi12" type="number" step="0.01" value="${s.home.semi.h12}"></div><div><label>24h (R$)</label><input name="semi24" type="number" step="0.01" value="${s.home.semi.h24}"></div></div></div>
+  <div class="card"><h3>Em casa — Dependente</h3><div class="row"><div><label>12h (R$)</label><input name="dep12" type="number" step="0.01" value="${s.home.dependente.h12}"></div><div><label>24h (R$)</label><input name="dep24" type="number" step="0.01" value="${s.home.dependente.h24}"></div></div></div>
+  <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>12h (R$)</label><input name="hosp12" type="number" step="0.01" value="${s.hospital.h12}"></div><div><label>24h (R$)</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
+  <div class="card"><h3>Repartição e Prime</h3>
+  <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
+  <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
+  <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}"></div>
+  <button class="btn btn-blue" type="submit">Salvar preços</button></form>
+  ${moneyNote}`;
+  return h;
+}
+A.saveSettings = async function(ev){
+  ev.preventDefault();
+  const f = new FormData(ev.target); const n = k => Number(f.get(k));
+  const body = { home:{independente:{h12:n('ind12'),h24:n('ind24')},semi:{h12:n('semi12'),h24:n('semi24')},dependente:{h12:n('dep12'),h24:n('dep24')}}, hospital:{h12:n('hosp12'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays') };
+  try { A.settings = await api('PUT','/settings', body); A.msg='Preços salvos.'; render(); } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+function viewManagerFinances(){
+  const fin = A.manager.finances || {available:0, entries:[]};
+  let h = `<h1>Finanças — Prepara Téc</h1>${banner()}${moneyNote}
+  <div class="card"><div class="kv"><span>Disponível para saque</span><b>${BRL(fin.available)}</b></div>
+  <label>Valor do saque (R$)</label><input id="mg-wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 200,00">
+  <label>Chave Pix</label><input id="mg-wd-pix" placeholder="Sua chave Pix">
+  <button class="btn btn-green" onclick="A.managerWithdraw()">Sacar via Pix</button></div>
+  <h2>Extrato</h2>
+  ${(fin.entries||[]).slice(0,20).map(e=>`<div class="card"><div class="kv"><span>${esc(e.type==='withdraw'?'Saque':'Recebimento')} · ${dt(e.createdAt)}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)}</b></div><div class="small muted">${esc(e.status||'')} ${e.orderId?'· Pedido '+esc(e.orderId):''}</div></div>`).join('') || '<div class="empty">Sem movimentações.</div>'}`;
+  return h;
+}
+A.managerWithdraw = async function(){
+  const amount = Number(($('#mg-wd-amount')||{}).value || 0);
+  const pixKey = (($('#mg-wd-pix')||{}).value || '').trim();
+  if (!amount || amount<=0) { A.err='Informe o valor.'; render(); return; }
+  if (!pixKey) { A.err='Informe a chave Pix.'; render(); return; }
+  try { await api('POST','/manager/withdraw',{amount, pixKey}); A.manager.finances = await api('GET','/manager/finances'); A.msg='Saque solicitado (demonstração — sem movimentação real).'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+function viewManagerAds(){
+  const ads = A.manager.ads.length ? A.manager.ads : A.ads;
+  let h = `<h1>Anúncios</h1>${banner()}<p class="muted small">Estes anúncios aparecem no carrossel da Início da família e do(a) cuidador(a). Não são anúncios de home care.</p>`;
+  ads.forEach((ad,i)=>{
+    h += `<div class="card"><label>Nome</label><input data-ad="${i}" data-f="name" value="${esc(ad.name||'')}">
+    <label>Descrição</label><input data-ad="${i}" data-f="description" value="${esc(ad.description||'')}">
+    <label>Iniciais</label><input data-ad="${i}" data-f="initials" value="${esc(ad.initials||'')}">
+    <label>Cor</label><input data-ad="${i}" data-f="color" value="${esc(ad.color||'#0b5ed7')}">
+    <label>Texto do botão</label><input data-ad="${i}" data-f="buttonText" value="${esc(ad.buttonText||'Ver oferta')}">
+    <button class="btn btn-red btn-sm" onclick="A.removeAd(${i})">Remover</button></div>`;
+  });
+  h += `<button class="btn btn-ghost" onclick="A.addAd()">＋ Adicionar anúncio</button>
+  <button class="btn btn-blue" onclick="A.saveAds()">Salvar anúncios</button>`;
+  return h;
+}
+A.addAd = function(){ (A.manager.ads.length?A.manager.ads:A.ads).push({id:'ad-'+Date.now(), name:'Nova empresa', description:'', initials:'NE', color:'#0b5ed7', buttonText:'Ver oferta'}); render(); };
+A.removeAd = function(i){ const list = A.manager.ads.length?A.manager.ads:A.ads; list.splice(i,1); render(); };
+A.saveAds = async function(){
+  const list = A.manager.ads.length?A.manager.ads:A.ads;
+  document.querySelectorAll('[data-ad]').forEach(el=>{ const i=Number(el.dataset.ad); if (list[i]) list[i][el.dataset.f]=el.value; });
+  try { await api('PUT','/manager/ads', list); A.ads = list; A.msg='Anúncios salvos.'; render(); } catch(e){ A.err=e.message; render(); }
+};
+function viewManagerAlerts(){
+  let h = `<h1>Alertas</h1>${banner()}<p class="muted small">O alerta vai para todos os(as) cuidadores(as) e aparece na Início deles.</p>
+  <form onsubmit="return A.sendAlert(event)">
+  <label>Título</label><input name="title" required placeholder="Ex.: Atenção: novos plantões no fim de semana">
+  <label>Mensagem</label><textarea name="message" required placeholder="Escreva a mensagem para os(as) cuidadores(as)…"></textarea>
+  <button class="btn btn-red" type="submit">Enviar alerta a todos os cuidadores</button></form>`;
+  return h;
+}
+A.sendAlert = async function(ev){
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { await api('POST','/manager/alerts',{title:f.get('title'), message:f.get('message')}); A.msg='Alerta enviado.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+  return false;
+};
+function viewManagerPeople(){
+  const people = A.manager.people || [];
+  const caregivers = people.filter(u=>u.role==='caregiver');
+  const families = people.filter(u=>u.role==='family');
+  const toReview = caregivers.filter(u=>u.certReview==='pending' || u.certReview==='renewal');
+  let h = `<h1>Pessoas</h1>${banner()}`;
+  h += `<h2>📄 Certificados para conferir (${toReview.length})</h2>`;
+  if (!toReview.length) h += `<div class="empty">Nenhum certificado aguardando conferência.</div>`;
+  toReview.forEach(u=>{
+    h += `<div class="card red"><h3>${esc(u.name||'')}</h3>
+    <div class="meta">Tempo como cuidador(a): <b>${u.experienceYears!=null?u.experienceYears+' ano(s)':'não informado'}</b> · Status: <b>${esc(u.certReview||'—')}</b></div>
+    ${u.certPhoto ? `<img class="preview" src="${esc(u.certPhoto)}" alt="Certificado de ${esc(u.name||'')}">` : '<p class="muted">Sem foto do certificado.</p>'}
+    <p class="small muted">Compare a foto do certificado com o tempo informado. Se os tempos não baterem, peça a renovação (1 mês de prazo).</p>
+    <div class="row"><button class="btn btn-green" onclick="A.certReview('${u.id}','ok')">Dar OK</button><button class="btn btn-red" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button></div></div>`;
+  });
+  h += `<h2>Cuidadores(as) (${caregivers.length})</h2>`;
+  caregivers.forEach(u=>{ h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')} · ${u.experienceYears!=null?u.experienceYears+' ano(s) de experiência':''}</div><span class="pill ${u.certReview==='approved'?'green':u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'blue'}">${esc(u.certReview||'—')}</span> ${u.online?'<span class="pill green">online</span>':''}</div>`; });
+  h += `<h2>Famílias (${families.length})</h2>`;
+  families.forEach(u=>{ h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')}</div></div>`; });
+  return h;
+}
+A.certReview = async function(userId, decision){
+  try { await api('POST','/manager/cert-review/'+userId,{decision}); A.manager.people = await api('GET','/manager/people'); A.msg = decision==='ok' ? 'Certificado aprovado.' : 'Renovação pedida — prazo de 1 mês e alerta enviado ao(à) cuidador(a).'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+
+/* ---------- boot ---------- */
+window.A = A;
+A.render = render; // exposed for debugging / automated checks
+(async function init(){
+  try { A.settings = await api('GET','/settings'); } catch(e){}
+  try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
+  if (A.token) {
+    try {
+      A.user = await api('GET','/me');
+      A.screen = 'app'; A.tab = 'home';
+      await loadCommon();
+      startPolling();
+    } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
+  }
+  render();
+})();

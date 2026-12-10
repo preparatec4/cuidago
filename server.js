@@ -1,0 +1,888 @@
+// CuidaGo standalone backend — zero dependencies, plain Node.js built-ins only.
+// Run: node server.js   (PORT env, default 3000; CUIDAGO_DATA env overrides data path)
+// NOTE: passwords are salted SHA-256 (demo-grade only). Real production use needs
+// bcrypt/argon2 + HTTPS + a real database. Real money movement is NOT live:
+// wallets are in-app records only; charging Pix/card and paying withdrawals needs
+// a payment provider (e.g. Asaas / Mercado Pago) connected later.
+'use strict';
+
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = parseInt(process.env.PORT || '3000', 10);
+const DATA_PATH = process.env.CUIDAGO_DATA
+  || path.join(__dirname, 'data', 'data.json');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// ---------------------------------------------------------------------------
+// Store: in-memory cache + atomic writes (temp file + rename) + write mutex.
+// ---------------------------------------------------------------------------
+function seedData() {
+  return {
+    users: [],
+    orders: [],
+    messages: [],
+    walletEntries: [],
+    settings: {
+      home: {
+        independente: { h12: 190, h24: 340 },
+        semi: { h12: 250, h24: 440 },
+        dependente: { h12: 320, h24: 560 },
+      },
+      hospital: { h12: 240, h24: 420 },
+      caregiverPct: 80,
+      primePrice: 19.99,
+      primeTrialDays: 5,
+    },
+    ads: [
+      { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
+      { id: 'ad2', name: 'Supermercado Bom Preço', description: 'Compras do mês com preços baixos perto de você.', initials: 'SB', color: '#dc2626', buttonText: 'Ver ofertas' },
+      { id: 'ad3', name: 'Sua empresa aqui', description: 'Anuncie no CuidaGo e alcance famílias da região.', initials: 'SE', color: '#64748b', buttonText: 'Anunciar' },
+    ],
+    alerts: [],
+    sessions: [], // {token, userId, createdAt}
+    resetCodes: {}, // email -> {code, expiresAt}
+    checklists: {}, // userId -> [{id, text, done}]
+    seq: 1,
+  };
+}
+
+let db = null;
+let writeQueue = Promise.resolve();
+
+function loadDb() {
+  try {
+    const raw = fs.readFileSync(DATA_PATH, 'utf8');
+    db = JSON.parse(raw);
+    // Backfill any missing top-level keys (forward-compat).
+    const seed = seedData();
+    for (const k of Object.keys(seed)) if (db[k] === undefined) db[k] = seed[k];
+  } catch (e) {
+    db = seedData();
+    fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
+    saveDbSync();
+  }
+}
+
+function saveDbSync() {
+  fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
+  const tmp = DATA_PATH + '.tmp.' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmp, DATA_PATH);
+}
+
+// Serialized async save: concurrent requests cannot interleave/corrupt writes.
+function saveDb() {
+  writeQueue = writeQueue.then(() => { saveDbSync(); }).catch(() => { saveDbSync(); });
+  return writeQueue;
+}
+
+function nextId(prefix) {
+  return prefix + '_' + (db.seq++) + '_' + crypto.randomBytes(4).toString('hex');
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function hashPassword(password, salt) {
+  return crypto.createHash('sha256').update(salt + ':' + password).digest('hex');
+}
+function newToken() { return crypto.randomBytes(32).toString('hex'); }
+
+function sanitizeUser(u) {
+  if (!u) return null;
+  const { passwordHash, salt, ...rest } = u;
+  return rest;
+}
+
+// A renewal deadline that passed without a new certificate blocks the caregiver.
+// Derived on every read: mutate certReview to 'blocked' when expired.
+function refreshCertStatus(u) {
+  if (u && u.role === 'caregiver' && u.certReview === 'renewal'
+      && u.renewalDeadline && Date.now() > u.renewalDeadline) {
+    u.certReview = 'blocked';
+  }
+  return u;
+}
+function isBlocked(u) {
+  if (!u) return false;
+  refreshCertStatus(u);
+  return u.certReview === 'blocked';
+}
+function daysLeft(u) {
+  if (!u || !u.renewalDeadline) return null;
+  return Math.max(0, Math.ceil((u.renewalDeadline - Date.now()) / 86400000));
+}
+
+function findUserById(id) {
+  const u = db.users.find(x => x.id === id);
+  return u ? refreshCertStatus(u) : null;
+}
+function findUserByEmail(email) {
+  const u = db.users.find(x => x.email && x.email.toLowerCase() === String(email).toLowerCase());
+  return u ? refreshCertStatus(u) : null;
+}
+function findOrder(id) { return db.orders.find(o => o.id === id); }
+
+function authUser(req) {
+  const h = req.headers.authorization || '';
+  const m = h.match(/^Bearer\s+(.+)$/);
+  if (!m) return null;
+  const s = db.sessions.find(x => x.token === m[1]);
+  if (!s) return null;
+  return findUserById(s.userId);
+}
+
+function computePrice(settings, place, duration, level) {
+  const key = duration === 24 ? 'h24' : 'h12';
+  if (place === 'hospital') return settings.hospital[key];
+  const map = { independente: 'independente', semi: 'semi', dependente: 'dependente' };
+  const lvl = map[level];
+  if (!lvl) return null;
+  return settings.home[lvl][key];
+}
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function addressString(addr) {
+  if (!addr) return '';
+  return [addr.street, addr.number, addr.neighborhood, addr.city].filter(Boolean).join(', ');
+}
+
+function geocode(address) {
+  return new Promise((resolve) => {
+    if (!address) return resolve(null);
+    const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&q='
+      + encodeURIComponent(address);
+    const req = https.get(url, { headers: { 'User-Agent': 'CuidaGo/1.0' }, timeout: 5000 }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => {
+        try {
+          const arr = JSON.parse(body);
+          if (Array.isArray(arr) && arr.length && arr[0].lat && arr[0].lon) {
+            resolve({ lat: parseFloat(arr[0].lat), lng: parseFloat(arr[0].lon) });
+          } else resolve(null);
+        } catch { resolve(null); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+  });
+}
+
+// Order view: never expose the other party's phone number to the requester.
+function orderView(order, viewer) {
+  const o = { ...order };
+  if (viewer) {
+    const fam = findUserById(order.familyId);
+    const cg = order.caregiverId ? findUserById(order.caregiverId) : null;
+    o.familyName = fam ? fam.name : null;
+    o.caregiverName = cg ? cg.name : null;
+    // Phones are never included in order payloads.
+    delete o.familyPhone; delete o.caregiverPhone;
+  }
+  return o;
+}
+
+function walletSummary(userId) {
+  const entries = db.walletEntries.filter(e => e.userId === userId);
+  let available = 0, pending = 0;
+  for (const e of entries) {
+    if (e.type === 'credit' && e.status === 'available') available += e.amount;
+    else if (e.type === 'credit' && e.status === 'pending') pending += e.amount;
+    else if (e.type === 'withdraw') available -= e.amount;
+  }
+  return { available: round2(available), pending: round2(pending), entries };
+}
+function round2(n) { return Math.round(n * 100) / 100; }
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(body);
+}
+function sendErr(res, status, message, extra) {
+  sendJson(res, status, { error: message, ...(extra || {}) });
+}
+
+function readBody(req, limitBytes = 12 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limitBytes) { reject(new Error('body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { reject(new Error('invalid JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Prime static content (rule-based; NO external AI)
+// ---------------------------------------------------------------------------
+const PRIME_LIBRARY = [
+  { id: 'lib1', title: 'Cuidados com a higiene do idoso', text: 'Banho seguro: verifique a temperatura da água, use tapete antiderrapante, nunca deixe o idoso sozinho no banheiro e seque bem as dobras da pele para evitar assaduras.' },
+  { id: 'lib2', title: 'Prevenção de quedas em casa', text: 'Retire tapetes soltos, mantenha corredores iluminados, instale barras de apoio no banheiro e incentive o uso de calçados fechados e antiderrapantes.' },
+  { id: 'lib3', title: 'Alimentação e hidratação', text: 'Ofereça água com frequência, mesmo sem sede. Refeições pequenas e frequentes, com fibras e proteínas, ajudam na digestão e na força muscular.' },
+  { id: 'lib4', title: 'Apostila do Cuidador — resumo', text: 'O cuidador observa, registra e comunica. Sinais de alerta: febre, falta de ar, confusão súbita, queda de pressão, feridas que não cicatrizam. Diante de qualquer sinal grave, ligue 192 (SAMU).' },
+];
+
+function primeAskAnswer(q) {
+  const s = String(q || '').toLowerCase();
+  if (/febre|temperatura/.test(s)) return 'Febre acima de 38°C em idoso merece atenção: hidrate, meça novamente em 30 minutos e avise a família. Se houver confusão, falta de ar ou febre persistente, ligue 192 (SAMU). Esta resposta é informativa e não substitui avaliação médica.';
+  if (/queda|caiu|cair/.test(s)) return 'Após uma queda: não mova o idoso bruscamente, verifique dor, sangramento e consciência. Se houver dor forte, deformidade ou perda de consciência, ligue 192 (SAMU) e não tente levantá-lo sozinho.';
+  if (/press[aã]o|pressao/.test(s)) return 'Pressão arterial: valores de referência comuns são em torno de 120/80 mmHg, mas cada idoso tem sua meta médica. Registre o valor medido e comunique à família se estiver muito acima ou abaixo do habitual.';
+  if (/rem[eé]dio|medicamento|medica/.test(s)) return 'Medicação: siga exatamente a prescrição, anote horário e dose administrada, e nunca altere doses por conta própria. Em caso de dose esquecida ou errada, avise a família imediatamente.';
+  if (/alimenta|comer|comida/.test(s)) return 'Alimentação: ofereça refeições em pequenas porções, com boa hidratação. Observe engasgos ou dificuldade para engolir e informe a família — pode ser sinal de risco de aspiração.';
+  return 'Anote a dúvida com detalhes (o que aconteceu, quando, sinais observados) e compartilhe com a família e, se necessário, com o profissional de saúde responsável. Em emergências, ligue 192 (SAMU). Esta é uma resposta informativa da biblioteca do CuidaGo, não substitui orientação médica.';
+}
+
+// ---------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
+};
+
+function serveStatic(req, res, pathname) {
+  let rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  if (rel.includes('..')) return sendErr(res, 400, 'bad path');
+  const file = path.join(PUBLIC_DIR, rel);
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      // SPA fallback: unknown non-API GET serves index.html if it exists.
+      if (req.method === 'GET' && fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))) {
+        fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (e2, d2) => {
+          if (e2) return sendErr(res, 404, 'not found');
+          res.writeHead(200, { 'Content-Type': MIME['.html'] });
+          res.end(d2);
+        });
+        return;
+      }
+      return sendErr(res, 404, 'not found');
+    }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(data);
+  });
+}
+
+async function handleApi(req, res, pathname, body) {
+  const seg = pathname.split('/').filter(Boolean); // ['api', ...]
+  const method = req.method;
+
+  const needAuth = () => {
+    const u = authUser(req);
+    if (!u) { sendErr(res, 401, 'não autenticado'); return null; }
+    return u;
+  };
+  const needRole = (roles) => {
+    const u = needAuth();
+    if (!u) return null;
+    if (!roles.includes(u.role)) { sendErr(res, 403, 'sem permissão'); return null; }
+    return u;
+  };
+
+  // ---- Auth ---------------------------------------------------------------
+  if (method === 'POST' && pathname === '/api/auth/register') {
+    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, docPhoto } = body || {};
+    if (!['family', 'caregiver'].includes(role)) return sendErr(res, 400, 'role inválido');
+    if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
+    if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
+    if (role === 'caregiver' && !certPhoto) {
+      return sendErr(res, 400, 'Envie a foto do seu certificado para concluir o cadastro.');
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = {
+      id: nextId('u'), role, name, email, phone, cpf: cpf || '',
+      passwordHash: hashPassword(password, salt), salt,
+      photo: null,
+      experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
+      certPhoto: role === 'caregiver' ? certPhoto : null,
+      certReview: role === 'caregiver' ? 'pending' : null,
+      renewalDeadline: null,
+      documents: [],
+      prime: { active: false, trialEndsAt: null, method: null },
+      online: false,
+      createdAt: Date.now(),
+    };
+    if (role === 'family' && docPhoto) {
+      user.documents.push({ type: 'documento', dataUrl: docPhoto, name: 'documento.jpg' });
+    }
+    db.users.push(user);
+    const token = newToken();
+    db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 201, { token, user: sanitizeUser(user) });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    const { email, password } = body || {};
+    const u = findUserByEmail(email);
+    if (!u || !password || hashPassword(password, u.salt) !== u.passwordHash) {
+      return sendErr(res, 401, 'e-mail ou senha inválidos');
+    }
+    refreshCertStatus(u);
+    const token = newToken();
+    db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 200, { token, user: sanitizeUser(u) });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/forgot') {
+    const { email } = body || {};
+    const u = findUserByEmail(email);
+    if (!u) return sendErr(res, 404, 'e-mail não encontrado');
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    db.resetCodes[String(email).toLowerCase()] = { code, expiresAt: Date.now() + 15 * 60 * 1000 };
+    await saveDb();
+    // Demo: code returned on screen; no e-mail is sent.
+    return sendJson(res, 200, { code });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/reset') {
+    const { email, code, newPassword } = body || {};
+    const rec = db.resetCodes[String(email || '').toLowerCase()];
+    if (!rec || rec.code !== String(code) || Date.now() > rec.expiresAt) {
+      return sendErr(res, 400, 'código inválido ou expirado');
+    }
+    const u = findUserByEmail(email);
+    if (!u || !newPassword) return sendErr(res, 400, 'dados inválidos');
+    u.salt = crypto.randomBytes(16).toString('hex');
+    u.passwordHash = hashPassword(newPassword, u.salt);
+    delete db.resetCodes[String(email).toLowerCase()];
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ---- Manager setup/login -------------------------------------------------
+  if (method === 'POST' && pathname === '/api/manager/setup') {
+    if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
+    const { email, password, name } = body || {};
+    if (!email || !password) return sendErr(res, 400, 'e-mail e senha são obrigatórios');
+    if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = {
+      id: nextId('u'), role: 'manager', name: name || 'Gestora', email, phone: '',
+      cpf: '', passwordHash: hashPassword(password, salt), salt, photo: null,
+      experienceYears: null, certPhoto: null, certReview: null, renewalDeadline: null,
+      documents: [], prime: { active: false, trialEndsAt: null, method: null },
+      online: false, createdAt: Date.now(),
+    };
+    db.users.push(user);
+    const token = newToken();
+    db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 201, { token, user: sanitizeUser(user) });
+  }
+
+  if (method === 'POST' && pathname === '/api/manager/login') {
+    const { email, password } = body || {};
+    const u = findUserByEmail(email);
+    if (!u || u.role !== 'manager' || !password || hashPassword(password, u.salt) !== u.passwordHash) {
+      return sendErr(res, 401, 'e-mail ou senha inválidos');
+    }
+    const token = newToken();
+    db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 200, { token, user: sanitizeUser(u) });
+  }
+
+  // ---- Me ------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/me') {
+    const u = needAuth(); if (!u) return;
+    await saveDb(); // persist any derived certReview transition
+    return sendJson(res, 200, { user: sanitizeUser(u) });
+  }
+  if (method === 'POST' && pathname === '/api/me/photo') {
+    const u = needAuth(); if (!u) return;
+    if (!body || !body.photo) return sendErr(res, 400, 'foto obrigatória');
+    u.photo = body.photo;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u) });
+  }
+  if (method === 'POST' && pathname === '/api/me/documents') {
+    const u = needAuth(); if (!u) return;
+    const { type, dataUrl, name } = body || {};
+    if (!dataUrl) return sendErr(res, 400, 'arquivo obrigatório');
+    u.documents.push({ type: type || 'documento', dataUrl, name: name || 'documento' });
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u) });
+  }
+  if (method === 'POST' && pathname === '/api/me/certificate') {
+    const u = needAuth(); if (!u) return;
+    if (u.role !== 'caregiver') return sendErr(res, 403, 'somente cuidador(a)');
+    if (!body || !body.photo) return sendErr(res, 400, 'foto do certificado obrigatória');
+    u.certPhoto = body.photo;
+    u.certReview = 'pending';
+    u.renewalDeadline = null;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u) });
+  }
+
+  // ---- Settings / ads / alerts (public reads) ------------------------------
+  if (method === 'GET' && pathname === '/api/settings') {
+    return sendJson(res, 200, db.settings);
+  }
+  if (method === 'PUT' && pathname === '/api/settings') {
+    const u = needRole(['manager']); if (!u) return;
+    const s = body || {};
+    if (s.home) {
+      // Deep-merge per level: a partial update like {semi:{h12:260}} must NOT wipe semi.h24.
+      for (const lvl of ['independente', 'semi', 'dependente']) {
+        if (s.home[lvl] && typeof s.home[lvl] === 'object') {
+          db.settings.home[lvl] = { ...db.settings.home[lvl], ...s.home[lvl] };
+        }
+      }
+    }
+    if (s.hospital) db.settings.hospital = { ...db.settings.hospital, ...s.hospital };
+    if (typeof s.caregiverPct === 'number') db.settings.caregiverPct = s.caregiverPct;
+    if (typeof s.primePrice === 'number') db.settings.primePrice = s.primePrice;
+    if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = s.primeTrialDays;
+    await saveDb();
+    return sendJson(res, 200, db.settings);
+  }
+  if (method === 'GET' && pathname === '/api/ads') return sendJson(res, 200, db.ads);
+  if (method === 'GET' && pathname === '/api/manager/ads') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, db.ads);
+  }
+  if (method === 'PUT' && pathname === '/api/manager/ads') {
+    const u = needRole(['manager']); if (!u) return;
+    if (!Array.isArray(body)) return sendErr(res, 400, 'lista de anúncios inválida');
+    db.ads = body;
+    await saveDb();
+    return sendJson(res, 200, db.ads);
+  }
+  if (method === 'GET' && pathname === '/api/alerts') {
+    const u = needRole(['caregiver']); if (!u) return;
+    return sendJson(res, 200, db.alerts);
+  }
+  if (method === 'GET' && pathname === '/api/manager/alerts') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, db.alerts);
+  }
+  if (method === 'POST' && pathname === '/api/manager/alerts') {
+    const u = needRole(['manager']); if (!u) return;
+    const { title, message } = body || {};
+    if (!title || !message) return sendErr(res, 400, 'título e mensagem são obrigatórios');
+    const alert = { id: nextId('al'), title, message, createdAt: Date.now() };
+    db.alerts.push(alert);
+    await saveDb();
+    return sendJson(res, 201, alert);
+  }
+
+  // ---- Caregiver status ----------------------------------------------------
+  if (method === 'POST' && pathname === '/api/caregiver/online') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const online = !!(body && body.online);
+    if (online && isBlocked(u)) {
+      return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado para voltar a ficar online.');
+    }
+    u.online = online;
+    await saveDb();
+    return sendJson(res, 200, { online: u.online });
+  }
+  if (method === 'GET' && pathname === '/api/caregiver/me') {
+    const u = needRole(['caregiver']); if (!u) return;
+    await saveDb();
+    return sendJson(res, 200, {
+      certReview: u.certReview, renewalDeadline: u.renewalDeadline,
+      daysLeft: daysLeft(u), online: u.online, blocked: isBlocked(u),
+    });
+  }
+
+  // ---- Wallet --------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/wallet') {
+    const u = needAuth(); if (!u) return;
+    return sendJson(res, 200, walletSummary(u.id));
+  }
+  if (method === 'POST' && pathname === '/api/wallet/withdraw') {
+    const u = needAuth(); if (!u) return;
+    const amount = Number(body && body.amount);
+    const pixKey = body && body.pixKey;
+    if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
+    if (!pixKey) return sendErr(res, 400, 'informe a chave Pix');
+    const w = walletSummary(u.id);
+    if (amount > w.available) return sendErr(res, 400, 'saldo insuficiente');
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, createdAt: Date.now() };
+    db.walletEntries.push(entry);
+    await saveDb();
+    // In-app only: no real money moves.
+    return sendJson(res, 201, { entry, wallet: walletSummary(u.id), note: 'Saque registrado no app. O dinheiro real ainda não é movimentado — conecte um provedor de pagamento para saques reais.' });
+  }
+  if (method === 'GET' && pathname === '/api/manager/finances') {
+    const u = needRole(['manager']); if (!u) return;
+    const managerIds = db.users.filter(x => x.role === 'manager').map(x => x.id);
+    const entries = db.walletEntries.filter(e => managerIds.includes(e.userId) || e.userId === 'manager');
+    let available = 0;
+    for (const e of entries) {
+      if (e.type === 'credit' && e.status === 'available') available += e.amount;
+      else if (e.type === 'withdraw') available -= e.amount;
+    }
+    return sendJson(res, 200, { available: round2(available), entries });
+  }
+  if (method === 'POST' && pathname === '/api/manager/withdraw') {
+    const u = needRole(['manager']); if (!u) return;
+    const amount = Number(body && body.amount);
+    const pixKey = body && body.pixKey;
+    if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
+    if (!pixKey) return sendErr(res, 400, 'informe a chave Pix');
+    const managerIds = db.users.filter(x => x.role === 'manager').map(x => x.id);
+    const entries = db.walletEntries.filter(e => managerIds.includes(e.userId) || e.userId === 'manager');
+    let available = 0;
+    for (const e of entries) {
+      if (e.type === 'credit' && e.status === 'available') available += e.amount;
+      else if (e.type === 'withdraw') available -= e.amount;
+    }
+    if (amount > available) return sendErr(res, 400, 'saldo insuficiente');
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, createdAt: Date.now() };
+    db.walletEntries.push(entry);
+    await saveDb();
+    return sendJson(res, 201, { entry, note: 'Saque registrado no app. O dinheiro real ainda não é movimentado.' });
+  }
+
+  // ---- Prime ----------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/prime/status') {
+    const u = needAuth(); if (!u) return;
+    const active = !!(u.prime && u.prime.active);
+    return sendJson(res, 200, { active, trialEndsAt: u.prime ? u.prime.trialEndsAt : null, method: u.prime ? u.prime.method : null });
+  }
+  if (method === 'POST' && pathname === '/api/prime/subscribe') {
+    const u = needAuth(); if (!u) return;
+    const m = body && body.method;
+    if (!['pix', 'boleto', 'card'].includes(m)) return sendErr(res, 400, 'método inválido (pix, boleto ou card)');
+    const trialDays = db.settings.primeTrialDays || 5;
+    u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, method: m };
+    await saveDb();
+    return sendJson(res, 200, { active: true, trialEndsAt: u.prime.trialEndsAt, trialDays });
+  }
+  if (method === 'GET' && pathname === '/api/prime/library') {
+    const u = needAuth(); if (!u) return;
+    return sendJson(res, 200, PRIME_LIBRARY);
+  }
+  if (method === 'POST' && pathname === '/api/prime/ask') {
+    const u = needAuth(); if (!u) return;
+    const q = body && body.question;
+    if (!q) return sendErr(res, 400, 'pergunta obrigatória');
+    return sendJson(res, 200, { answer: primeAskAnswer(q), note: 'Resposta baseada em regras da biblioteca do CuidaGo. A IA real precisa de uma chave de API — não está conectada.' });
+  }
+  if (method === 'GET' && pathname === '/api/prime/checklist') {
+    const u = needAuth(); if (!u) return;
+    return sendJson(res, 200, db.checklists[u.id] || []);
+  }
+  if (method === 'POST' && pathname === '/api/prime/checklist') {
+    const u = needAuth(); if (!u) return;
+    if (!Array.isArray(body)) return sendErr(res, 400, 'lista inválida');
+    db.checklists[u.id] = body;
+    await saveDb();
+    return sendJson(res, 200, db.checklists[u.id]);
+  }
+
+  // ---- Orders ---------------------------------------------------------------
+  if (method === 'POST' && pathname === '/api/orders') {
+    const u = needRole(['family']); if (!u) return;
+    const { place, duration, level, address, hospital, elder, paymentMethod } = body || {};
+    if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
+    if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
+    if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
+    if (!address || !address.street || !address.city) return sendErr(res, 400, 'informe o endereço completo');
+    if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
+    // Server computes the price; any client-sent total is ignored.
+    if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
+      return sendErr(res, 400, 'nível inválido');
+    }
+    const total = computePrice(db.settings, place, Number(duration), level);
+    if (total == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    const pct = db.settings.caregiverPct || 80;
+    const caregiverShare = round2(total * pct / 100);
+    const geo = await geocode(addressString(address));
+    const order = {
+      id: nextId('o'), familyId: u.id, caregiverId: null, place,
+      duration: Number(duration), level: place === 'home' ? level : null,
+      address, hospital: place === 'hospital' ? (hospital || {}) : null,
+      elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
+      status: 'pending',
+      lat: geo ? geo.lat : null, lng: geo ? geo.lng : null, geocoded: !!geo,
+      startedAtReal: null, endsAt: null, completedAt: null,
+      endedEarly: false, earlyEndReason: null,
+      paymentMethod, refusedBy: [], vitals: [], report: null,
+      ratings: {}, createdAt: Date.now(),
+    };
+    db.orders.push(order);
+    await saveDb();
+    return sendJson(res, 201, orderView(order, u));
+  }
+
+  if (method === 'GET' && pathname === '/api/orders/mine') {
+    const u = needAuth(); if (!u) return;
+    let list;
+    if (u.role === 'family') list = db.orders.filter(o => o.familyId === u.id);
+    else if (u.role === 'caregiver') list = db.orders.filter(o => o.caregiverId === u.id);
+    else list = db.orders;
+    return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  if (method === 'GET' && pathname === '/api/orders/available') {
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
+    if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
+    const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id));
+    return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  // Order sub-routes /:id/...
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|vitals|report|end|rate|messages))?$/);
+  if (mOrder) {
+    const orderId = mOrder[1];
+    const action = mOrder[2];
+    const order = findOrder(orderId);
+    if (!order) return sendErr(res, 404, 'pedido não encontrado');
+
+    if (method === 'GET' && !action) {
+      const u = needAuth(); if (!u) return;
+      const allowed = u.role === 'manager'
+        || order.familyId === u.id || order.caregiverId === u.id
+        || (u.role === 'caregiver' && order.status === 'pending');
+      if (!allowed) return sendErr(res, 403, 'sem permissão');
+      return sendJson(res, 200, orderView(order, u));
+    }
+
+    if (method === 'POST' && action === 'accept') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (!u.online) return sendErr(res, 403, 'fique online para aceitar pedidos');
+      if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado.');
+      if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
+      if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
+      order.status = 'accepted';
+      order.caregiverId = u.id;
+      await saveDb();
+      return sendJson(res, 200, orderView(order, u));
+    }
+
+    if (method === 'POST' && action === 'refuse') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (!order.refusedBy.includes(u.id)) order.refusedBy.push(u.id);
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && action === 'arrive') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
+      order.status = 'arrived';
+      await saveDb();
+      return sendJson(res, 200, orderView(order, u));
+    }
+
+    if (method === 'POST' && action === 'start') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
+      if (order.status !== 'arrived' && order.status !== 'accepted') {
+        return sendErr(res, 409, 'pedido precisa estar aceito/chegado para iniciar');
+      }
+      const lat = Number(body && body.lat);
+      const lng = Number(body && body.lng);
+      if (!isFinite(lat) || !isFinite(lng)) return sendErr(res, 400, 'envie sua localização (lat/lng)');
+      let warning = null;
+      if (order.geocoded === true && order.lat != null && order.lng != null) {
+        const dKm = haversineKm(lat, lng, order.lat, order.lng);
+        if (dKm > 0.3) {
+          return sendErr(res, 403, 'Você ainda está longe do endereço. Aproxime-se para iniciar o plantão.', { distanceKm: round2(dKm) });
+        }
+      } else {
+        // GPS-fallback: address could not be geocoded; trust caregiver GPS as reference.
+        order.lat = lat; order.lng = lng; order.geocoded = 'gps-fallback';
+        warning = 'Endereço não localizado no mapa; sua posição atual foi usada como referência (modo GPS).';
+      }
+      order.status = 'in_progress';
+      order.startedAtReal = Date.now();
+      order.endsAt = order.startedAtReal + order.duration * 3600000;
+      await saveDb();
+      return sendJson(res, 200, { ...orderView(order, u), ...(warning ? { warning } : {}) });
+    }
+
+    if (method === 'POST' && action === 'vitals') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (order.status !== 'in_progress') return sendErr(res, 409, 'plantão não está em andamento');
+      const v = { ...(body || {}), at: Date.now() };
+      order.vitals.push(v);
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Sinais vitais registrados.', kind: 'vital', data: v, createdAt: Date.now() });
+      await saveDb();
+      return sendJson(res, 201, v);
+    }
+
+    if (method === 'POST' && action === 'report') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (!['in_progress', 'completed'].includes(order.status)) return sendErr(res, 409, 'plantão não está em andamento');
+      const { descricao, medicacao, alimentacao, higiene, humorSono, ocorrencias } = body || {};
+      order.report = { descricao, medicacao, alimentacao, higiene, humorSono, ocorrencias, at: Date.now() };
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Relatório do plantão enviado.', kind: 'report', data: order.report, createdAt: Date.now() });
+      await saveDb();
+      return sendJson(res, 201, order.report);
+    }
+
+    if (method === 'POST' && action === 'end') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (order.status !== 'in_progress') return sendErr(res, 409, 'plantão não está em andamento');
+      const now = Date.now();
+      const reason = body && body.reason ? String(body.reason).trim() : '';
+      if (now < order.endsAt && !reason) {
+        return sendErr(res, 403, 'O plantão só termina no horário previsto. Para encerrar antes, escreva o motivo.', { endsAt: order.endsAt });
+      }
+      order.status = 'completed';
+      order.completedAt = now;
+      if (now < order.endsAt) { order.endedEarly = true; order.earlyEndReason = reason; }
+      // Wallet split (in-app only, no real money).
+      const manager = db.users.find(x => x.role === 'manager');
+      db.walletEntries.push(
+        { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: order.split.caregiver, status: 'available', createdAt: now },
+        { id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: order.split.manager, status: 'available', createdAt: now },
+      );
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
+      await saveDb();
+      return sendJson(res, 200, orderView(order, u));
+    }
+
+    if (method === 'POST' && action === 'rate') {
+      const u = needAuth(); if (!u) return;
+      if (order.status !== 'completed') return sendErr(res, 409, 'avaliação só após a conclusão');
+      const stars = Number(body && body.stars);
+      if (!stars || stars < 1 || stars > 5) return sendErr(res, 400, 'nota de 1 a 5');
+      if (u.role === 'family' && order.familyId === u.id) {
+        if (order.ratings.familyToCaregiver) return sendErr(res, 409, 'você já avaliou');
+        order.ratings.familyToCaregiver = { stars, tags: body.tags || [], comment: body.comment || '' };
+      } else if (u.role === 'caregiver' && order.caregiverId === u.id) {
+        if (order.ratings.caregiverToFamily) return sendErr(res, 409, 'você já avaliou');
+        order.ratings.caregiverToFamily = { stars, comment: body.comment || '' };
+      } else return sendErr(res, 403, 'sem permissão');
+      await saveDb();
+      return sendJson(res, 200, order.ratings);
+    }
+
+    if (method === 'GET' && action === 'messages') {
+      const u = needAuth(); if (!u) return;
+      const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id;
+      if (!allowed) return sendErr(res, 403, 'sem permissão');
+      return sendJson(res, 200, db.messages.filter(m => m.orderId === order.id).sort((a, b) => a.createdAt - b.createdAt));
+    }
+
+    if (method === 'POST' && action === 'messages') {
+      const u = needAuth(); if (!u) return;
+      const allowed = order.familyId === u.id || order.caregiverId === u.id;
+      if (!allowed) return sendErr(res, 403, 'somente família e cuidador(a) deste pedido');
+      const text = body && body.text ? String(body.text).trim() : '';
+      if (!text) return sendErr(res, 400, 'mensagem vazia');
+      const msg = { id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: u.role, text, kind: 'chat', createdAt: Date.now() };
+      db.messages.push(msg);
+      await saveDb();
+      return sendJson(res, 201, msg);
+    }
+
+    return sendErr(res, 404, 'rota não encontrada');
+  }
+
+  // ---- Inbox ---------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/messages') {
+    const u = needAuth(); if (!u) return;
+    const myOrderIds = db.orders
+      .filter(o => o.familyId === u.id || o.caregiverId === u.id)
+      .map(o => o.id);
+    const list = db.messages.filter(m =>
+      (m.orderId && myOrderIds.includes(m.orderId)) || m.toUserId === u.id);
+    return sendJson(res, 200, list.sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  // ---- Gestora --------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/manager/people') {
+    const u = needRole(['manager']); if (!u) return;
+    await saveDb();
+    return sendJson(res, 200, db.users.map(sanitizeUser));
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/cert-review/')) {
+    const u = needRole(['manager']); if (!u) return;
+    const userId = pathname.split('/').pop();
+    const target = findUserById(userId);
+    if (!target || target.role !== 'caregiver') return sendErr(res, 404, 'cuidador(a) não encontrado(a)');
+    const decision = body && body.decision;
+    if (decision === 'ok') {
+      target.certReview = 'approved';
+      target.renewalDeadline = null;
+    } else if (decision === 'renewal') {
+      target.certReview = 'renewal';
+      target.renewalDeadline = Date.now() + 30 * 86400000;
+      const alert = { id: nextId('al'), title: 'Renove seu certificado', message: 'Seu certificado precisa ser renovado em até 30 dias. Envie a foto do novo certificado na aba Conta.', createdAt: Date.now() };
+      db.alerts.push(alert);
+      db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager', text: alert.message, kind: 'system', createdAt: Date.now() });
+    } else return sendErr(res, 400, 'decisão inválida (ok ou renewal)');
+    await saveDb();
+    return sendJson(res, 200, sanitizeUser(target));
+  }
+  if (method === 'GET' && pathname === '/api/manager/orders') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, db.orders.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  return sendErr(res, 404, 'rota não encontrada');
+}
+
+// ---------------------------------------------------------------------------
+// Server
+// ---------------------------------------------------------------------------
+loadDb();
+
+const server = http.createServer(async (req, res) => {
+  // CORS: o APK Android (WebView Capacitor, https://localhost) chama esta API
+  // de outra origem; sem estes cabeçalhos o navegador bloqueia as chamadas.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = url.pathname;
+    if (pathname.startsWith('/api/')) {
+      let body = {};
+      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+        try { body = await readBody(req); }
+        catch (e) { return sendErr(res, 400, e.message === 'invalid JSON' ? 'JSON inválido' : e.message); }
+      }
+      await handleApi(req, res, pathname, body);
+    } else {
+      serveStatic(req, res, pathname);
+    }
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) sendErr(res, 500, 'erro interno');
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${DATA_PATH})`);
+});
