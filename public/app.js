@@ -531,7 +531,7 @@ A.uploadPhoto = async function(){
 };
 A.uploadDoc = async function(){
   const inp = $('#acc-doc'); if (!inp || !inp.files[0]) { A.err='Escolha um documento.'; render(); return; }
-  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/documents',{type:'Documento', dataUrl, name: inp.files[0].name}); A.user = await api('GET','/me'); A.msg='Documento enviado.'; render(); } catch(e){ A.err=e.message; render(); }
+  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/documents',{type:'Documento', dataUrl, name: inp.files[0].name}); const me = await api('GET','/me'); A.user = me.user || me; A.msg='Documento enviado.'; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.saveCard = function(){
   const num = ($('#card-num')||{}).value || '';
@@ -1026,7 +1026,7 @@ A.render = render; // exposed for debugging / automated checks
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
   if (A.token) {
     try {
-      A.user = await api('GET','/me');
+      const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
       A.screen = 'app'; A.tab = 'home';
       await loadCommon();
       startPolling();
