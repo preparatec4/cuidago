@@ -34,6 +34,7 @@ const A = {
   lastGps: null,
   gpsDist: null,
   managerSetupNeeded: false,
+  earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
 };
 
@@ -340,6 +341,15 @@ function startPolling(){
   A.tickTimer = setInterval(()=>{ document.querySelectorAll('[data-countdown]').forEach(el=>{ const end = Number(el.dataset.countdown); el.textContent = fmtLeft(end - Date.now()); }); }, 1000);
 }
 function stopPolling(){ if (A.pollTimer) clearInterval(A.pollTimer); if (A.tickTimer) clearInterval(A.tickTimer); A.pollTimer = A.tickTimer = null; }
+/* Enquanto a pessoa digita (motivo de cancelamento, chat, relatorio...),
+   o polling NAO remonta a tela: remontar fechava o teclado, escondia a
+   caixa do motivo e apagava o texto a cada 4 segundos. */
+function isEditing(){
+  const el = document.activeElement;
+  if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !['checkbox','radio','file','button','submit'].includes(el.type)))) return true;
+  const box = document.getElementById('early-end-box');
+  return !!(A.earlyEnd && A.earlyEnd.open && box && !box.classList.contains('hidden'));
+}
 async function pollOnce(){
   if (!A.user || !A.token) return;
   try {
@@ -353,9 +363,9 @@ async function pollOnce(){
       try { A.mine = await api('GET','/orders/mine'); } catch(e){}
       const going = (A.mine||[]).find(o=>['accepted','arrived'].includes(o.status));
       if (going && A.shareLocation) A.shareLocation(going.id);
-      if (A.screen==='app' && A.tab==='home') render();
-      if (A.screen==='app' && A.tab==='agenda') render();
-      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
+      if (!isEditing() && A.screen==='app' && A.tab==='home') render();
+      if (!isEditing() && A.screen==='app' && A.tab==='agenda') render();
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
       maybeAlert();
     } else if (A.user.role === 'family') {
       try {
@@ -367,9 +377,9 @@ async function pollOnce(){
       const mine = await api('GET','/orders/mine');
       const changed = JSON.stringify(mine.map(o=>o.id+o.status)) !== JSON.stringify(A.mine.map(o=>o.id+o.status));
       A.mine = mine;
-      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
-      else if (changed && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
-      if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); render(); }
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
+      else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
+      if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
     }
   } catch(e){ /* polling silencioso; token expirado volta ao login na próxima ação */ }
 }
@@ -1317,11 +1327,12 @@ function viewOrderDetail(){
       const locked = Date.now() < endMs;
       h += `<div class="card"><h3>⏹️ Encerrar plantão</h3>
       <p class="muted small">Término exato: <b>${hm(o.endsAt)}</b> · falta <b data-countdown="${endMs}">--:--:--</b></p>
-      ${locked ? `<button class="btn btn-red" onclick="A.showEarlyEnd()">Encerrar antes do horário (com motivo)</button>` : `<button class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar plantão</button>`}
-      <div id="early-end-box" class="hidden"><label>Motivo do encerramento antecipado (obrigatório)</label><textarea id="early-reason" placeholder="Ex.: família pediu para encerrar mais cedo…"></textarea>
-      <label style="display:block;margin:8px 0"><input type="checkbox" id="early-not-alone" style="width:auto;margin-right:8px">Confirmo que o(a) idoso(a) <b>não está sozinho(a)</b></label>
+      ${locked ? `<button type="button" class="btn btn-red" onclick="A.showEarlyEnd('${o.id}')">Cancelar / encerrar antes do horário (com motivo)</button>` : `<button type="button" class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar plantão</button>`}
+      <div id="early-end-box" class="${(A.earlyEnd.open && A.earlyEnd.orderId===o.id) ? '' : 'hidden'}"><label>Motivo do cancelamento / encerramento antecipado (obrigatório)</label><textarea id="early-reason" rows="4" placeholder="Ex.: família pediu para encerrar mais cedo…" oninput="A.earlyEndInput(this)">${(A.earlyEnd.orderId===o.id) ? esc(A.earlyEnd.reason) : ''}</textarea>
+      <label style="display:block;margin:8px 0"><input type="checkbox" id="early-not-alone" style="width:auto;margin-right:8px" ${(A.earlyEnd.orderId===o.id && A.earlyEnd.notAlone) ? 'checked' : ''} onchange="A.earlyEndNotAlone(this)">Confirmo que o(a) idoso(a) <b>não está sozinho(a)</b></label>
       <p class="small muted">Ao encerrar antes do horário, a Gestora avalia o motivo, o app cria um pedido substituto imediato e o valor do plantão vai para o próximo cuidador. Você recebe só a taxa de saída.</p>
-      <button class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value, document.getElementById('early-not-alone').checked)">Confirmar encerramento antecipado</button></div></div>`;
+      <p id="early-end-error" class="err hidden"></p>
+      <button type="button" class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value, document.getElementById('early-not-alone').checked)">Confirmar encerramento antecipado</button></div></div>`;
       h += `<div class="card" id="vitals-box"><h3>🩺 Registrar sinais vitais</h3>
       <div class="row"><div><label>Pressão</label><input id="v-pressao" placeholder="120/80"></div><div><label>Freq. cardíaca</label><input id="v-fc" inputmode="numeric" placeholder="72"></div></div>
       <div class="row"><div><label>Temperatura °C</label><input id="v-temp" inputmode="decimal" placeholder="36,5"></div><div><label>Saturação %</label><input id="v-sat" inputmode="numeric" placeholder="98"></div></div>
@@ -1406,15 +1417,31 @@ A.startShift = async function(id){
     }
   }, ()=>{ A.err='Ative o GPS para iniciar o plantão.'; render(); }, {enableHighAccuracy:true, timeout:10000});
 };
-A.showEarlyEnd = function(){ const b = $('#early-end-box'); if (b) b.classList.remove('hidden'); };
+A.showEarlyEnd = function(id){
+  if (A.earlyEnd.orderId !== id) A.earlyEnd = { orderId: id, open: true, reason: '', notAlone: false };
+  else A.earlyEnd.open = true;
+  const b = $('#early-end-box'); if (b) b.classList.remove('hidden');
+  const t = $('#early-reason');
+  if (t) { t.scrollIntoView({behavior:'smooth', block:'center'}); setTimeout(()=>{ try { t.focus({preventScroll:true}); } catch(e){ t.focus(); } }, 250); }
+};
+A.earlyEndInput = function(el){ A.earlyEnd.open = true; A.earlyEnd.reason = el.value; };
+A.earlyEndNotAlone = function(el){ A.earlyEnd.open = true; A.earlyEnd.notAlone = !!el.checked; };
+function earlyEndError(msg, focusId){
+  const e = $('#early-end-error');
+  if (e) { e.textContent = msg; e.classList.remove('hidden'); e.scrollIntoView({behavior:'smooth', block:'center'}); }
+  else { A.err = msg; }
+  const f = focusId && document.getElementById(focusId);
+  if (f) setTimeout(()=>{ try { f.focus({preventScroll:true}); } catch(err){ f.focus(); } }, 150);
+}
 A.endShift = async function(id, reason, elderNotAlone){
   reason = (reason||'').trim();
   const o = A.currentOrder;
   const early = o && o.endsAt && Date.now() < new Date(o.endsAt).getTime();
-  if (early && !reason) { A.err='Para encerrar antes do horário, escreva o motivo.'; render(); return; }
-  if (early && !elderNotAlone) { A.err='Confirme que o(a) idoso(a) não está sozinho(a) para encerrar antes do horário.'; render(); return; }
-  try { const res = await api('POST','/orders/'+id+'/end', early?{reason, elderNotAlone:true}:{}); A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = res.substituteOrder ? 'Plantão encerrado. Pedido substituto imediato criado — o valor do plantão vai para o próximo cuidador e a Gestora vai avaliar o motivo.' : 'Plantão encerrado. Valor liberado na carteira.'; render(); }
-  catch(e){ A.err=e.message; render(); }
+  if (early) { A.earlyEnd = { orderId: id, open: true, reason: (document.getElementById('early-reason')||{}).value || reason, notAlone: !!elderNotAlone }; }
+  if (early && !reason) { earlyEndError('Para cancelar / encerrar antes do horário, escreva o motivo.', 'early-reason'); return; }
+  if (early && !elderNotAlone) { earlyEndError('Confirme que o(a) idoso(a) não está sozinho(a) para encerrar antes do horário.', 'early-not-alone'); return; }
+  try { const res = await api('POST','/orders/'+id+'/end', early?{reason, elderNotAlone:true}:{}); A.earlyEnd = { orderId: null, open: false, reason: '', notAlone: false }; A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = res.substituteOrder ? 'Plantão encerrado. Pedido substituto imediato criado — o valor do plantão vai para o próximo cuidador e a Gestora vai avaliar o motivo.' : 'Plantão encerrado. Valor liberado na carteira.'; render(); }
+  catch(e){ if (early) earlyEndError(e.message, 'early-reason'); else { A.err=e.message; render(); } }
 };
 A.sendVitals = async function(id){
   const v = id2 => { const el=document.getElementById(id2); return el?el.value.trim():''; };
