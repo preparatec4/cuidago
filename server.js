@@ -18,13 +18,21 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_PATH = process.env.CUIDAGO_DATA
   || path.join(__dirname, 'data', 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-// Tolerate a whole .env line pasted as the value (DATABASE_URL='postgres://...'),
-// which is what Neon's "Copy .env" button produces.
-const DATABASE_URL = (process.env.DATABASE_URL || '')
-  .trim()
-  .replace(/^DATABASE_URL\s*=\s*/, '')
-  .replace(/^['"]|['"]$/g, '')
-  .trim();
+// Tolerate anything pasted as the value: Neon's "Copy .env" produces comment
+// lines ("# Postgres — your database ..."), blank lines and then
+// DATABASE_URL='postgresql://...'. Extract the first postgres URL found
+// anywhere in the text; fall back to the raw trimmed value (local file mode
+// when empty, loud failure when set-but-invalid — never a silent empty seed).
+function extractDatabaseUrl(raw) {
+  const text = String(raw || '');
+  const m = text.match(/postgres(?:ql)?:\/\/[^\s'"`<>]+/i);
+  if (m) return m[0].replace(/[)\],;]+$/, '');
+  return text.trim()
+    .replace(/^DATABASE_URL\s*=\s*/i, '')
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+const DATABASE_URL = extractDatabaseUrl(process.env.DATABASE_URL);
 
 // ---------------------------------------------------------------------------
 // Store: in-memory cache, persisted as one JSON document — to Postgres when
