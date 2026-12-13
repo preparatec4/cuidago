@@ -51,3 +51,22 @@ Goal: a public link any phone can open (no Muse), with shared data between famil
 ## Recommendation
 
 Start with **Fly.io (Option 1)**: it is the only free-ish option where the data file survives restarts, which this app needs. Test the link with two phones, then decide about paid hosting and the Play Store.
+
+## Banco permanente grátis (atualização 2026-12-13)
+
+O servidor agora aceita `DATABASE_URL`: com ela, todos os dados (cadastros,
+senhas, pedidos, carteiras) ficam num Postgres externo e sobrevivem a
+reinícios do Render. Sem ela, continua o arquivo local de teste.
+
+- Banco recomendado: **Neon Free** (neon.com) — plano gratuito permanente,
+  sem cartão, 1 GB por projeto; o compute dorme após 5 min parado e acorda
+  na próxima consulta. Não usar o Postgres gratuito do Render: expira em
+  30 dias e é apagado.
+- Passos: criar conta no Neon → criar projeto (região São Paulo se houver)
+  → copiar a connection string → no Render, serviço `cuidago` →
+  Environment → adicionar `DATABASE_URL` com esse valor → salvar (o Render
+  reinicia sozinho). A tabela `cuidago_state` é criada automaticamente.
+- A connection string é senha: colar só no Render, nunca no chat/GitHub.
+- Limite honesto: os dados ficam num documento JSON único (fotos incluídas).
+  Serve para o lançamento e os primeiros usuários dentro de 1 GB; crescendo,
+  o próximo passo é separar tabelas/fotos.

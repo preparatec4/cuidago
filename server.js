@@ -1,7 +1,9 @@
-// CuidaGo standalone backend — zero dependencies, plain Node.js built-ins only.
-// Run: node server.js   (PORT env, default 3000; CUIDAGO_DATA env overrides data path)
+// CuidaGo standalone backend — Node.js built-ins + `pg` only when DATABASE_URL
+// is set. Run: node server.js   (PORT env, default 3000; CUIDAGO_DATA env
+// overrides the local data path; DATABASE_URL switches the store to Postgres,
+// which survives Render restarts/redeploys — the local file does not).
 // NOTE: passwords are salted SHA-256 (demo-grade only). Real production use needs
-// bcrypt/argon2 + HTTPS + a real database. Real money movement is NOT live:
+// bcrypt/argon2 + HTTPS. Real money movement is NOT live:
 // wallets are in-app records only; charging Pix/card and paying withdrawals needs
 // a payment provider (e.g. Asaas / Mercado Pago) connected later.
 'use strict';
@@ -16,9 +18,13 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_PATH = process.env.CUIDAGO_DATA
   || path.join(__dirname, 'data', 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATABASE_URL = process.env.DATABASE_URL || '';
 
 // ---------------------------------------------------------------------------
-// Store: in-memory cache + atomic writes (temp file + rename) + write mutex.
+// Store: in-memory cache, persisted as one JSON document — to Postgres when
+// DATABASE_URL is set (permanent; survives restarts), otherwise to a local
+// file with atomic writes (temp file + rename; lost on Render free restarts).
+// Saves are serialized and coalesced.
 // ---------------------------------------------------------------------------
 function seedData() {
   return {
@@ -54,25 +60,56 @@ function seedData() {
 
 let db = null;
 let writeQueue = Promise.resolve();
+let saveQueued = false;
+let pgPool = null;
 
-function loadDb() {
+function normalizeDb(parsed) {
+  const out = parsed && typeof parsed === 'object' ? parsed : {};
+  // Backfill any missing top-level keys (forward-compat).
+  const seed = seedData();
+  for (const k of Object.keys(seed)) if (out[k] === undefined) out[k] = seed[k];
+  // Migrate old single-price settings to day/night/24h approved values.
+  const mig = (obj, def) => { if (!obj) return def; if (obj.day12 == null) obj.day12 = obj.h12 != null ? obj.h12 : def.day12; if (obj.night12 == null) obj.night12 = def.night12; if (obj.h24 == null) obj.h24 = def.h24; delete obj.h12; return obj; };
+  out.settings = out.settings || seed.settings;
+  out.settings.home = out.settings.home || {};
+  for (const lvl of ['independente','semi','dependente']) out.settings.home[lvl] = mig(out.settings.home[lvl], seed.settings.home[lvl]);
+  out.settings.hospital = mig(out.settings.hospital, seed.settings.hospital);
+  return out;
+}
+
+function loadDbFile() {
   try {
-    const raw = fs.readFileSync(DATA_PATH, 'utf8');
-    db = JSON.parse(raw);
-    // Backfill any missing top-level keys (forward-compat).
-    const seed = seedData();
-    for (const k of Object.keys(seed)) if (db[k] === undefined) db[k] = seed[k];
-    // Migrate old single-price settings to day/night/24h approved values.
-    const mig = (obj, def) => { if (!obj) return def; if (obj.day12 == null) obj.day12 = obj.h12 != null ? obj.h12 : def.day12; if (obj.night12 == null) obj.night12 = def.night12; if (obj.h24 == null) obj.h24 = def.h24; delete obj.h12; return obj; };
-    db.settings = db.settings || seed.settings;
-    db.settings.home = db.settings.home || {};
-    for (const lvl of ['independente','semi','dependente']) db.settings.home[lvl] = mig(db.settings.home[lvl], seed.settings.home[lvl]);
-    db.settings.hospital = mig(db.settings.hospital, seed.settings.hospital);
+    db = normalizeDb(JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')));
   } catch (e) {
     db = seedData();
-    fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
     saveDbSync();
   }
+}
+
+async function initDb() {
+  if (!DATABASE_URL) { loadDbFile(); return 'arquivo local'; }
+  const { Pool } = require('pg');
+  const isLocal = /@(localhost|127\.0\.0\.1)[:/]/.test(DATABASE_URL);
+  pgPool = new Pool({
+    connectionString: DATABASE_URL,
+    max: 2,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 15000,
+    // Hosted Postgres (Neon/Supabase/Render) requires TLS.
+    ssl: isLocal ? false : { rejectUnauthorized: false },
+  });
+  await pgPool.query(
+    'CREATE TABLE IF NOT EXISTS cuidago_state (' +
+    'id integer PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())'
+  );
+  const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
+  if (rows.length && rows[0].data) {
+    db = normalizeDb(typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data);
+  } else {
+    db = seedData();
+    await persistDb();
+  }
+  return 'Postgres (DATABASE_URL)';
 }
 
 function saveDbSync() {
@@ -82,9 +119,36 @@ function saveDbSync() {
   fs.renameSync(tmp, DATA_PATH);
 }
 
-// Serialized async save: concurrent requests cannot interleave/corrupt writes.
+async function persistDb() {
+  if (!pgPool) { saveDbSync(); return; }
+  const payload = JSON.stringify(db);
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await pgPool.query(
+        'INSERT INTO cuidago_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) ' +
+        'ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()',
+        [payload]
+      );
+      return;
+    } catch (e) {
+      lastErr = e;
+      await new Promise(r => setTimeout(r, 400 * (attempt + 1)));
+    }
+  }
+  // Never pretend a registration was saved when it was not.
+  console.error('Falha ao salvar no Postgres:', lastErr && lastErr.message);
+  throw lastErr;
+}
+
+// Serialized, coalesced async save: concurrent requests cannot interleave,
+// and a burst of saves collapses into one write of the latest state.
 function saveDb() {
-  writeQueue = writeQueue.then(() => { saveDbSync(); }).catch(() => { saveDbSync(); });
+  if (saveQueued) return writeQueue;
+  saveQueued = true;
+  writeQueue = writeQueue
+    .catch(() => {})
+    .then(async () => { saveQueued = false; await persistDb(); });
   return writeQueue;
 }
 
@@ -172,22 +236,22 @@ function saoPauloParts(ms) {
 function shiftTimeLockError(date, duration, shift, ms) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return 'escolha a data do plantão';
   const now = saoPauloParts(ms == null ? nowMs() : ms);
-  if (date < now.date) return 'Essa data já passou. Não dá para pedir plantão para uma data que já passou. Escolha a data de hoje ou de amanhã para pedir.';
+  if (date < now.date) return '⚠️ ATENÇÃO: Essa data já passou. Escolha a data de HOJE ou de AMANHÃ para pedir o seu plantão.';
   if (date > now.date) return null; // datas futuras livres
   // Hoje: trava pelo horário de início fixo.
   if (Number(duration) === 24) {
     if (now.minutes >= 7 * 60) return now.minutes >= 19 * 60
-      ? 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.'
-      : 'O plantão de 24 horas de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer 24 horas? Escolha a data de amanhã.';
+      ? '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.'
+      : '⚠️ ATENÇÃO: Hoje já passou das 7 da manhã. O plantão de 24 horas de hoje já começou, então não pode mais ser pedido para hoje. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer 24 horas, escolha AMANHÃ na data.';
     return null;
   }
   if (shift === 'day' && now.minutes >= 7 * 60) {
     return now.minutes >= 19 * 60
-      ? 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.'
-      : 'O plantão DIURNO de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer diurno? Escolha a data de amanhã.';
+      ? '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.'
+      : '⚠️ ATENÇÃO: Hoje já passou das 7 da manhã. O plantão do DIA de hoje não pode mais ser pedido. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer plantão do dia, escolha AMANHÃ na data.';
   }
   if (shift === 'night' && now.minutes >= 19 * 60) {
-    return 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.';
+    return '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.';
   }
   return null;
 }
@@ -540,7 +604,8 @@ async function handleApi(req, res, pathname, body) {
   // ---- Me ------------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/me') {
     const u = needAuth(); if (!u) return;
-    await saveDb(); // persist any derived certReview transition
+    // No save here: certReview blocking is derived on every read, and saving
+    // on every /me would keep the free database awake.
     return sendJson(res, 200, { user: sanitizeUser(u) });
   }
   if (method === 'POST' && pathname === '/api/me/photo') {
@@ -794,7 +859,7 @@ async function handleApi(req, res, pathname, body) {
     if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
     if (!date) return sendErr(res, 400, 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
-    if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'escolha plantão diurno (07:00–19:00) ou noturno (19:00–07:00)');
+    if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
     const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
     if (lockErr) return sendErr(res, 400, lockErr);
     // Server computes the price; any client-sent total is ignored.
@@ -1122,7 +1187,7 @@ async function handleApi(req, res, pathname, body) {
 // ---------------------------------------------------------------------------
 // Server
 // ---------------------------------------------------------------------------
-loadDb();
+// db is loaded in initDb() below, before listen().
 
 const server = http.createServer(async (req, res) => {
   // CORS: o APK Android (WebView Capacitor, https://localhost) chama esta API
@@ -1150,6 +1215,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${DATA_PATH})`);
-});
+initDb()
+  .then((where) => {
+    server.listen(PORT, () => {
+      console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);
+    });
+  })
+  .catch((e) => {
+    // With DATABASE_URL set, never fall back to an empty seed: that would
+    // look like every account vanished. Fail loudly so the host restarts us.
+    console.error('Falha ao carregar o banco de dados:', e && e.message);
+    process.exit(1);
+  });

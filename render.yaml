@@ -1,8 +1,8 @@
 # Render Blueprint — CuidaGo standalone
 # Deploy: create a Web Service from the repo (Docker runtime).
-# NOTE (free tier): the filesystem is ephemeral — data/data.json is lost on
-# restart/redeploy. Fine for testing the public link; for real use, add a
-# persistent disk (paid) or move the store to Postgres. See DEPLOY.md.
+# Persistence: set DATABASE_URL (free Neon Postgres, no expiry) in the
+# Render dashboard Environment tab. Without it the store falls back to a
+# local file, which the free tier wipes on restart/redeploy.
 services:
   - type: web
     name: cuidago
@@ -12,3 +12,5 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATABASE_URL
+        sync: false

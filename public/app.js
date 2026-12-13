@@ -474,18 +474,18 @@ function shiftAvailability(dateStr){
   const livre = { day:true, night:true, h24:true, today:now.date, title:'', note:'', reasons:{ day:'', night:'', h24:'' } };
   if (!dateStr) return livre;
   if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date,
-    title:'Essa data já passou',
-    note:'Não dá para pedir plantão para uma data que já passou. Escolha a data de hoje ou de amanhã para pedir.',
-    reasons:{ day:'data já passou', night:'data já passou', h24:'data já passou' } };
+    title:'⚠️ ATENÇÃO: essa data já passou',
+    note:'Escolha a data de HOJE ou de AMANHÃ para pedir o seu plantão.',
+    reasons:{ day:'essa data já passou', night:'essa data já passou', h24:'essa data já passou' } };
   if (dateStr > now.date) return livre;
   if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date,
-    title:'Para hoje não dá mais para pedir plantão',
-    note:'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.',
-    reasons:{ day:'já começou às 07:00', night:'já começou às 19:00', h24:'já começou às 07:00' } };
+    title:'⚠️ ATENÇÃO: hoje não dá mais para pedir',
+    note:'Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.',
+    reasons:{ day:'hoje já começou — só amanhã', night:'hoje já começou — só amanhã', h24:'hoje já começou — só amanhã' } };
   if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date,
-    title:'Para hoje, só o plantão noturno',
-    note:'O plantão DIURNO de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. O plantão de 24 horas de hoje também já começou às 07:00. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer diurno? Escolha a data de amanhã.',
-    reasons:{ day:'já começou às 07:00 — só amanhã', night:'', h24:'já começou às 07:00 — só amanhã' } };
+    title:'⚠️ ATENÇÃO: hoje só dá o plantão da NOITE',
+    note:'Hoje já passou das 7 da manhã. O plantão do DIA de hoje não pode mais ser pedido. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer plantão do dia, escolha AMANHÃ na data.',
+    reasons:{ day:'hoje já passou das 7 da manhã — só amanhã', night:'', h24:'hoje já passou das 7 da manhã — só amanhã' } };
   return livre;
 }
 const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
@@ -512,17 +512,17 @@ function viewOrderForm(){
   if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
   h += `<label>Data do plantão</label><input type="date" id="of-date" required min="${av.today}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
-  ${av.note ? `<div class="shift-lock-notice" role="alert"><div class="shift-lock-title">⏰ ${esc(av.title)}</div><p>${esc(av.note)}</p></div>` : ''}
+  ${av.note ? `<div class="shift-lock-notice" role="alert"><div class="shift-lock-title">${esc(av.title)}</div><p>${esc(av.note)}</p></div>` : ''}
   <label>Duração do plantão</label>
   <div class="seg seg-shift">
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
     <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled'} onclick="A.setDuration(24)"><span>24 horas${av.h24?'':' 🔒'}</span>${av.reasons.h24?`<small class="lock-reason">${esc(av.reasons.h24)}</small>`:''}</button>
   </div>`;
   if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg seg-shift">
-    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Diurno 07:00–19:00${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
-    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Noturno 19:00–07:00${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>
-    <p class="small muted">Horários fixos: diurno 07:00–19:00, noturno 19:00–07:00. O plantão noturno tem valor maior que o diurno.</p>`;
-  else h += `<p class="small muted">Plantão de 24h: 07:00 até 07:00 do dia seguinte, preço fixo.</p>`;
+    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Plantão do DIA (7 da manhã até 7 da noite)${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
+    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Plantão da NOITE (7 da noite até 7 da manhã)${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>
+    <p class="small muted">Plantão do DIA: das 7 da manhã até as 7 da noite. Plantão da NOITE: das 7 da noite até as 7 da manhã. O plantão da noite custa um pouco mais.</p>`;
+  else h += `<p class="small muted">Plantão de 24 horas: começa às 7 da manhã e termina às 7 da manhã do dia seguinte. Preço fixo.</p>`;
   if (f.place==='home') {
     const levels = [['independente','Independente','Consegue se virar sozinho(a) na maior parte do tempo; precisa de companhia, ajuda leve e supervisão.'],['semi','Semi-dependente','Precisa de ajuda para banho, vestir-se, andar ou se alimentar em parte do dia.'],['dependente','Dependente','Precisa de ajuda total: banho, alimentação, locomoção e cuidados constantes.']];
     h += `<label>Como está o(a) idoso(a)? Toque em uma opção:</label><div class="levels">` + levels.map(([k,t,d])=>{
