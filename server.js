@@ -18,7 +18,13 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_PATH = process.env.CUIDAGO_DATA
   || path.join(__dirname, 'data', 'data.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATABASE_URL = process.env.DATABASE_URL || '';
+// Tolerate a whole .env line pasted as the value (DATABASE_URL='postgres://...'),
+// which is what Neon's "Copy .env" button produces.
+const DATABASE_URL = (process.env.DATABASE_URL || '')
+  .trim()
+  .replace(/^DATABASE_URL\s*=\s*/, '')
+  .replace(/^['"]|['"]$/g, '')
+  .trim();
 
 // ---------------------------------------------------------------------------
 // Store: in-memory cache, persisted as one JSON document — to Postgres when
@@ -567,7 +573,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager') });
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
