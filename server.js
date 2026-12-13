@@ -58,6 +58,20 @@ const ASAAS_BASE = (process.env.ASAAS_BASE_URL || (ASAAS_SANDBOX
 const ASAAS_WEBHOOK_TOKEN = String(process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
 const pagamentoReal = () => !!ASAAS_API_KEY;
 
+// Recuperação da senha da Gestora sem e-mail/SMTP: Bruno cria um código
+// secreto temporário só no Environment do Render e digita o mesmo código no
+// app. O servidor guarda apenas uma impressão scrypt do código já usado,
+// portanto o mesmo valor funciona uma única vez; para recuperar de novo,
+// basta trocar o valor da variável no Render. Nunca vai para código/chat.
+function extractManagerRecoverySecret(raw) {
+  return String(raw || '').trim()
+    .replace(/^MANAGER_RECOVERY_SECRET\s*=\s*/i, '')
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+const MANAGER_RECOVERY_SECRET = extractManagerRecoverySecret(process.env.MANAGER_RECOVERY_SECRET);
+const managerRecoveryConfigured = () => MANAGER_RECOVERY_SECRET.length >= 12;
+
 // ---------------------------------------------------------------------------
 // Web Push (alerta fora do app): pedido novo p/ cuidadores online e SOS p/
 // familia chegam como notificacao do celular mesmo com o app fechado/minimizado
@@ -416,7 +430,8 @@ function seedData() {
     ],
     alerts: [],
     sessions: [], // {token, userId, createdAt}
-    resetCodes: {}, // email -> {code, expiresAt}
+    resetCodes: {}, // email -> {code, expiresAt} (nunca para a Gestora)
+    managerRecoveryUsed: [], // impressões scrypt de códigos de recuperação já usados
     checklists: {}, // userId -> [{id, text, done}]
     primeEntries: [], // {id,userId,category,data,createdAt}
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
@@ -532,6 +547,45 @@ function hashPassword(password, salt) {
   return crypto.createHash('sha256').update(salt + ':' + password).digest('hex');
 }
 function newToken() { return crypto.randomBytes(32).toString('hex'); }
+function timingSafeEqualText(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+function recoverySecretFingerprint(secret) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(secret), salt, 32).toString('hex');
+  return { salt, hash, usedAt: Date.now() };
+}
+function recoverySecretWasUsed(secret) {
+  return (db.managerRecoveryUsed || []).some((rec) => {
+    try {
+      const expected = Buffer.from(String(rec.hash || ''), 'hex');
+      const actual = crypto.scryptSync(String(secret), String(rec.salt || ''), 32);
+      return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    } catch (e) { return false; }
+  });
+}
+// Freio simples contra tentativa repetida de adivinhar o código da Gestora.
+const managerRecoveryAttempts = new Map(); // chave -> {count, firstAt, lockedUntil}
+function managerRecoveryAttemptKey(req, email) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
+  return ip + '|' + String(email || '').trim().toLowerCase();
+}
+function managerRecoveryLockedMs(key) {
+  const rec = managerRecoveryAttempts.get(key);
+  if (!rec || !rec.lockedUntil) return 0;
+  return Math.max(0, rec.lockedUntil - Date.now());
+}
+function noteManagerRecoveryFailure(key) {
+  const now = Date.now();
+  let rec = managerRecoveryAttempts.get(key);
+  if (!rec || now - rec.firstAt > 15 * 60 * 1000) rec = { count: 0, firstAt: now, lockedUntil: 0 };
+  rec.count += 1;
+  if (rec.count >= 5) rec.lockedUntil = now + 15 * 60 * 1000;
+  managerRecoveryAttempts.set(key, rec);
+}
 
 function sanitizeUser(u) {
   if (!u) return null;
@@ -982,6 +1036,9 @@ async function handleApi(req, res, pathname, body) {
     const { email } = body || {};
     const u = findUserByEmail(email);
     if (!u) return sendErr(res, 404, 'e-mail não encontrado');
+    if (u.role === 'manager') {
+      return sendErr(res, 403, 'A senha da Gestora só pode ser recuperada na Área da Gestora, com o código secreto do Render.');
+    }
     const code = String(Math.floor(100000 + Math.random() * 900000));
     db.resetCodes[String(email).toLowerCase()] = { code, expiresAt: Date.now() + 15 * 60 * 1000 };
     await saveDb();
@@ -997,8 +1054,13 @@ async function handleApi(req, res, pathname, body) {
     }
     const u = findUserByEmail(email);
     if (!u || !newPassword) return sendErr(res, 400, 'dados inválidos');
+    if (u.role === 'manager') {
+      return sendErr(res, 403, 'A senha da Gestora só pode ser recuperada na Área da Gestora, com o código secreto do Render.');
+    }
     u.salt = crypto.randomBytes(16).toString('hex');
     u.passwordHash = hashPassword(newPassword, u.salt);
+    u.passwordChangedAt = Date.now();
+    db.sessions = db.sessions.filter(x => x.userId !== u.id);
     delete db.resetCodes[String(email).toLowerCase()];
     await saveDb();
     return sendJson(res, 200, { ok: true });
@@ -1033,7 +1095,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length });
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -1053,6 +1115,66 @@ async function handleApi(req, res, pathname, body) {
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
     await saveDb();
     return sendJson(res, 201, { token, user: sanitizeUser(user) });
+  }
+
+  if (method === 'POST' && pathname === '/api/manager/recover-password') {
+    const manager = db.users.find(u => u.role === 'manager');
+    if (!manager) return sendErr(res, 409, 'a Gestora ainda não foi criada');
+    if (!managerRecoveryConfigured()) {
+      return sendErr(res, 503, 'Recuperação ainda não ativada: no Render, serviço cuidago → Environment → Add variable → NAME MANAGER_RECOVERY_SECRET e VALUE um código secreto inventado por você, com pelo menos 12 caracteres. Salve, espere o app reiniciar e volte aqui.');
+    }
+    const { email, recoverySecret, newPassword } = body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !recoverySecret || !newPassword) {
+      return sendErr(res, 400, 'preencha o e-mail da Gestora, o código secreto do Render e a nova senha');
+    }
+    if (String(newPassword).length < 8) {
+      return sendErr(res, 400, 'a nova senha da Gestora precisa ter pelo menos 8 caracteres');
+    }
+    const attemptKey = managerRecoveryAttemptKey(req, cleanEmail);
+    const lockedMs = managerRecoveryLockedMs(attemptKey);
+    if (lockedMs > 0) {
+      return sendErr(res, 429, 'Muitas tentativas. Aguarde ' + Math.ceil(lockedMs / 60000) + ' minuto(s) e tente de novo.');
+    }
+    const emailOk = timingSafeEqualText(cleanEmail, String(manager.email || '').trim().toLowerCase());
+    const secretOk = timingSafeEqualText(String(recoverySecret), MANAGER_RECOVERY_SECRET);
+    if (!emailOk || !secretOk) {
+      noteManagerRecoveryFailure(attemptKey);
+      return sendErr(res, 401, 'e-mail da Gestora ou código secreto inválido');
+    }
+    if (recoverySecretWasUsed(String(recoverySecret))) {
+      return sendErr(res, 409, 'Este código secreto já foi usado. No Render, troque o VALUE de MANAGER_RECOVERY_SECRET por um código novo, salve e tente outra vez.');
+    }
+
+    // Só troca a senha: conta, pedidos, pessoas, preços e carteiras ficam intactos.
+    const before = {
+      salt: manager.salt,
+      passwordHash: manager.passwordHash,
+      passwordChangedAt: manager.passwordChangedAt,
+      sessions: db.sessions,
+      resetCodes: db.resetCodes,
+      managerRecoveryUsed: db.managerRecoveryUsed,
+    };
+    try {
+      manager.salt = crypto.randomBytes(16).toString('hex');
+      manager.passwordHash = hashPassword(String(newPassword), manager.salt);
+      manager.passwordChangedAt = Date.now();
+      db.sessions = db.sessions.filter(x => x.userId !== manager.id);
+      db.resetCodes = { ...(db.resetCodes || {}) };
+      delete db.resetCodes[cleanEmail];
+      db.managerRecoveryUsed = [...(db.managerRecoveryUsed || []), recoverySecretFingerprint(String(recoverySecret))];
+      await saveDb();
+    } catch (e) {
+      manager.salt = before.salt;
+      manager.passwordHash = before.passwordHash;
+      manager.passwordChangedAt = before.passwordChangedAt;
+      db.sessions = before.sessions;
+      db.resetCodes = before.resetCodes;
+      db.managerRecoveryUsed = before.managerRecoveryUsed;
+      throw e;
+    }
+    managerRecoveryAttempts.delete(attemptKey);
+    return sendJson(res, 200, { ok: true, message: 'Senha da Gestora redefinida. Entre com a nova senha.' });
   }
 
   if (method === 'POST' && pathname === '/api/manager/login') {

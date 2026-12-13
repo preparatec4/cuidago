@@ -34,6 +34,8 @@ const A = {
   lastGps: null,
   gpsDist: null,
   managerSetupNeeded: false,
+  managerRecoveryConfigured: null, // null = ainda conferindo; true/false vem de /manager/status
+  managerEmail: '',
   payStatus: null, // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
@@ -86,8 +88,9 @@ async function refreshPayStatus(){
   try {
     const s = await api('GET','/manager/status');
     const ps = { pagamentoReal: !!s.pagamentoReal, pagamentoProvedor: s.pagamentoProvedor || '', pagamentoAmbiente: s.pagamentoAmbiente || '' };
-    const changed = JSON.stringify(A.payStatus) !== JSON.stringify(ps) || A.managerSetupNeeded !== !!s.setupNeeded;
+    const changed = JSON.stringify(A.payStatus) !== JSON.stringify(ps) || A.managerSetupNeeded !== !!s.setupNeeded || A.managerRecoveryConfigured !== !!s.managerRecoveryConfigured;
     A.managerSetupNeeded = !!s.setupNeeded;
+    A.managerRecoveryConfigured = !!s.managerRecoveryConfigured;
     A.payStatus = ps;
     if (changed && A.screen === 'app') render();
     return s;
@@ -181,14 +184,35 @@ function viewAuth(){
   const title = role==='family' ? 'Família' : role==='caregiver' ? 'Cuidador(a)' : 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
   if (role === 'manager') {
+    if (!A.managerSetupNeeded && mode === 'managerForgot') {
+      h += `<p class="muted">Recupere a senha sem apagar nenhum dado. O código secreto é o valor que você mesmo criou no Render em <b>MANAGER_RECOVERY_SECRET</b>; ele funciona uma única vez.</p>`;
+      if (A.managerRecoveryConfigured === false) {
+        h += `<div class="err"><b>Primeiro ative a recuperação no Render:</b><br>1. Abra o serviço <b>cuidago</b> → <b>Environment</b>.<br>2. Toque em <b>Add variable</b>.<br>3. Em NAME escreva <b>MANAGER_RECOVERY_SECRET</b>.<br>4. Em VALUE invente um código secreto só seu, com pelo menos 12 caracteres. Não use a senha nova e não mande esse código no chat.<br>5. Salve, espere o app reiniciar e volte nesta tela.</div>
+        <button class="btn btn-blue" onclick="A.refreshManagerRecovery()">Já salvei no Render — conferir</button>`;
+      } else if (A.managerRecoveryConfigured === true) {
+        h += `<div class="ok">Recuperação ativada no Render. Digite abaixo o mesmo código secreto que você salvou lá.</div>`;
+      } else {
+        h += `<p class="muted">Conferindo se a recuperação já foi ativada no Render…</p>`;
+      }
+      h += `<form onsubmit="return A.submitManagerRecovery(event)">
+        <label>E-mail cadastrado da Gestora</label><input name="email" type="email" required value="${esc(A.managerEmail||'')}" placeholder="voce@email.com" autocomplete="username">
+        <label>Código secreto do Render</label><input name="recoverySecret" type="password" required minlength="12" placeholder="O código que você salvou no Render" autocomplete="off">
+        <label>Nova senha da Gestora</label><input name="newPassword" type="password" required minlength="8" placeholder="Pelo menos 8 caracteres" autocomplete="new-password">
+        <label>Repita a nova senha</label><input name="confirmPassword" type="password" required minlength="8" placeholder="Repita a nova senha" autocomplete="new-password">
+        <button class="btn btn-green" type="submit">Redefinir senha da Gestora</button>
+      </form>
+      <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login da Gestora</button>`;
+      return h;
+    }
     h += `<p class="muted">${A.managerSetupNeeded ? 'Primeiro acesso: crie a conta da Gestora.' : 'Entre com o e-mail e a senha da Gestora.'}</p>
     <form onsubmit="return A.submitManagerAuth(event)">
       <label>Nome ${A.managerSetupNeeded?'(primeiro acesso)':''}</label>
       ${A.managerSetupNeeded?'<input name="name" required placeholder="Seu nome">':''}
-      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
-      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="••••••••">
+      <label>E-mail</label><input name="email" type="email" required value="${esc(A.managerEmail||'')}" placeholder="voce@email.com" autocomplete="username">
+      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="••••••••" autocomplete="current-password">
       <button class="btn btn-blue" type="submit">${A.managerSetupNeeded?'Criar conta da Gestora':'Entrar'}</button>
     </form>`;
+    if (!A.managerSetupNeeded) h += `<button class="btn btn-ghost" onclick="A.setAuthMode('managerForgot')">Esqueci a senha da Gestora</button>`;
     return h;
   }
   if (mode === 'login') {
@@ -248,7 +272,8 @@ function viewAuth(){
   }
   return h;
 }
-A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); };
+A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); if(m==='managerForgot') refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); };
+A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); };
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
@@ -324,12 +349,35 @@ A.submitManagerAuth = async function(ev){
   const f = new FormData(ev.target);
   try {
     let data;
+    A.managerEmail = String(f.get('email') || '');
     if (A.managerSetupNeeded) data = await api('POST','/manager/setup',{email:f.get('email'),password:f.get('password'),name:f.get('name')});
     else data = await api('POST','/manager/login',{email:f.get('email'),password:f.get('password')});
     await afterLogin(data);
   } catch(e){
     if (e.status === 409) { A.managerSetupNeeded = false; A.err = 'Já existe uma Gestora cadastrada. Faça login.'; }
     else A.err = e.message;
+    render();
+  }
+  return false;
+};
+
+A.submitManagerRecovery = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  const email = String(f.get('email') || '').trim();
+  const newPassword = String(f.get('newPassword') || '');
+  const confirmPassword = String(f.get('confirmPassword') || '');
+  A.managerEmail = email;
+  if (newPassword.length < 8) { A.err='A nova senha da Gestora precisa ter pelo menos 8 caracteres.'; render(); return false; }
+  if (newPassword !== confirmPassword) { A.err='A nova senha e a repetição não são iguais. Confira e tente de novo.'; render(); return false; }
+  try {
+    await api('POST','/manager/recover-password',{email, recoverySecret:String(f.get('recoverySecret') || ''), newPassword});
+    A.authMode='login';
+    A.msg='Senha da Gestora redefinida. Entre agora com o mesmo e-mail e a nova senha.';
+    render();
+  } catch(e){
+    A.err=e.message;
+    if (e.status === 503) A.managerRecoveryConfigured = false;
     render();
   }
   return false;

@@ -20,3 +20,8 @@ services:
         sync: false
       - key: ASAAS_WEBHOOK_TOKEN
         sync: false
+      # Recuperacao segura da senha da Gestora: Bruno define um codigo
+      # secreto temporario (min. 12 caracteres) e digita o mesmo no app.
+      # Cada valor funciona uma unica vez; troque o valor para recuperar de novo.
+      - key: MANAGER_RECOVERY_SECRET
+        sync: false

@@ -98,3 +98,17 @@ do cuidador (Gestora saca da conta mãe). Opcional: `ASAAS_WEBHOOK_TOKEN`
 - Chaves VAPID geradas 1x e guardadas no banco (db.vapid); opcional definir
   VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY no Render. Status: /api/manager/status
   expõe pushAtivo/pushInscricoes (sem segredo).
+
+
+## Recuperação da senha da Gestora (sem apagar dados)
+
+Sem SMTP/e-mail configurado, a recuperação usa um código secreto temporário
+que só Bruno conhece: Render → serviço `cuidago` → Environment → Add variable
+→ NAME `MANAGER_RECOVERY_SECRET`, VALUE um código inventado com pelo menos
+12 caracteres (não reutilizar a senha e nunca mandar no chat/GitHub). Salvar e
+esperar reiniciar. No app: Área da Gestora → **Esqueci a senha da Gestora** →
+e-mail cadastrado + mesmo código + nova senha (mín. 8 caracteres). O código
+funciona **uma única vez** (o servidor guarda só a impressão scrypt do código
+usado); para recuperar outra vez, trocar o VALUE no Render. A troca invalida
+as sessões antigas da Gestora e não apaga conta, pedidos, pessoas, preços nem
+carteiras. O fluxo comum de “esqueci minha senha” não recupera a Gestora.
