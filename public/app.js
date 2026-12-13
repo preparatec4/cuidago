@@ -43,7 +43,31 @@ const dt = iso => { if (!iso) return '—'; const d = new Date(iso); return d.to
 const hm = iso => { if (!iso) return '—'; return new Date(iso).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
 function fmtLeft(ms){ if (ms == null) return '—'; if (ms <= 0) return '00:00:00'; const s = Math.floor(ms/1000); const h = String(Math.floor(s/3600)).padStart(2,'0'), m = String(Math.floor(s%3600/60)).padStart(2,'0'), ss = String(s%60).padStart(2,'0'); return h+':'+m+':'+ss; }
 function haversineKm(a, b, c, d){ const R=6371, r=x=>x*Math.PI/180; const dLa=r(c-a), dLo=r(d-b); const x=Math.sin(dLa/2)**2 + Math.cos(r(a))*Math.cos(r(c))*Math.sin(dLo/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
-function fileToDataURL(file){ return new Promise((res, rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+function fileToDataURL(file){
+  // Comprime a foto no aparelho (celular gera foto de vários MB; duas fotos
+  // no cadastro estouravam o limite de envio e a conexão caía).
+  return new Promise((resolve) => {
+    const fallback = () => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => resolve(''); r.readAsDataURL(file); };
+    try {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const max = 1280;
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        } catch (e) { URL.revokeObjectURL(url); fallback(); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); fallback(); };
+      img.src = url;
+    } catch (e) { fallback(); }
+  });
+}
 const moneyNote = '<div class="money-note">Atenção: a movimentação de dinheiro real ainda não está ativa — os valores aparecem apenas na carteira dentro do app.</div>';
 
 /* ---------- API ---------- */
@@ -188,8 +212,9 @@ function viewAuth(){
       <input name="docPhoto" type="file" accept="image/*" required>
       <p class="small muted">Envie uma foto legível do seu documento com foto.</p>`}
       <div class="card"><h3>Termos de Uso do CuidaGo</h3>
-      <div class="terms-box" id="terms-box">${esc(A.termsText||'Carregando termos…')}</div>
-      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>Li e aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediadora da conexão, que a responsabilidade pelo cuidado prestado é do cuidador e que a responsabilidade pelas condições e atos da família contratante é da família.</span></label></div>
+      <details><summary style="cursor:pointer;color:#1e50c8;font-weight:600">Ler os termos</summary>
+      <div class="terms-box" id="terms-box" style="margin-top:8px">${esc(A.termsText||'Carregando termos…')}</div></details>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediadora da conexão, que a responsabilidade pelo cuidado prestado é do cuidador e que a responsabilidade pelas condições e atos da família contratante é da família.</span></label></div>
       <button class="btn btn-blue" type="submit">Criar conta</button>
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Já tenho conta — Entrar</button>`;
@@ -234,7 +259,18 @@ A.submitRegister = async function(ev){
     const data = await api('POST','/auth/register', body);
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado está em conferência pela Gestora.';
-  } catch(e){ A.err = e.message; render(); }
+  } catch(e){
+    // Mostra o erro sem remontar a tela, para não apagar o que já foi
+    // preenchido nem as fotos escolhidas.
+    A.err = e.message || 'Não foi possível concluir o cadastro. Confira os dados e tente de novo.';
+    const form = document.getElementById('reg-form');
+    if (form) {
+      let box = document.getElementById('reg-err');
+      if (!box) { box = document.createElement('div'); box.id = 'reg-err'; box.className = 'err'; form.prepend(box); }
+      box.textContent = A.err;
+      box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else render();
+  }
   return false;
 };
 A.submitForgot = async function(ev){

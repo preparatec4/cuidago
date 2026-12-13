@@ -230,13 +230,13 @@ function sendErr(res, status, message, extra) {
   sendJson(res, status, { error: message, ...(extra || {}) });
 }
 
-function readBody(req, limitBytes = 12 * 1024 * 1024) {
+function readBody(req, limitBytes = 30 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > limitBytes) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limitBytes) { reject(new Error('As fotos enviadas são muito grandes. Escolha fotos menores e tente de novo.')); return; }
       chunks.push(c);
     });
     req.on('end', () => {
