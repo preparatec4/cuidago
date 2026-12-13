@@ -957,78 +957,288 @@ A.uploadCert = async function(){
   try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/certificate',{photo:dataUrl}); A.user.certPhoto = dataUrl; A.certInfo = await api('GET','/caregiver/me'); A.msg='Novo certificado enviado para conferência.'; render(); } catch(e){ A.err=e.message; render(); }
 };
 
-/* ---------- Plantão Prime ---------- */
+/* ---------- Plantão Prime (central completa) ---------- */
+const PRIME_CATS = [
+ ['🚨 Emergência e ajuda', [
+   ['emergencias','🚨','Emergências','O que fazer nas 8 situações graves'],
+   ['assistente','🤖','Assistente IA','Pergunte sobre cuidados'],
+   ['emocional','💙','Apoio emocional','Conversa por voz, sem julgamento'],
+   ['tradutor','🩺','Tradutor de sintomas','Entenda o que os sintomas podem indicar'],
+   ['leitor','💊','Leitor de receitas','Foto da receita explicada em voz e texto'],
+ ]],
+ ['📋 No plantão', [
+   ['relatorios','📋','Relatórios','Registro do plantão para a família'],
+   ['relatorio_voz','🎙️','Relatório por voz','Fale e vira texto salvo'],
+   ['sinais','❤️','Sinais vitais','Pressão, pulso, temperatura e mais'],
+   ['checklist','✅','Checklist','Rotina do plantão item a item'],
+   ['passagem','🔁','Passagem de plantão','Resumo para quem assume depois'],
+   ['ficha','🪪','Ficha do idoso','Dados, remédios e contatos'],
+   ['medicacao','💊','Medicação','Horários com alarme falante'],
+   ['posicao','🔄','Mudança de posição','Alarme de 2 em 2 horas'],
+ ]],
+ ['🧡 Cuidados do dia a dia', [
+   ['hidratacao','💧','Hidratação','Copos de água do dia'],
+   ['pele','🧴','Integridade da pele','Vermelhidão, feridas e prevenção'],
+   ['fraldas','🧷','Fraldas e eliminações','Trocas, urina e fezes'],
+   ['alimentacao','🍽️','Alimentação','Refeições e aceitação'],
+   ['casa_segura','🏠','Casa segura','Riscos de queda e ajustes'],
+   ['exercicios','🏃','Exercícios e mobilidade','Movimentos seguros do dia'],
+   ['estoque','📦','Estoque domiciliar','O que tem e o que falta'],
+ ]],
+ ['📚 Aprender', [
+   ['biblioteca','📚','Biblioteca / apostila','Guias de cuidado'],
+   ['aprender','🎓','Aprender','Lições rápidas da profissão'],
+   ['dicionario','📖','Dicionário da saúde','Termos explicados simples'],
+ ]],
+ ['🌟 Minha vida de cuidadora', [
+   ['escala','🗓️','Minha escala','Meus plantões e compromissos'],
+   ['consultas','🩺','Consultas','Consultas e exames do idoso'],
+   ['financeiro','💰','Financeiro','Ganhos, gastos e metas'],
+   ['avaliacoes','⭐','Avaliações','O que as famílias disseram'],
+   ['desenvolvimento','📈','Meu desenvolvimento','Metas e conquistas'],
+   ['comunidade','👥','Comunidade','Converse com outras cuidadoras'],
+   ['carteirinha','🪪','Carteirinha','Sua identificação profissional'],
+ ]],
+];
+const PRIME_TOOLS = {};
+PRIME_CATS.forEach(([,tools])=>tools.forEach(([id,icon,name,desc])=>PRIME_TOOLS[id]={id,icon,name,desc}));
+const PF = {
+ relatorios:[['idoso','Nome do idoso','text'],['texto','Relatório do plantão','textarea']],
+ relatorio_voz:[['texto','Relatório ditado (toque no microfone ou escreva)','textarea']],
+ passagem:[['para','Passando para quem','text'],['resumo','Resumo: como foi, remédios, intercorrências','textarea']],
+ ficha:[['nome','Nome do idoso','text'],['idade','Idade','text'],['doencas','Doenças / condições','textarea'],['remedios','Remédios em uso','textarea'],['alergias','Alergias','text'],['contato','Contato da família','text'],['obs','Observações','textarea']],
+ medicacao:[['remedio','Remédio','text'],['dose','Dose (ex.: 1 comprimido)','text'],['horario','Horário','time'],['obs','Observação','text']],
+ posicao:[['posicao','Nova posição (ex.: lado esquerdo)','text'],['obs','Observação da pele','text']],
+ hidratacao:[['copos','Copos de água oferecidos','number'],['aceitou','Aceitou bem?','text']],
+ pele:[['local','Local observado','text'],['estado','Como está (vermelhidão, ferida…)','textarea']],
+ fraldas:[['tipo','Troca / urina / fezes','text'],['aspecto','Aspecto e quantidade','text']],
+ alimentacao:[['refeicao','Refeição','text'],['comeu','Comeu quanto?','text'],['obs','Engasgo ou dificuldade?','text']],
+ casa_segura:[['risco','Risco encontrado','text'],['ajuste','O que foi ajustado','textarea']],
+ exercicios:[['exercicio','Exercício feito','text'],['tempo','Tempo / repetições','text']],
+ estoque:[['item','Item','text'],['qtd','Quantidade em casa','text'],['falta','Precisa comprar?','text']],
+ escala:[['data','Data','date'],['compromisso','Plantão / compromisso','text'],['local','Local','text']],
+ consultas:[['data','Data','date'],['medico','Médico / exame','text'],['local','Local','text'],['obs','Preparo / observação','text']],
+ financeiro:[['tipo','Ganho ou gasto','text'],['valor','Valor (R$)','number'],['descricao','Descrição','text']],
+ desenvolvimento:[['meta','Meta / conquista','text'],['progresso','Como está indo','textarea']],
+ comunidade:[['texto','Sua mensagem para a comunidade','textarea']],
+};
+const EMERGENCIAS = [
+ ['Queda','Não levante de uma vez. Veja se está consciente, se sangra ou sente dor forte. Dor forte, deformidade ou desmaio: ligue 192 e não mova.'],
+ ['Falta de ar','Sente o idoso, afrouxe roupas, mantenha calma e ligue 192. Se tiver bombinha prescrita, ajude a usar.'],
+ ['Dor no peito','Pare tudo, sente o idoso e ligue 192 imediatamente. Não dê remédio por conta própria.'],
+ ['Desmaio','Deite de costas, eleve as pernas se não houver ferimento, afrouxe roupas e ligue 192 se não acordar em 1 minuto.'],
+ ['Sangramento','Pressione o local com pano limpo sem parar. Sangramento que não para: 192.'],
+ ['Febre alta','Meça, ofereça água, pano úmido na testa. Acima de 38,5°C, confusão ou calafrios: avise a família e procure atendimento.'],
+ ['Engasgo','Se tosse, incentive tossir. Se não respira nem fala: manobra de Heimlich se souber e ligue 192.'],
+ ['Confusão súbita','Pode ser infecção ou AVC. Boca torta, fala enrolada ou fraqueza de um lado: ligue 192 na hora — tempo é cérebro.'],
+];
+const DICIONARIO = [['Acamado','Pessoa que fica na cama e precisa de ajuda para tudo.'],['Aspiração','Comida ou líquido indo para o pulmão; risco de pneumonia.'],['Bradicardia','Coração batendo devagar, abaixo de 60 por minuto.'],['Decúbito','Posição deitada; mudança de decúbito é virar o idoso.'],['Disfagia','Dificuldade para engolir.'],['Edema','Inchaço por acúmulo de líquido, comum nas pernas.'],['Escara / lesão por pressão','Ferida causada por ficar muito tempo na mesma posição.'],['Glicemia','Quantidade de açúcar no sangue.'],['Hipertensão','Pressão alta.'],['Hipotensão','Pressão baixa.'],['Saturação','Oxigênio no sangue; normal geralmente 95% ou mais.'],['Sonda','Tubo para alimentação ou urina.'],['Taquicardia','Coração acelerado, acima de 100 por minuto em repouso.']];
+const LICOES = [['Virar o idoso acamado','Use o lençol para puxar, dobre os joelhos dele, vire em bloco a cada 2 horas e confira a pele.'],['Banho no leito','Água morna, privacidade, comece pelo rosto e termine pela região íntima, secando bem as dobras.'],['Prevenir queda','Calçado fechado, caminho livre, luz acesa à noite e apoio ao levantar devagar.'],['Comunicação com a família','Registre tudo no relatório: remédios, refeições, humor e qualquer mudança.'],['Seu valor profissional','Pontualidade, registro e carinho são o que faz a família chamar você de novo.']];
+function primeSpeak(text){ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='pt-BR'; speechSynthesis.speak(u);}catch(e){} }
+function primeEntryText(e){ const d=e.data||{}; return Object.entries(d).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>k+': '+v).join(' · ') || '(sem texto)'; }
 function viewPrime(){
-  const p = A.prime || {};
-  const active = !!p.active;
-  const trialUntil = p.trialEndsAt ? dt(p.trialEndsAt) : null;
-  let h = `<h1>✦ Plantão Prime</h1>${banner()}
-  <div class="samu"><div style="font-size:14px">🚨 Emergência — SAMU</div><a href="tel:192">192</a><div style="font-size:12px">Ligue grátis, sempre disponível — com ou sem Prime.</div></div>
-  <div class="card"><h3>Apoio emocional — CVV</h3><p>Precisa conversar? Ligue <b>188</b> (Centro de Valorização da Vida), gratuito e 24h.</p></div>`;
-  if (!active) {
-    h += `<div class="banner-prime"><h3>✦ Plantão Prime</h3><p>R$ ${A.settings ? Number(A.settings.primePrice||19.99).toFixed(2).replace('.',',') : '19,99'}/mês · <b>5 dias grátis</b> para testar.</p><p>Biblioteca de cuidados, IA do Cuidador, checklist de rotina e apoio emocional.</p>
+  const p=A.prime||{}; const active=!!p.active;
+  let h=`<h1>✦ Plantão Prime</h1>${banner()}
+  <div class="samu"><div style="font-size:14px">🚨 Risco de vida? Não use o site. Ligue já — SAMU</div><a href="tel:192">192</a><div style="font-size:12px">Grátis, sempre — com ou sem Prime. Apoio emocional: CVV <b>188</b>.</div></div>`;
+  if(!active){
+    h+=`<div class="banner-prime"><h3>✦ Plantão Prime — ${BRL(A.settings?A.settings.primePrice:19.99)}/mês</h3>
+    <p><b>5 dias grátis.</b> O app para trabalhar é gratuito; o Prime é opcional e traz as ferramentas abaixo.</p>
     <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['boleto','Boleto'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
-    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>
-    ${moneyNote}
-    <div class="locked"><h2>Ferramentas Prime (bloqueadas)</h2><p class="lock-note">🔒 Assine o Prime para desbloquear a biblioteca, a IA do Cuidador e o checklist.</p></div>`;
+    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>${moneyNote}`;
+    PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool locked-tool" onclick="A.msg='Assine o Prime para usar ${esc(name)}. Trabalhar pelo app continua grátis.';render()"><span class="pt-icon">${icon}</span><b>${name} 🔒</b><small>${desc}</small></button>`).join('')+`</div>`; });
     return h;
   }
-  h += `<div class="cert-banner ok">✦ Prime ativo${trialUntil ? ' — período de teste gratuito até ' + trialUntil : ''}.</div>`;
-  const tabs = [['tools','Ferramentas'],['library','Biblioteca'],['ask','IA do Cuidador'],['checklist','Checklist'],['entries','Registros'],['emotional','Apoio emocional']];
-  h += `<div class="tabs2">` + tabs.map(([id,l])=>`<button class="${A.primeTab===id?'on':''}" onclick="A.setPrimeTab('${id}')">${l}</button>`).join('') + `</div>`;
-  if (A.primeTab==='library') {
-    h += `<h2>Biblioteca de cuidados</h2>` + (A.primeLib.length ? A.primeLib.map(it=>`<div class="card"><h3>${esc(it.title||it.name||'')}</h3><p>${esc(it.text||it.content||it.description||'')}</p></div>`).join('') : '<p class="muted">Carregando…</p>');
-  } else if (A.primeTab==='ask') {
-    h += `<h2>IA do Cuidador</h2><p class="muted small">Respostas baseadas em regras de cuidado seguro. Em caso de emergência, ligue 192.</p>
-    <label>Sua pergunta</label><textarea id="prime-q" placeholder="Ex.: como virar um idoso acamado com segurança?"></textarea>
-    <button class="btn btn-blue" onclick="A.askPrime()">Perguntar</button><div id="prime-answer"></div>`;
-  } else if (A.primeTab==='checklist') {
-    h += `<h2>Checklist da rotina</h2>` + (A.primeChecklist.length ? A.primeChecklist.map((it,i)=>`<label class="card" style="display:block;cursor:pointer"><input type="checkbox" style="width:auto;margin-right:8px" ${it.done?'checked':''} onchange="A.toggleChecklist(${i}, this.checked)"> ${esc(it.title||it.label||it.text||('Item '+(i+1)))}</label>`).join('') : '<p class="muted">Carregando…</p>');
-  } else if (A.primeTab==='entries') {
-    const tools = [['medicacao','💊 Medicação'],['posicao','🔄 Mudança de posição'],['ficha','🪪 Ficha do idoso'],['fraldas','🧷 Fraldas e eliminações'],['alimentacao','🍽️ Alimentação'],['passagem','📋 Passagem de plantão'],['casa_segura','🏠 Casa segura'],['hidratacao','💧 Hidratação'],['estoque','📦 Estoque domiciliar'],['consultas','🩺 Consultas'],['financeiro','💰 Financeiro'],['agenda','🗓️ Minha escala'],['comunidade','👥 Comunidade']];
-    h += `<h2>Registros do Prime</h2><div class="seg" style="flex-wrap:wrap">` + tools.map(([k,l])=>`<button class="${(A.primeTool||'medicacao')===k?'on':''}" onclick="A.setPrimeTool('${k}')">${l}</button>`).join('') + `</div>
-    <label>Novo registro</label><textarea id="pe-text" placeholder="Descreva o registro (remédio e horário, posição, refeição, etc.)"></textarea>
-    <button class="btn btn-blue" onclick="A.addPrimeEntry()">Salvar registro</button>` +
-    (A.primeEntries.length ? A.primeEntries.map(e=>`<div class="card"><b>${esc(e.category)}</b><p>${esc(e.data && e.data.text || '')}</p><div class="small muted">${dt(e.createdAt)}</div><button class="btn btn-ghost btn-sm" onclick="A.delPrimeEntry('${e.id}')">Apagar</button></div>`).join('') : '<p class="muted">Nenhum registro nesta ferramenta.</p>');
-  } else if (A.primeTab==='emotional') {
-    h += `<h2>Apoio emocional por voz</h2><p class="muted small">Converse com a IA de apoio. Não é psicólogo. Em crise, ligue 188 (CVV).</p>
+  if(A.primeTool && PRIME_TOOLS[A.primeTool]) return h+viewPrimeTool(A.primeTool);
+  h+=`<div class="cert-banner ok">✦ Prime ativo${p.trialEndsAt?' — teste grátis até '+dt(p.trialEndsAt):''}. Toque numa ferramenta:</div>`;
+  PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool" onclick="A.openPrimeTool('${id}')"><span class="pt-icon">${icon}</span><b>${name}</b><small>${desc}</small></button>`).join('')+`</div>`; });
+  h+=`<button class="btn btn-ghost" onclick="A.cancelPrime()">Cancelar Prime</button>`;
+  return h;
+}
+function primeEntriesList(tool){
+  if(!A.primeEntries.length) return '<p class="muted">Nenhum registro ainda. Salve o primeiro acima.</p>';
+  return A.primeEntries.map(e=>`<div class="card"><p>${esc(primeEntryText(e))}</p><div class="small muted">${e.authorName?esc(e.authorName)+' · ':''}${dt(e.createdAt)}</div>${e.mine!==false?`<button class="btn btn-ghost btn-sm" onclick="A.delPrimeEntry('${e.id}')">Apagar</button>`:''}</div>`).join('');
+}
+function primeForm(tool){
+  const fields=PF[tool]||[['texto','Registro','textarea']];
+  let h=fields.map(([k,label,type])=> type==='textarea'
+    ? `<label>${label}</label><textarea data-pf="${k}" id="pf-${k}"></textarea>`
+    : `<label>${label}</label><input data-pf="${k}" id="pf-${k}" type="${type}">`).join('');
+  if(tool==='relatorio_voz'||tool==='comunidade') h+=`<button class="btn btn-ghost" onclick="A.primeDictate('pf-texto')">🎙️ Falar em vez de escrever</button>`;
+  h+=`<button class="btn btn-blue" onclick="A.savePrimeForm('${tool}')">Salvar</button>`;
+  return h;
+}
+function viewPrimeTool(id){
+  const t=PRIME_TOOLS[id];
+  let h=`<button class="btn btn-ghost btn-sm" onclick="A.openPrimeTool(null)">← Todas as ferramentas</button><h2>${t.icon} ${t.name}</h2><p class="muted">${t.desc}</p>`;
+  if(id==='emergencias'){
+    h+=EMERGENCIAS.map(([n,txt])=>`<div class="card red"><h3>🚨 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(n)}. ${esc(txt)}')">🔊 Ouvir</button></div>`).join('');
+  } else if(id==='assistente'){
+    h+=`<label>Sua pergunta</label><textarea id="prime-q" placeholder="Ex.: como virar um idoso acamado com segurança?"></textarea>
+    <button class="btn btn-ghost" onclick="A.primeDictate('prime-q')">🎙️ Falar a pergunta</button>
+    <button class="btn btn-blue" onclick="A.askPrime()">Perguntar</button><div id="prime-answer"></div>
+    <p class="small muted">Respostas por regras de cuidado seguro (IA real ainda não conectada). Emergência: 192.</p>`;
+  } else if(id==='emocional'){
+    h+=`<p>Converse comigo. Não sou psicólogo; em crise ligue <b>188 (CVV)</b>, grátis 24h.</p>
     <label>Como você está?</label><textarea id="emo-q" placeholder="Fale ou escreva como está se sentindo…"></textarea>
+    <button class="btn btn-ghost" onclick="A.primeDictate('emo-q')">🎙️ Falar</button>
     <button class="btn btn-blue" onclick="A.askEmotional()">Conversar</button><div id="emo-answer"></div>`;
+  } else if(id==='tradutor'){
+    h+=`<label>Descreva os sintomas</label><textarea id="sint-q" placeholder="Ex.: febre, tosse e cansaço desde ontem"></textarea>
+    <button class="btn btn-blue" onclick="A.translateSymptoms()">Explicar sintomas</button><div id="sint-answer"></div>
+    <p class="small muted">Explicação informativa, sem diagnóstico. Sintoma grave: 192.</p>`;
+  } else if(id==='leitor'){
+    h+=`<label>Foto da receita</label><input type="file" accept="image/*" id="receita-foto" onchange="A.readPrescription(this)">
+    <div id="receita-preview"></div>
+    <label>Texto da receita (confira e corrija)</label><textarea id="receita-texto" placeholder="O texto lido aparece aqui; se a foto estiver difícil, escreva o que está na receita"></textarea>
+    <button class="btn btn-blue" onclick="A.explainPrescription()">Explicar e ouvir</button><div id="receita-answer"></div>
+    <p class="small muted">Leitura automática no aparelho (pode errar letra difícil) — sempre confira com a receita original. Dúvida de dose: pergunte à família/farmacêutico.</p>`;
+  } else if(id==='sinais'){
+    h+=`<div class="row"><div><label>Pressão (ex.: 120/80)</label><input data-pf="pressao" id="pf-pressao"></div><div><label>Pulso (bpm)</label><input data-pf="pulso" type="number" id="pf-pulso"></div></div>
+    <div class="row"><div><label>Temperatura (°C)</label><input data-pf="temperatura" type="number" step="0.1" id="pf-temperatura"></div><div><label>Saturação (%)</label><input data-pf="saturacao" type="number" id="pf-saturacao"></div></div>
+    <div class="row"><div><label>Glicemia (mg/dL)</label><input data-pf="glicemia" type="number" id="pf-glicemia"></div><div><label>Respiração (/min)</label><input data-pf="respiracao" type="number" id="pf-respiracao"></div></div>
+    <div id="sinais-alerta"></div><button class="btn btn-blue" onclick="A.saveVitals()">Salvar sinais vitais</button><h3>Histórico</h3>`+primeEntriesList(id);
+  } else if(id==='checklist'){
+    h+=(A.primeChecklist.length?A.primeChecklist.map((it,i)=>`<label class="card" style="display:block;cursor:pointer"><input type="checkbox" style="width:auto;margin-right:8px" ${it.done?'checked':''} onchange="A.toggleChecklist(${i},this.checked)"> ${esc(it.title||it.label||it.text)}</label>`).join(''):'<p class="muted">Carregando…</p>')
+    +`<label>Novo item</label><input id="check-new" placeholder="Ex.: trocar fralda às 15h"><button class="btn btn-blue" onclick="A.addChecklistItem()">Adicionar item</button>
+    <button class="btn btn-ghost" onclick="A.resetChecklist()">Desmarcar tudo (novo plantão)</button>`;
+  } else if(id==='biblioteca'){
+    h+=A.primeLib.length?A.primeLib.map(it=>`<div class="card"><h3>${esc(it.title)}</h3><p>${esc(it.text)}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(it.title)}. ${esc(it.text)}')">🔊 Ouvir</button></div>`).join(''):'<p class="muted">Carregando…</p>';
+  } else if(id==='aprender'){
+    h+=LICOES.map(([n,txt])=>`<div class="card"><h3>🎓 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(n)}. ${esc(txt)}')">🔊 Ouvir</button></div>`).join('');
+  } else if(id==='dicionario'){
+    h+=`<label>Buscar termo</label><input id="dic-q" placeholder="Ex.: saturação" oninput="A.filterDictionary(this.value)"><div id="dic-list">`
+      +DICIONARIO.map(([n,txt])=>`<div class="card"><b>${n}</b><p>${txt}</p></div>`).join('')+`</div>`;
+  } else if(id==='medicacao'){
+    h+=primeForm(id)+`<p class="small muted">Ao salvar com horário, o alarme falante fica armado neste aparelho enquanto o app estiver aberto/minimizado.</p><h3>Remédios registrados</h3>`+primeEntriesList(id);
+  } else if(id==='posicao'){
+    h+=`<div class="card"><h3>⏰ Próxima mudança</h3><p id="posicao-countdown">${A.posicaoNext?'Faltam '+Math.max(0,Math.round((A.posicaoNext-Date.now())/60000))+' min':'Nenhum alarme armado.'}</p>
+    <button class="btn btn-blue" onclick="A.startPositionTimer()">Começar contagem de 2 horas</button></div>`+primeForm(id)+`<h3>Histórico</h3>`+primeEntriesList(id);
+  } else if(id==='relatorios'){
+    h+=`<button class="btn btn-ghost" onclick="A.goTab('reports')">Ver relatórios dos plantões</button>`+primeForm(id)+`<h3>Registros</h3>`+primeEntriesList(id);
+  } else if(id==='escala'){
+    const up=(A.mine||[]).filter(o=>['accepted','arrived','in_progress'].includes(o.status));
+    h+=`<h3>Plantões aceitos</h3>`+(up.length?up.map(o=>`<div class="card"><b>${esc((o.elder&&o.elder.name)||'Idoso')}</b><p>${o.duration}h · ${esc(o.address||o.hospital||'')} · ${esc(o.date||'')}</p></div>`).join(''):'<p class="muted">Nenhum plantão aceito agora.</p>')
+      +primeForm(id)+`<h3>Compromissos</h3>`+primeEntriesList(id);
+  } else if(id==='financeiro'){
+    const w=A.wallet||{available:0,pending:0};
+    h+=`<div class="card"><p>Carteira no app: <b>${BRL(w.available)}</b> disponível · ${BRL(w.pending)} a liberar</p></div>`+primeForm(id)+`<h3>Lançamentos</h3>`+primeEntriesList(id);
+  } else if(id==='avaliacoes'){
+    const rated=(A.mine||[]).filter(o=>o.ratings&&o.ratings.familyToCaregiver);
+    h+=rated.length?rated.map(o=>`<div class="card"><b>${'★'.repeat(o.ratings.familyToCaregiver.stars)}${'☆'.repeat(5-o.ratings.familyToCaregiver.stars)}</b><p>${esc(o.ratings.familyToCaregiver.comment||'Sem comentário')}</p><div class="small muted">${esc((o.elder&&o.elder.name)||'')}</div></div>`).join(''):'<p class="muted">Ainda sem avaliações. Ao fim de cada plantão a família avalia você aqui.</p>';
+  } else if(id==='carteirinha'){
+    const u=A.user||{};
+    h+=`<div class="carteirinha"><div class="cart-head">CUIDADORA DE IDOSOS<span>CBO 5162-10</span></div>
+    <div class="cart-body">${u.photo?`<img src="${esc(u.photo)}" alt="Foto">`:'<div class="cart-nophoto">Sem foto</div>'}
+    <div><b>${esc(u.name||'')}</b><p>CPF: ${esc(u.cpf||'—')}</p><p>Experiência: ${u.experienceYears!=null?u.experienceYears+' ano(s)':'—'}</p>
+    <p>Registro CuidaGo: ${esc(String(u.id||'').slice(-8).toUpperCase())}</p><p>Validade: enquanto o cadastro estiver ativo</p></div></div>
+    <div class="cart-qr" aria-label="QR de verificação">${'▦'.repeat(12)}<small>Verificação pelo cadastro no CuidaGo</small></div></div>
+    <p class="small muted">Carteirinha digital do app; não substitui documento oficial.</p>`;
   } else {
-    h += `<div class="card"><h3>🛠️ Ferramentas do plantão</h3><p>Assistente IA · Emergências · Biblioteca/apostila · Relatórios · Sinais vitais · Medicação · Mudança de posição · Ficha do idoso · Fraldas e eliminações · Alimentação · Passagem de plantão · Casa segura · Hidratação · Estoque · Consultas · Financeiro · Minha escala · Comunidade · Apoio emocional · Checklist</p>
-    <button class="btn btn-blue" onclick="A.setPrimeTab('entries')">Abrir registros das ferramentas</button>
-    <button class="btn btn-ghost" onclick="A.cancelPrime()">Cancelar Prime</button></div>`;
+    h+=primeForm(id)+`<h3>Registros</h3>`+primeEntriesList(id);
   }
   return h;
 }
-A.primeMethod = 'pix';
-A.setPrimeTab = async function(t){
-  A.primeTab = t;
-  if (t==='library' && !A.primeLib.length) { try { const r = await api('GET','/prime/library'); A.primeLib = r.items || r.library || r || []; } catch(e){} }
-  if (t==='entries') { try { A.primeEntries = await api('GET','/prime/entries?category='+encodeURIComponent(A.primeTool||'medicacao')); } catch(e){} }
-  if (t==='checklist' && !A.primeChecklist.length) { try { const r = await api('GET','/prime/checklist'); A.primeChecklist = r.items || r.checklist || r || []; } catch(e){} }
-  render();
+A.primeMethod='pix';
+A.openPrimeTool=async function(id){
+  A.primeTool=id; A.err=''; 
+  if(id){
+    try{
+      if(id==='biblioteca'&&!A.primeLib.length) A.primeLib=await api('GET','/prime/library');
+      else if(id==='checklist') A.primeChecklist=await api('GET','/prime/checklist');
+      else if(PF[id]||['sinais','comunidade'].includes(id)) A.primeEntries=await api('GET','/prime/entries?category='+encodeURIComponent(id));
+    }catch(e){ A.err=e.message; }
+  }
+  render(); window.scrollTo(0,0);
 };
-A.setPrimeTool = async function(k){ A.primeTool=k; try { A.primeEntries = await api('GET','/prime/entries?category='+encodeURIComponent(k)); } catch(e){ A.primeEntries=[]; } render(); };
-A.addPrimeEntry = async function(){ const text=(($('#pe-text')||{}).value||'').trim(); if(!text){A.err='Escreva o registro.';render();return;} try { await api('POST','/prime/entries',{category:A.primeTool||'medicacao',data:{text}}); await A.setPrimeTool(A.primeTool||'medicacao'); } catch(e){ A.err=e.message; render(); } };
-A.delPrimeEntry = async function(id){ try { await api('DELETE','/prime/entries/'+id); await A.setPrimeTool(A.primeTool||'medicacao'); } catch(e){ A.err=e.message; render(); } };
-A.askEmotional = async function(){ const q=(($('#emo-q')||{}).value||'').trim(); try { const r=await api('POST','/prime/emotional',{message:q}); const b=$('#emo-answer'); if(b) b.innerHTML='<div class="card"><p>'+esc(r.answer)+'</p></div>'; try{ const u=new SpeechSynthesisUtterance(r.answer); u.lang='pt-BR'; speechSynthesis.speak(u);}catch(e){} } catch(e){ A.err=e.message; render(); } };
-A.cancelPrime = async function(){ try { await api('POST','/prime/cancel'); A.prime={active:false}; A.msg='Prime cancelado. Você continua trabalhando grátis pelo app.'; render(); } catch(e){ A.err=e.message; render(); } };
-A.subscribePrime = async function(){
-  try { const r = await api('POST','/prime/subscribe',{method: A.primeMethod||'pix'}); A.prime = r; A.msg='Prime ativado! Aproveite os 5 dias grátis.'; render(); }
+A.setPrimeTab=async function(t){ // compat: home checklist button
+  if(t==='checklist') return A.openPrimeTool('checklist');
+  A.primeTool=null; render();
+};
+A.savePrimeForm=async function(tool){
+  const data={}; document.querySelectorAll('[data-pf]').forEach(el=>{ if(el.value.trim()) data[el.dataset.pf]=el.value.trim(); });
+  if(!Object.keys(data).length){ A.err='Preencha pelo menos um campo.'; render(); return; }
+  try{
+    await api('POST','/prime/entries',{category:tool,data});
+    if(tool==='medicacao'&&data.horario) A.armMedicationAlarm(data);
+    A.msg='Registro salvo.'; await A.openPrimeTool(tool);
+  }catch(e){ A.err=e.message; render(); }
+};
+A.saveVitals=async function(){
+  const data={}; document.querySelectorAll('[data-pf]').forEach(el=>{ if(el.value.trim()) data[el.dataset.pf]=el.value.trim(); });
+  if(!Object.keys(data).length){ A.err='Preencha pelo menos um sinal vital.'; render(); return; }
+  const alerts=[];
+  const temp=parseFloat(data.temperatura), sat=parseFloat(data.saturacao), pulso=parseFloat(data.pulso), glic=parseFloat(data.glicemia);
+  if(temp>=38) alerts.push('Febre: avise a família; persistindo ou com confusão, 192.');
+  if(sat&&sat<94) alerts.push('Saturação baixa: sente o idoso e ligue 192 se houver falta de ar.');
+  if(pulso&&(pulso<50||pulso>110)) alerts.push('Pulso fora do comum: registre e avise a família.');
+  if(glic&&(glic<70||glic>250)) alerts.push('Glicemia fora da faixa: siga a orientação médica do idoso e avise a família.');
+  data.alerta=alerts.join(' ')||'sem alerta';
+  try{ await api('POST','/prime/entries',{category:'sinais',data}); A.msg=alerts.length?('⚠️ '+alerts.join(' ')):'Sinais vitais salvos, sem alerta.'; await A.openPrimeTool('sinais'); }
   catch(e){ A.err=e.message; render(); }
 };
-A.askPrime = async function(){
-  const q = (($('#prime-q')||{}).value||'').trim();
-  if (!q) { A.err='Digite sua pergunta.'; render(); return; }
-  try { const r = await api('POST','/prime/ask',{question:q}); const box = $('#prime-answer'); if (box) box.innerHTML = `<div class="card"><b>Resposta:</b><p>${esc(r.answer||r.text||JSON.stringify(r))}</p><p class="small muted">Resposta automática por regras. Não substitui orientação de profissional de saúde.</p></div>`; }
-  catch(e){ A.err=e.message; render(); }
+A.delPrimeEntry=async function(id){ try{ await api('DELETE','/prime/entries/'+id); await A.openPrimeTool(A.primeTool); }catch(e){ A.err=e.message; render(); } };
+A.toggleChecklist=async function(i,done){ if(A.primeChecklist[i])A.primeChecklist[i].done=done; try{ A.primeChecklist=await api('POST','/prime/checklist',{items:A.primeChecklist}); }catch(e){ A.err=e.message; } render(); };
+A.addChecklistItem=async function(){ const v=(($('#check-new')||{}).value||'').trim(); if(!v)return; A.primeChecklist.push({title:v,done:false}); try{ A.primeChecklist=await api('POST','/prime/checklist',{items:A.primeChecklist}); }catch(e){ A.err=e.message; } render(); };
+A.resetChecklist=async function(){ A.primeChecklist.forEach(it=>it.done=false); try{ A.primeChecklist=await api('POST','/prime/checklist',{items:A.primeChecklist}); }catch(e){} render(); };
+A.askPrime=async function(){ const q=(($('#prime-q')||{}).value||'').trim(); if(!q){A.err='Digite sua pergunta.';render();return;}
+  try{ const r=await api('POST','/prime/ask',{question:q}); const b=$('#prime-answer'); if(b)b.innerHTML=`<div class="card"><b>Resposta:</b><p>${esc(r.answer)}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak(document.querySelector('#prime-answer p').textContent)">🔊 Ouvir</button></div>`; }
+  catch(e){ A.err=e.message; render(); } };
+A.askEmotional=async function(){ const q=(($('#emo-q')||{}).value||'').trim();
+  try{ const r=await api('POST','/prime/emotional',{message:q}); const b=$('#emo-answer'); if(b)b.innerHTML='<div class="card"><p>'+esc(r.answer)+'</p></div>'; primeSpeak(r.answer); }
+  catch(e){ A.err=e.message; render(); } };
+A.translateSymptoms=function(){
+  const q=(($('#sint-q')||{}).value||'').toLowerCase(); const out=[];
+  if(/febre/.test(q))out.push('Febre pode indicar infecção (urina e pulmão são comuns em idosos). Meça, hidrate e avise a família.');
+  if(/tosse|falta de ar|cansa/.test(q))out.push('Tosse/falta de ar pode ser infecção respiratória ou coração. Falta de ar forte: 192.');
+  if(/dor.*peito|aperto/.test(q))out.push('Dor no peito é emergência: ligue 192 agora.');
+  if(/confus|agitad|delírio|delirio/.test(q))out.push('Confusão súbita em idoso costuma ser sinal de infecção ou AVC. Boca torta/fala enrolada: 192.');
+  if(/urina|ardência|ardencia|xixi/.test(q))out.push('Ardência ou mudança na urina pode indicar infecção urinária; avise a família.');
+  if(/queda|caiu|tontura/.test(q))out.push('Tontura/queda pode ser pressão, remédio ou desidratação. Não levante de uma vez.');
+  if(!out.length)out.push('Anote quando começou, o que mudou e os sinais vitais, e compartilhe com a família. Piorou ou sintoma grave: 192.');
+  const b=$('#sint-answer'); if(b)b.innerHTML='<div class="card"><p>'+esc(out.join(' '))+'</p><p class="small muted">Informativo, sem diagnóstico.</p></div>';
+  primeSpeak(out.join(' '));
 };
-A.toggleChecklist = async function(i, done){
-  if (A.primeChecklist[i]) A.primeChecklist[i].done = done;
-  try { await api('POST','/prime/checklist',{items: A.primeChecklist}); } catch(e){}
-  render();
+A.readPrescription=async function(input){
+  const f=input.files&&input.files[0]; if(!f)return;
+  const prev=$('#receita-preview'); const url=URL.createObjectURL(f);
+  if(prev)prev.innerHTML=`<img class="preview" src="${url}" alt="Receita">`;
+  const ta=$('#receita-texto'); if(ta)ta.value='Lendo a foto…';
+  try{
+    if(!window.Tesseract){ await new Promise((res,rej)=>{ const s=document.createElement('script'); s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'; s.onload=res; s.onerror=rej; document.head.appendChild(s); }); }
+    const r=await window.Tesseract.recognize(f,'por');
+    if(ta)ta.value=(r.data.text||'').trim()||'Não consegui ler. Escreva o que está na receita.';
+  }catch(e){ if(ta)ta.value='Leitura automática indisponível agora. Escreva o que está na receita.'; }
 };
+A.explainPrescription=async function(){
+  const txt=(($('#receita-texto')||{}).value||'').trim(); if(!txt){A.err='Leia a foto ou escreva o texto da receita.';render();return;}
+  const msg='Receita lida: '+txt+'. Confira remédio, dose e horários com a receita original antes de administrar. Dúvida: família ou farmacêutico.';
+  const b=$('#receita-answer'); if(b)b.innerHTML='<div class="card"><p>'+esc(msg)+'</p></div>'; primeSpeak(msg);
+  try{ await api('POST','/prime/entries',{category:'leitor',data:{texto:txt}}); }catch(e){}
+};
+A.primeDictate=function(id){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){ A.err='Microfone de ditado não disponível neste navegador. Escreva o texto.'; render(); return; }
+  const rec=new SR(); rec.lang='pt-BR'; rec.interimResults=false;
+  rec.onresult=e=>{ const el=document.getElementById(id); if(el)el.value=(el.value?el.value+' ':'')+e.results[0][0].transcript; };
+  rec.onerror=()=>{ A.err='Não consegui ouvir. Tente de novo ou escreva.'; render(); };
+  rec.start(); A.msg='Ouvindo… fale agora.'; 
+};
+A.armMedicationAlarm=function(data){
+  const [hh,mm]=data.horario.split(':').map(Number); const when=new Date(); when.setHours(hh,mm,0,0);
+  if(when<=new Date())when.setDate(when.getDate()+1);
+  setTimeout(()=>{ primeSpeak('Hora do remédio: '+(data.remedio||'')+' '+(data.dose||'')); try{ if(Notification.permission==='granted')new Notification('💊 Hora do remédio',{body:(data.remedio||'')+' '+(data.dose||'')}); }catch(e){} }, when-Date.now());
+};
+A.startPositionTimer=function(){
+  A.posicaoNext=Date.now()+2*3600000; A.msg='Alarme de mudança de posição armado para daqui a 2 horas.'; render();
+  setTimeout(()=>{ primeSpeak('Hora de mudar o idoso de posição.'); try{ if(Notification.permission==='granted')new Notification('🔄 Mudança de posição',{body:'Hora de virar o idoso e conferir a pele.'}); }catch(e){} A.posicaoNext=null; },2*3600000);
+};
+A.filterDictionary=function(q){
+  q=q.toLowerCase(); const list=DICIONARIO.filter(([n,t])=>(n+' '+t).toLowerCase().includes(q));
+  const b=$('#dic-list'); if(b)b.innerHTML=list.length?list.map(([n,t])=>`<div class="card"><b>${n}</b><p>${t}</p></div>`).join(''):'<p class="muted">Nenhum termo encontrado.</p>';
+};
+A.cancelPrime=async function(){ try{ await api('POST','/prime/cancel'); A.prime={active:false}; A.primeTool=null; A.msg='Prime cancelado. Você continua trabalhando grátis pelo app.'; render(); }catch(e){ A.err=e.message; render(); } };
+A.subscribePrime=async function(){ try{ const r=await api('POST','/prime/subscribe',{method:A.primeMethod||'pix'}); A.prime=r; A.msg='Prime ativado! Aproveite os 5 dias grátis.'; render(); }catch(e){ A.err=e.message; render(); } };
+
 
 /* ---------- order detail / shift ---------- */
 function stepIndex(st){ return {pending:0, accepted:1, arrived:2, in_progress:3, completed:3}[st] ?? 0; }

@@ -650,7 +650,14 @@ const PRIME_LIBRARY = [
   { id: 'lib2', title: 'Prevenção de quedas em casa', text: 'Retire tapetes soltos, mantenha corredores iluminados, instale barras de apoio no banheiro e incentive o uso de calçados fechados e antiderrapantes.' },
   { id: 'lib3', title: 'Alimentação e hidratação', text: 'Ofereça água com frequência, mesmo sem sede. Refeições pequenas e frequentes, com fibras e proteínas, ajudam na digestão e na força muscular.' },
   { id: 'lib4', title: 'Apostila do Cuidador — resumo', text: 'O cuidador observa, registra e comunica. Sinais de alerta: febre, falta de ar, confusão súbita, queda de pressão, feridas que não cicatrizam. Diante de qualquer sinal grave, ligue 192 (SAMU).' },
+  { id: 'lib5', title: 'Mudança de posição e prevenção de feridas', text: 'Vire o idoso acamado a cada 2 horas, alternando costas e lados. Use travesseiros entre os joelhos e confira calcanhares, quadril e costas: vermelhidão que não some é sinal de alerta.' },
+  { id: 'lib6', title: 'Medicação sem erro', text: 'Confira nome, dose e horário na receita antes de dar. Registre na hora. Nunca dobre dose esquecida nem altere remédio por conta própria.' },
+  { id: 'lib7', title: 'Sinais vitais: o que observar', text: 'Pressão, pulso, temperatura, saturação e glicemia fora do habitual do idoso devem ser registrados e comunicados à família. Falta de ar, dor no peito ou confusão súbita: 192.' },
+  { id: 'lib8', title: 'Demência e Alzheimer no dia a dia', text: 'Rotina fixa, frases curtas, um passo de cada vez. Não discuta com a confusão: acolha, distraia e mantenha o ambiente seguro e conhecido.' },
+  { id: 'lib9', title: 'Fralda, pele e eliminações', text: 'Troque sempre que sujar, limpe da frente para trás, seque bem e observe cor e cheiro da urina e das fezes: mudanças podem indicar infecção.' },
+  { id: 'lib10', title: 'Passagem de plantão profissional', text: 'Passe: como o idoso esteve, remédios dados, refeições, eliminações, sinais vitais e qualquer intercorrência. Quem recebe, agradece e confirma.' },
 ];
+const PRIME_CHECKLIST_DEFAULT = ['Chegar e cumprimentar o idoso','Lavar as mãos','Conferir remédios do turno','Oferecer água','Verificar fralda / banheiro','Mudança de posição (se acamado)','Refeição e registro','Sinais vitais','Relatório para a família','Passagem de plantão'].map(title=>({title,done:false}));
 
 function primeAskAnswer(q) {
   const s = String(q || '').toLowerCase();
@@ -659,6 +666,10 @@ function primeAskAnswer(q) {
   if (/press[aã]o|pressao/.test(s)) return 'Pressão arterial: valores de referência comuns são em torno de 120/80 mmHg, mas cada idoso tem sua meta médica. Registre o valor medido e comunique à família se estiver muito acima ou abaixo do habitual.';
   if (/rem[eé]dio|medicamento|medica/.test(s)) return 'Medicação: siga exatamente a prescrição, anote horário e dose administrada, e nunca altere doses por conta própria. Em caso de dose esquecida ou errada, avise a família imediatamente.';
   if (/alimenta|comer|comida/.test(s)) return 'Alimentação: ofereça refeições em pequenas porções, com boa hidratação. Observe engasgos ou dificuldade para engolir e informe a família — pode ser sinal de risco de aspiração.';
+  if (/posi|virar|escara|ferida|pele/.test(s)) return 'Mude a posição a cada 2 horas, alternando lados, com travesseiros de apoio. Vermelhidão que não some em 30 minutos ou ferida aberta: registre foto (com autorização), avise a família e não massageie o local.';
+  if (/dem[eê]ncia|alzheimer|confus/.test(s)) return 'Com demência: rotina fixa, frases curtas e calma. Confusão súbita diferente do habitual pode ser infecção ou AVC — avise a família e, com boca torta/fala enrolada, ligue 192.';
+  if (/fralda|urina|fezes|intestino/.test(s)) return 'Troque a fralda sempre que sujar, limpe da frente para trás e observe cor/cheiro. Urina escura, com sangue ou ardência pode indicar infecção: avise a família.';
+  if (/banho|higiene/.test(s)) return 'Banho seguro: água morna testada no antebraço, tapete antiderrapante, nunca deixe sozinho e seque bem as dobras.';
   return 'Anote a dúvida com detalhes (o que aconteceu, quando, sinais observados) e compartilhe com a família e, se necessário, com o profissional de saúde responsável. Em emergências, ligue 192 (SAMU). Esta é uma resposta informativa da biblioteca do CuidaGo, não substitui orientação médica.';
 }
 
@@ -1094,12 +1105,13 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'GET' && pathname === '/api/prime/checklist') {
     const u = needAuth(); if (!u) return;
-    return sendJson(res, 200, db.checklists[u.id] || []);
+    return sendJson(res, 200, db.checklists[u.id] && db.checklists[u.id].length ? db.checklists[u.id] : PRIME_CHECKLIST_DEFAULT);
   }
   if (method === 'POST' && pathname === '/api/prime/checklist') {
     const u = needAuth(); if (!u) return;
-    if (!Array.isArray(body)) return sendErr(res, 400, 'lista inválida');
-    db.checklists[u.id] = body;
+    const items = Array.isArray(body) ? body : (body && body.items);
+    if (!Array.isArray(items)) return sendErr(res, 400, 'lista inválida');
+    db.checklists[u.id] = items.slice(0,100).map(it=>({title:String(it.title||it.label||it.text||'Item').slice(0,200),done:!!it.done}));
     await saveDb();
     return sendJson(res, 200, db.checklists[u.id]);
   }
@@ -1115,7 +1127,9 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['caregiver']); if (!u) return;
     if (!primeActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
     const cat = new URL(req.url, 'http://localhost').searchParams.get('category');
-    return sendJson(res, 200, db.primeEntries.filter(e => e.userId === u.id && (!cat || e.category === cat)).sort((a,b)=>b.createdAt-a.createdAt));
+    const list = db.primeEntries.filter(e => (cat==='comunidade' ? e.category==='comunidade' : (e.userId === u.id && (!cat || e.category === cat)))).sort((a,b)=>b.createdAt-a.createdAt).slice(0,200)
+      .map(e=>({...e, mine:e.userId===u.id, authorName:(db.users.find(x=>x.id===e.userId)||{}).name||'Cuidadora'}));
+    return sendJson(res, 200, list);
   }
   if (method === 'POST' && pathname === '/api/prime/entries') {
     const u = needRole(['caregiver']); if (!u) return;
