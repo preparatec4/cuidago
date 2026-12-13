@@ -498,6 +498,25 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+// Fim FIXO do turno (America/Sao_Paulo = UTC-3): dia 19h, noite/24h 07h
+// do dia seguinte — independente da hora em que o cuidador iniciou.
+function shiftEndsAt(order){
+  const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(order.date||''));
+  if(!m) return Date.now()+Number(order.duration||12)*3600000;
+  const startHour = order.shift==='night'?19:7;
+  return Date.UTC(+m[1],+m[2]-1,+m[3],startHour+3+Number(order.duration||12),0,0);
+}
+async function requireNearAddress(order, lat, lng, actionLabel){
+  if(!isFinite(lat)||!isFinite(lng)) return {error:'Ative o GPS e envie sua localização para '+actionLabel+'. Sem GPS não dá.'};
+  if(order.lat==null||order.lng==null){
+    const geo=await geocode(addressString(order.address));
+    if(geo){ order.lat=geo.lat; order.lng=geo.lng; order.geocoded=true; }
+  }
+  if(order.lat==null||order.lng==null) return {error:'Não localizamos o endereço no mapa. Peça à família para conferir o endereço/GPS do pedido — sem isso não dá para '+actionLabel+'.'};
+  const dKm=haversineKm(lat,lng,order.lat,order.lng);
+  if(dKm>0.3) return {error:'Você ainda está longe do endereço ('+(dKm<1?Math.round(dKm*1000)+' m':dKm.toFixed(2)+' km')+'). Só dá para '+actionLabel+' na casa ou a até 300 m dela.',distanceKm:round2(dKm)};
+  return {distanceKm:round2(dKm)};
+}
 function addressString(addr) {
   if (!addr) return '';
   return [addr.street, addr.number, addr.neighborhood, addr.city].filter(Boolean).join(', ');
@@ -1218,7 +1237,7 @@ async function handleApi(req, res, pathname, body) {
       elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'pending',
       lat: geo ? geo.lat : null, lng: geo ? geo.lng : null, geocoded: !!geo,
-      startedAtReal: null, endsAt: null, completedAt: null,
+      startedAtReal: null, endsAt: null, completedAt: null, caregiverLat: null, caregiverLng: null, caregiverLocAt: null,
       endedEarly: false, earlyEndReason: null,
       paymentMethod, refusedBy: [], vitals: [], report: null,
       ratings: {}, createdAt: Date.now(),
@@ -1247,7 +1266,7 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|vitals|report|end|rate|messages|sos))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -1291,17 +1310,28 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (method === 'POST' && action === 'location') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (!['accepted','arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'plantão não está a caminho/em andamento');
+      const lat=Number(body&&body.lat), lng=Number(body&&body.lng);
+      if(!isFinite(lat)||!isFinite(lng)) return sendErr(res,400,'envie sua localização (lat/lng)');
+      order.caregiverLat=lat; order.caregiverLng=lng; order.caregiverLocAt=Date.now();
+      await saveDb();
+      return sendJson(res,200,{ok:true,caregiverLocAt:order.caregiverLocAt});
+    }
+
     if (method === 'POST' && action === 'arrive') {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
       const alat = Number(body && body.lat), alng = Number(body && body.lng);
-      if (order.geocoded === true && order.lat != null && isFinite(alat) && isFinite(alng)) {
-        const dKm = haversineKm(alat, alng, order.lat, order.lng);
-        if (dKm > 0.3) return sendErr(res, 403, 'Você ainda está longe do endereço para marcar a chegada.', { distanceKm: round2(dKm) });
-      }
+      const near = await requireNearAddress(order, alat, alng, 'marcar a chegada');
+      if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
+      order.caregiverLat=alat; order.caregiverLng=alng; order.caregiverLocAt=Date.now();
       order.status = 'arrived';
       await saveDb();
+      sendPushToUsers([order.familyId], { title:'Cuidador chegou', body:(u.name||'O(a) cuidador(a)')+' chegou ao endereço.', tag:'chegou-'+order.id, url:'/?abrir=pedido:'+order.id, kind:'arrived', orderId:order.id }, {urgency:'high',ttl:3600});
       return sendJson(res, 200, orderView(order, u));
     }
 
@@ -1309,28 +1339,17 @@ async function handleApi(req, res, pathname, body) {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
-      if (order.status !== 'arrived' && order.status !== 'accepted') {
-        return sendErr(res, 409, 'pedido precisa estar aceito/chegado para iniciar');
-      }
-      const lat = Number(body && body.lat);
-      const lng = Number(body && body.lng);
-      if (!isFinite(lat) || !isFinite(lng)) return sendErr(res, 400, 'envie sua localização (lat/lng)');
-      let warning = null;
-      if (order.geocoded === true && order.lat != null && order.lng != null) {
-        const dKm = haversineKm(lat, lng, order.lat, order.lng);
-        if (dKm > 0.3) {
-          return sendErr(res, 403, 'Você ainda está longe do endereço. Aproxime-se para iniciar o plantão.', { distanceKm: round2(dKm) });
-        }
-      } else {
-        // GPS-fallback: address could not be geocoded; trust caregiver GPS as reference.
-        order.lat = lat; order.lng = lng; order.geocoded = 'gps-fallback';
-        warning = 'Endereço não localizado no mapa; sua posição atual foi usada como referência (modo GPS).';
-      }
+      if (order.status !== 'arrived') return sendErr(res, 409, 'Primeiro confirme a chegada no endereço (GPS até 300 m), depois inicie o plantão.');
+      const lat = Number(body && body.lat), lng = Number(body && body.lng);
+      const near = await requireNearAddress(order, lat, lng, 'iniciar o plantão');
+      if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
+      order.caregiverLat=lat; order.caregiverLng=lng; order.caregiverLocAt=Date.now();
       order.status = 'in_progress';
       order.startedAtReal = Date.now();
-      order.endsAt = order.startedAtReal + order.duration * 3600000;
+      order.endsAt = shiftEndsAt(order); // fim fixo do turno, nunca estica nem encurta
       await saveDb();
-      return sendJson(res, 200, { ...orderView(order, u), ...(warning ? { warning } : {}) });
+      sendPushToUsers([order.familyId], { title:'Plantão iniciado', body:(u.name||'O(a) cuidador(a)')+' iniciou o plantão no endereço.', tag:'inicio-'+order.id, url:'/?abrir=pedido:'+order.id, kind:'started', orderId:order.id }, {urgency:'high',ttl:3600});
+      return sendJson(res, 200, orderView(order, u));
     }
 
     if (method === 'POST' && action === 'vitals') {

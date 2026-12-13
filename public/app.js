@@ -349,6 +349,10 @@ async function pollOnce(){
       A.orders = avail;
       avail.forEach(o => { if (!prev.has(o.id) && !A.alertedOrderIds.has(o.id)) A.alertedOrderIds.add(o.id); });
       if (A.certInfo) { try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){} }
+      // Compartilha posicao enquanto a caminho (familia ve chegando no mapa)
+      try { A.mine = await api('GET','/orders/mine'); } catch(e){}
+      const going = (A.mine||[]).find(o=>['accepted','arrived'].includes(o.status));
+      if (going && A.shareLocation) A.shareLocation(going.id);
       if (A.screen==='app' && A.tab==='home') render();
       if (A.screen==='app' && A.tab==='agenda') render();
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
@@ -1263,6 +1267,16 @@ function viewOrderDetail(){
     ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
+  if (isFamily && active) {
+    h += `<div class="card"><h3>✅ ${esc(o.caregiverName||'Cuidador(a)')} confirmou o plantão</h3>
+    <p class="muted small">${o.status==='accepted'?'Está a caminho. Acompanhe no mapa — a posição atualiza enquanto ele(a) estiver com o app aberto.':o.status==='arrived'?'Chegou ao endereço.':'Plantão em andamento no endereço.'}</p>`;
+    if (o.caregiverLat!=null && o.caregiverLng!=null) {
+      const bb=[o.caregiverLng-0.01,o.caregiverLat-0.01,o.caregiverLng+0.01,o.caregiverLat+0.01].join(',');
+      h += `<iframe title="Mapa do cuidador chegando" style="width:100%;height:260px;border:0;border-radius:12px" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox=${bb}&layer=mapnik&marker=${o.caregiverLat},${o.caregiverLng}"></iframe>
+      <p class="small muted">Posição atualizada às ${o.caregiverLocAt?hm(o.caregiverLocAt):'—'} · <a href="https://www.openstreetmap.org/?mlat=${o.caregiverLat}&mlon=${o.caregiverLng}#map=16/${o.caregiverLat}/${o.caregiverLng}" target="_blank" rel="noopener">Abrir mapa maior</a></p>`;
+    } else h += `<p class="small muted">Aguardando a primeira posição do GPS do cuidador…</p>`;
+    h += `</div>`;
+  }
   if (o.payment && o.payment.provider === 'asaas') {
     if (o.payment.status === 'paid') h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
     else if (isFamily) {
@@ -1288,12 +1302,12 @@ function viewOrderDetail(){
       <button type="button" class="btn-emergency btn-sos" onclick="document.getElementById('sos-box').scrollIntoView({behavior:'smooth',block:'center'})">🚨 SOS Família<span>avisar a família</span></button>
     </div>`;
     if (o.status === 'accepted') {
-      h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço. Ao chegar, confirme abaixo.</p>
+      h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço — sua posição é compartilhada com a família no mapa. Chegada e início só na casa ou a até 300 m (GPS).</p>
       <button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button></div>`;
     }
     if (o.status === 'arrived') {
       const distTxt = A.gpsDist != null ? `Distância ao endereço: <b>${A.gpsDist < 1 ? Math.round(A.gpsDist*1000)+' m' : A.gpsDist.toFixed(2)+' km'}</b>` : 'Distância ainda não verificada.';
-      h += `<div class="card"><h3>▶️ Iniciar plantão</h3><p class="muted small">O plantão só inicia quando você estiver no endereço (até 300 m). O tempo de ${o.duration}h conta a partir do início real.</p>
+      h += `<div class="card"><h3>▶️ Iniciar plantão</h3><p class="muted small">O plantão só inicia na casa ou a até 300 m (GPS). O término é fixo no fim do turno, independente da hora que iniciar — iniciar antes não acaba antes.</p>
       <p>${distTxt}</p>
       <button class="btn btn-blue" id="btn-start-shift" onclick="A.startShift('${o.id}')">Iniciar plantão</button>
       <button class="btn btn-ghost" onclick="A.recheckGps('${o.id}')">📍 Reverificar GPS</button></div>`;
@@ -1355,7 +1369,20 @@ A.setStars = function(n){ A.stars = n; document.querySelectorAll('#rate-stars bu
 function wireOrderTimers(){
   document.querySelectorAll('[data-countdown]').forEach(el=>{ const end = Number(el.dataset.countdown); el.textContent = fmtLeft(end - Date.now()); });
 }
-A.arriveOrder = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/arrive'); render(); } catch(e){ A.err=e.message; render(); } };
+A.shareLocation = function(id){
+  if(!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(async pos=>{
+    A.lastGps={lat:pos.coords.latitude,lng:pos.coords.longitude};
+    try{ await api('POST','/orders/'+id+'/location',{lat:pos.coords.latitude,lng:pos.coords.longitude}); }catch(e){}
+  },()=>{},{enableHighAccuracy:true,timeout:10000});
+};
+A.arriveOrder = async function(id){
+  if(!navigator.geolocation){ A.err='Ative o GPS para confirmar a chegada.'; render(); return; }
+  navigator.geolocation.getCurrentPosition(async pos=>{
+    try{ A.currentOrder=await api('POST','/orders/'+id+'/arrive',{lat:pos.coords.latitude,lng:pos.coords.longitude}); A.msg='Chegada confirmada no endereço.'; render(); }
+    catch(e){ if(e.data&&e.data.distanceKm!=null)A.gpsDist=e.data.distanceKm; A.err=e.message; render(); }
+  },()=>{ A.err='Ative o GPS para confirmar a chegada na casa.'; render(); },{enableHighAccuracy:true,timeout:10000});
+};
 A.recheckGps = async function(id){
   if (!navigator.geolocation) { A.err='Seu aparelho não suporta GPS.'; render(); return; }
   navigator.geolocation.getCurrentPosition(pos=>{
@@ -1363,7 +1390,7 @@ A.recheckGps = async function(id){
     const o = A.currentOrder;
     if (o && o.lat != null && o.lng != null) A.gpsDist = haversineKm(pos.coords.latitude, pos.coords.longitude, o.lat, o.lng);
     else A.gpsDist = null;
-    A.msg = A.gpsDist != null ? 'GPS verificado: ' + (A.gpsDist<1? Math.round(A.gpsDist*1000)+' m' : A.gpsDist.toFixed(2)+' km') + ' do endereço.' : 'GPS capturado. O servidor usará sua posição como referência.';
+    A.msg = A.gpsDist != null ? 'GPS verificado: ' + (A.gpsDist<1? Math.round(A.gpsDist*1000)+' m' : A.gpsDist.toFixed(2)+' km') + ' do endereço.' : 'Endereço sem ponto no mapa — avise a família para conferir o endereço.';
     render();
   }, ()=>{ A.err='Não foi possível obter sua localização.'; render(); }, {enableHighAccuracy:true, timeout:10000});
 };
@@ -1372,7 +1399,7 @@ A.startShift = async function(id){
   navigator.geolocation.getCurrentPosition(async pos=>{
     try {
       const o = await api('POST','/orders/'+id+'/start',{lat: pos.coords.latitude, lng: pos.coords.longitude});
-      A.currentOrder = o; A.msg='Plantão iniciado! O tempo começou a contar agora.'; render();
+      A.currentOrder = o; A.msg='Plantão iniciado no endereço! Término fixo às '+hm(o.endsAt)+'.'; render();
     } catch(e){
       if (e.data && e.data.distanceKm != null) A.gpsDist = e.data.distanceKm;
       A.err = e.message; render();
