@@ -946,7 +946,16 @@ function viewOrderDetail(){
     ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
-  h += moneyNote;
+  if (o.payment && o.payment.provider === 'asaas') {
+    if (o.payment.status === 'paid') h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
+    else if (isFamily) {
+      h += `<div class="card"><h3>💳 Pagar o plantão — ${BRL(o.total)}</h3>`;
+      if (o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
+      if (o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
+      if (o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+      h += `<p class="small muted">Assim que o pagamento confirmar, esta tela mostra “Pagamento confirmado”.</p></div>`;
+    } else h += `<div class="money-note">Pagamento do plantão: aguardando confirmação da família.</div>`;
+  } else h += moneyNote;
   // live timer
   if (o.status === 'in_progress' && o.startedAtReal && o.endsAt) {
     const endMs = new Date(o.endsAt).getTime();

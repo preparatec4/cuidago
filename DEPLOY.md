@@ -70,3 +70,13 @@ reinícios do Render. Sem ela, continua o arquivo local de teste.
 - Limite honesto: os dados ficam num documento JSON único (fotos incluídas).
   Serve para o lançamento e os primeiros usuários dentro de 1 GB; crescendo,
   o próximo passo é separar tabelas/fotos.
+
+## Pagamento real (Asaas)
+Sem `ASAAS_API_KEY` no Render, o pagamento continua simulado. Com a chave
+(conta CNPJ): subconta do cuidador no cadastro, cobrança Pix/cartão da família
+no aceite do plantão com split automático (% da Gestora), webhook
+`POST /api/webhooks/asaas` confirma o pagamento e saque Pix sai da subconta
+do cuidador (Gestora saca da conta mãe). Opcional: `ASAAS_WEBHOOK_TOKEN`
+(exige o mesmo token no header do webhook configurado no Asaas) e
+`ASAAS_ENV=sandbox` para testes. Status sem segredo:
+`GET /api/manager/status` → `pagamentoReal/pagamentoProvedor/pagamentoAmbiente`.

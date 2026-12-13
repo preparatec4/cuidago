@@ -4,8 +4,10 @@
 // which survives Render restarts/redeploys — the local file does not).
 // NOTE: passwords are salted SHA-256 (demo-grade only). Real production use needs
 // bcrypt/argon2 + HTTPS. Real money movement is NOT live:
-// wallets are in-app records only; charging Pix/card and paying withdrawals needs
-// a payment provider (e.g. Asaas / Mercado Pago) connected later.
+// Real payments run through Asaas ONLY when ASAAS_API_KEY is set in the
+// environment (Render dashboard, never in code/chat): caregiver subaccount,
+// family Pix/card charge with automatic split, webhook confirmation and Pix
+// withdrawals. Without the key everything stays simulated exactly as before.
 'use strict';
 
 const http = require('http');
@@ -33,6 +35,143 @@ function extractDatabaseUrl(raw) {
     .trim();
 }
 const DATABASE_URL = extractDatabaseUrl(process.env.DATABASE_URL);
+// ---------------------------------------------------------------------------
+// Asaas (pagamento real) — só liga com ASAAS_API_KEY no ambiente (Render).
+// Parser tolerante igual ao DATABASE_URL: aceita a chave colada como linha
+// .env inteira, com comentários/aspas. Chave nunca vai para código nem chat.
+// ASAAS_ENV=sandbox|production (opcional; detectado pelo prefixo da chave).
+// ASAAS_BASE_URL só para teste local com mock. ASAAS_WEBHOOK_TOKEN opcional:
+// se definido, o webhook exige o header asaas-access-token igual.
+// ---------------------------------------------------------------------------
+function extractAsaasKey(raw) {
+  const text = String(raw || '');
+  const m = text.match(/\$aact_[A-Za-z0-9_\-]+/);
+  if (m) return m[0];
+  return text.trim().replace(/^ASAAS_API_KEY\s*=\s*/i, '').replace(/^['"]|['"]$/g, '').trim();
+}
+const ASAAS_API_KEY = extractAsaasKey(process.env.ASAAS_API_KEY);
+const ASAAS_SANDBOX = process.env.ASAAS_ENV
+  ? /sandbox|hmlg|test/i.test(process.env.ASAAS_ENV)
+  : /hmlg/i.test(ASAAS_API_KEY);
+const ASAAS_BASE = (process.env.ASAAS_BASE_URL || (ASAAS_SANDBOX
+  ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3')).replace(/\/$/, '');
+const ASAAS_WEBHOOK_TOKEN = String(process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
+const pagamentoReal = () => !!ASAAS_API_KEY;
+
+function asaasRequest(method, apiPath, payload, apiKey) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(ASAAS_BASE + apiPath);
+    const data = payload ? JSON.stringify(payload) : null;
+    const lib = url.protocol === 'http:' ? http : https;
+    const req = lib.request({
+      method, hostname: url.hostname, port: url.port || (url.protocol === 'http:' ? 80 : 443),
+      path: url.pathname + url.search, timeout: 20000,
+      headers: {
+        'Content-Type': 'application/json', 'User-Agent': 'CuidaGo',
+        access_token: apiKey || ASAAS_API_KEY,
+        ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
+      },
+    }, (res) => {
+      let raw = '';
+      res.on('data', c => { raw += c; });
+      res.on('end', () => {
+        let parsed = null;
+        try { parsed = raw ? JSON.parse(raw) : null; } catch { /* keep null */ }
+        if (res.statusCode >= 200 && res.statusCode < 300) return resolve(parsed || {});
+        const desc = parsed && parsed.errors && parsed.errors[0] && parsed.errors[0].description;
+        reject(new Error(desc || ('Asaas HTTP ' + res.statusCode)));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Asaas demorou para responder')));
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
+
+// Subconta do cuidador (split). Não bloqueia cadastro/aceite se falhar:
+// registra o erro em user.asaas.error para a Gestora ver e tenta de novo depois.
+async function ensureCaregiverSubaccount(user) {
+  if (!pagamentoReal() || !user || user.role !== 'caregiver') return null;
+  if (user.asaas && user.asaas.walletId) return user.asaas;
+  const cpf = onlyDigits(user.cpf);
+  if (!cpf) { user.asaas = { error: 'CPF não informado no cadastro — necessário para a conta de recebimento.' }; return null; }
+  try {
+    const acc = await asaasRequest('POST', '/accounts', {
+      name: user.name, email: user.email, cpfCnpj: cpf,
+      mobilePhone: onlyDigits(user.phone) || undefined,
+      loginEmail: user.email,
+    });
+    user.asaas = {
+      accountId: acc.id || null, walletId: acc.walletId || null,
+      apiKey: acc.apiKey || null, createdAt: Date.now(), error: null,
+    };
+    return user.asaas;
+  } catch (e) {
+    user.asaas = { error: 'Não foi possível criar a conta de recebimento: ' + e.message };
+    return null;
+  }
+}
+
+async function ensureFamilyCustomer(user) {
+  if (user.asaasCustomerId) return user.asaasCustomerId;
+  const c = await asaasRequest('POST', '/customers', {
+    name: user.name, email: user.email,
+    cpfCnpj: onlyDigits(user.cpf) || undefined,
+    mobilePhone: onlyDigits(user.phone) || undefined,
+    externalReference: user.id,
+  });
+  user.asaasCustomerId = c.id;
+  return c.id;
+}
+
+// Cobrança da família no aceite (é quando se sabe o cuidador do split).
+// Pix: devolve QR/copia-e-cola. Cartão: link de pagamento do Asaas
+// (invoiceUrl) — dado de cartão nunca passa pelo CuidaGo.
+async function createOrderCharge(order) {
+  if (!pagamentoReal() || order.payment) return order.payment || null;
+  const family = findUserById(order.familyId);
+  const caregiver = order.caregiverId ? findUserById(order.caregiverId) : null;
+  if (!family || !caregiver) return null;
+  const sub = await ensureCaregiverSubaccount(caregiver);
+  const customer = await ensureFamilyCustomer(family);
+  const pct = db.settings.caregiverPct || 80;
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const payload = {
+    customer,
+    billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
+    value: order.total, dueDate: due,
+    description: 'CuidaGo — plantão de cuidador(a) ' + order.duration + 'h (' + order.date + ')',
+    externalReference: order.id,
+  };
+  if (sub && sub.walletId) payload.split = [{ walletId: sub.walletId, percentualValue: pct }];
+  const charge = await asaasRequest('POST', '/payments', payload);
+  order.payment = {
+    provider: 'asaas', chargeId: charge.id, status: 'pending',
+    invoiceUrl: charge.invoiceUrl || null, splitApplied: !!(sub && sub.walletId),
+    createdAt: Date.now(), paidAt: null,
+  };
+  if (payload.billingType === 'PIX') {
+    try {
+      const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
+      order.payment.pixPayload = qr.payload || null;
+      order.payment.pixQrImage = qr.encodedImage || null;
+    } catch { /* invoiceUrl continua valendo */ }
+  }
+  return order.payment;
+}
+
+// Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
+async function asaasPixWithdraw(user, amount, pixKey) {
+  const key = user.role === 'caregiver' && user.asaas && user.asaas.apiKey
+    ? user.asaas.apiKey : ASAAS_API_KEY;
+  const t = await asaasRequest('POST', '/transfers', {
+    value: round2(amount), operationType: 'PIX', pixAddressKey: pixKey,
+  }, key);
+  return t;
+}
+
 
 // ---------------------------------------------------------------------------
 // Store: in-memory cache, persisted as one JSON document — to Postgres when
@@ -181,6 +320,7 @@ function newToken() { return crypto.randomBytes(32).toString('hex'); }
 function sanitizeUser(u) {
   if (!u) return null;
   const { passwordHash, salt, ...rest } = u;
+  if (rest.asaas) { const { apiKey, ...asaasRest } = rest.asaas; rest.asaas = asaasRest; }
   return rest;
 }
 
@@ -386,6 +526,9 @@ function orderView(order, viewer) {
     o.caregiverPhoto = cg ? cg.photo : null;
     o.caregiverExperience = cg ? cg.experienceYears : null;
     if (viewer.role === 'family') delete o.split; // família vê só o total, nunca a divisão
+    if (viewer.role === 'caregiver' && o.payment) {
+      o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
+    }
     // Phones are never included in order payloads.
     delete o.familyPhone; delete o.caregiverPhone;
   }
@@ -531,6 +674,7 @@ async function handleApi(req, res, pathname, body) {
       user.documents.push({ type: 'documento', dataUrl: docPhoto, name: 'documento.jpg' });
     }
     db.users.push(user);
+    if (role === 'caregiver') await ensureCaregiverSubaccount(user);
     const token = newToken();
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
     await saveDb();
@@ -579,9 +723,31 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/terms') {
     return sendJson(res, 200, { version: TERMS_VERSION, text: TERMS_TEXT });
   }
+  // ---- Webhook Asaas (confirmação de pagamento) ----------------------------
+  if (method === 'POST' && pathname === '/api/webhooks/asaas') {
+    if (ASAAS_WEBHOOK_TOKEN && req.headers['asaas-access-token'] !== ASAAS_WEBHOOK_TOKEN) {
+      return sendErr(res, 401, 'webhook não autorizado');
+    }
+    const event = body && body.event;
+    const pay = body && body.payment;
+    const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
+      || (pay.externalReference ? findOrder(pay.externalReference) : null));
+    if (order && order.payment) {
+      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event) && order.payment.status !== 'paid') {
+        order.payment.status = 'paid'; order.payment.paidAt = Date.now();
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento do plantão confirmado.', kind: 'system', createdAt: Date.now() });
+      } else if (['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) {
+        order.payment.status = 'refunded';
+      } else if (event === 'PAYMENT_OVERDUE' && order.payment.status === 'pending') {
+        order.payment.status = 'overdue';
+      }
+      await saveDb();
+    }
+    return sendJson(res, 200, { ok: true });
+  }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool });
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -733,11 +899,15 @@ async function handleApi(req, res, pathname, body) {
     if (!pixKey) return sendErr(res, 400, 'informe a chave Pix');
     const w = walletSummary(u.id);
     if (amount > w.available) return sendErr(res, 400, 'saldo insuficiente');
-    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, createdAt: Date.now() };
+    let transfer = null;
+    if (pagamentoReal()) {
+      try { transfer = await asaasPixWithdraw(u, amount, pixKey); }
+      catch (e) { return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message); }
+    }
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, transferId: transfer ? transfer.id : null, createdAt: Date.now() };
     db.walletEntries.push(entry);
     await saveDb();
-    // In-app only: no real money moves.
-    return sendJson(res, 201, { entry, wallet: walletSummary(u.id), note: 'Saque registrado no app. O dinheiro real ainda não é movimentado — conecte um provedor de pagamento para saques reais.' });
+    return sendJson(res, 201, { entry, wallet: walletSummary(u.id), note: pagamentoReal() ? 'Saque Pix enviado.' : 'Saque registrado no app. O dinheiro real ainda não é movimentado — conecte um provedor de pagamento para saques reais.' });
   }
   if (method === 'GET' && pathname === '/api/manager/finances') {
     const u = needRole(['manager']); if (!u) return;
@@ -764,10 +934,15 @@ async function handleApi(req, res, pathname, body) {
       else if (e.type === 'withdraw') available -= e.amount;
     }
     if (amount > available) return sendErr(res, 400, 'saldo insuficiente');
-    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, createdAt: Date.now() };
+    let transfer = null;
+    if (pagamentoReal()) {
+      try { transfer = await asaasPixWithdraw(u, amount, pixKey); }
+      catch (e) { return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message); }
+    }
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, transferId: transfer ? transfer.id : null, createdAt: Date.now() };
     db.walletEntries.push(entry);
     await saveDb();
-    return sendJson(res, 201, { entry, note: 'Saque registrado no app. O dinheiro real ainda não é movimentado.' });
+    return sendJson(res, 201, { entry, note: pagamentoReal() ? 'Saque Pix enviado.' : 'Saque registrado no app. O dinheiro real ainda não é movimentado.' });
   }
 
   // ---- Prime ----------------------------------------------------------------
@@ -945,6 +1120,10 @@ async function handleApi(req, res, pathname, body) {
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
       order.status = 'accepted';
       order.caregiverId = u.id;
+      if (pagamentoReal()) {
+        try { await createOrderCharge(order); }
+        catch (e) { order.paymentError = 'Cobrança não gerada: ' + e.message; }
+      }
       await saveDb();
       return sendJson(res, 200, orderView(order, u));
     }
