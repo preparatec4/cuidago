@@ -18,6 +18,7 @@ const A = {
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [] },
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix' },
+  orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
   currentChat: null,
@@ -450,6 +451,15 @@ function priceFor(place, level, dur, shift){
   const l = A.settings.home[level]; if (!l) return null;
   return l[key];
 }
+const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
+function captureOrderFields(){ OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; }); if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date']; }
+const ofVal = id => esc(A.orderFields[id] != null ? A.orderFields[id] : (id==='of-city' ? 'Contagem' : ''));
+function orderError(msg){
+  A.err = msg;
+  let box = document.getElementById('of-err');
+  if (!box) { box = document.createElement('div'); box.id='of-err'; box.className='err'; const h=document.querySelector('#app h1'); if (h) h.after(box); }
+  if (box) { box.textContent = msg; box.scrollIntoView({behavior:'smooth', block:'center'}); }
+}
 function viewOrderForm(){
   const f = A.orderForm, s = A.settings;
   let h = `<h1>Pedir cuidador</h1>${banner()}`;
@@ -477,21 +487,24 @@ function viewOrderForm(){
   } else {
     const p = priceFor('hospital', null, f.duration);
     h += `<div class="card"><h3>Plantão no hospital</h3><p class="muted">No hospital o valor é fixo — há uma equipe no local e não há níveis de dependência.</p><div class="price-big">${p!=null?BRL(p)+' · '+f.duration+'h':'—'}</div></div>
-    <label>Nome do hospital</label><input id="of-hosp-name" required placeholder="Ex.: Hospital Santa Rita">
-    <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar"></div></div>
-    <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305">`;
+    <label>Nome do hospital</label><input id="of-hosp-name" required placeholder="Ex.: Hospital Santa Rita" value="${ofVal('of-hosp-name')}" oninput="A.hospitalInput(this.value)" autocomplete="off">
+    <div id="hosp-results">${A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')}</div>
+    <div id="hosp-note" class="small" style="color:var(--green,#15803d)">${esc(A.hospitalNote||'')}</div>
+    <p class="small muted">Digite o nome do hospital que o endereço aparece automático — não precisa preencher o endereço.</p>
+    <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica" value="${ofVal('of-hosp-sector')}"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar" value="${ofVal('of-hosp-floor')}"></div></div>
+    <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305" value="${ofVal('of-hosp-bed')}">`;
   }
   h += `<h2>Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do hospital'}</h2>
-  <p class="small muted">Digite o endereço — não usamos só o GPS, pois quem pede pode não estar no local.</p>
-  <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores">
-  <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro"></div></div>
-  <label>Cidade</label><input id="of-city" required value="Contagem" placeholder="Contagem">
+  <p class="small muted">${f.place==='hospital' ? 'Endereço preenchido automático pelo nome do hospital. Confira e corrija se precisar.' : 'Digite o endereço onde o(a) cuidador(a) deve ir — não usamos só o GPS, pois quem pede pode não estar no local.'}</p>
+  <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
+  <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro" value="${ofVal('of-neighborhood')}"></div></div>
+  <label>Cidade</label><input id="of-city" required value="${ofVal('of-city')}" placeholder="Contagem">
   <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Usar minha localização (GPS)</button>
   <div id="gps-note" class="small muted">${A.lastGps ? 'GPS capturado: ' + A.lastGps.lat.toFixed(5) + ', ' + A.lastGps.lng.toFixed(5) : ''}</div>
   <h2>Quem vai receber o cuidado</h2>
-  <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria">
-  <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78"></div></div>
-  <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h, prefere banho de manhã…"></textarea>
+  <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria" value="${ofVal('of-elder-name')}">
+  <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78" value="${ofVal('of-elder-age')}"></div></div>
+  <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h, prefere banho de manhã…">${ofVal('of-elder-notes')}</textarea>
   <h2>Pagamento</h2>
   <div class="seg">
     <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
@@ -502,36 +515,87 @@ function viewOrderForm(){
   <div class="sticky-cta"><button class="btn btn-red" onclick="A.submitOrder()">Pedir cuidador agora${f.place==='home' && f.level ? ' · ' + BRL(priceFor('home', f.level, f.duration)) : f.place==='hospital' ? ' · ' + BRL(priceFor('hospital', null, f.duration)) : ''}</button></div>`;
   return h;
 }
-A.setPlace = function(p){ A.orderForm.place=p; render(); };
-A.setDuration = function(d){ A.orderForm.duration=d; render(); };
-A.setShift = function(sh){ A.orderForm.shift=sh; render(); };
-A.setLevel = function(l){ A.orderForm.level=l; render(); };
-A.setPay = function(m){ A.orderForm.paymentMethod=m; render(); };
+A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
+A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; render(); };
+A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; render(); };
+A.setLevel = function(l){ captureOrderFields(); A.orderForm.level=l; render(); };
+A.setPay = function(m){ captureOrderFields(); A.orderForm.paymentMethod=m; render(); };
 A.useMyLocation = function(){
-  if (!navigator.geolocation) { A.err='Seu aparelho não suporta GPS.'; render(); return; }
+  captureOrderFields();
+  if (!navigator.geolocation) { orderError('Seu aparelho não suporta GPS. Digite o endereço manualmente.'); return; }
   navigator.geolocation.getCurrentPosition(pos=>{
     A.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
     A.msg='Localização capturada. Confira e complete o endereço digitado.';
     render();
-  }, ()=>{ A.err='Não foi possível obter sua localização. Digite o endereço manualmente.'; render(); }, {enableHighAccuracy:true, timeout:10000});
+  }, ()=>{ orderError('Não foi possível obter sua localização. Digite o endereço manualmente.'); }, {enableHighAccuracy:true, timeout:10000});
+};
+let hospTimer = null;
+A.hospitalInput = function(q){
+  A.orderFields['of-hosp-name'] = q;
+  clearTimeout(hospTimer);
+  if (!q || q.trim().length < 3) { A.hospitalResults = []; const box=document.getElementById('hosp-results'); if (box) box.innerHTML=''; return; }
+  hospTimer = setTimeout(async () => {
+    try {
+      const results = await api('GET', '/hospitals/search?q=' + encodeURIComponent(q.trim()));
+      A.hospitalResults = results || [];
+      const box = document.getElementById('hosp-results');
+      if (box) box.innerHTML = A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')
+        || '<p class="small muted">Hospital não encontrado pelo nome. Confira o nome ou preencha o endereço abaixo.</p>';
+      // Um único resultado exato: já preenche o endereço automático.
+      if (A.hospitalResults.length === 1) A.pickHospital(0, true);
+    } catch(e){ /* busca é ajuda; endereço manual continua possível */ }
+  }, 450);
+};
+A.pickHospital = function(i, silent){
+  const r = A.hospitalResults[i]; if (!r) return;
+  captureOrderFields();
+  A.orderFields['of-hosp-name'] = r.name;
+  A.orderFields['of-street'] = r.address.street || '';
+  A.orderFields['of-number'] = r.address.number || '';
+  A.orderFields['of-neighborhood'] = r.address.neighborhood || '';
+  A.orderFields['of-city'] = r.address.city || '';
+  A.hospitalGeo = (r.lat != null && r.lng != null) ? { lat: r.lat, lng: r.lng } : null;
+  A.hospitalNote = '✅ Endereço encontrado: ' + [r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', ');
+  A.hospitalResults = [];
+  render();
 };
 A.submitOrder = async function(){
+  captureOrderFields();
   const f = A.orderForm;
-  const val = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  const street=val('of-street'), number=val('of-number'), neighborhood=val('of-neighborhood'), city=val('of-city'), elderName=val('of-elder-name');
-  if (f.place==='home' && !f.level) { A.err='Escolha o nível de dependência do(a) idoso(a).'; render(); return; }
-  if (!street || !number || !neighborhood || !city) { A.err='Preencha o endereço completo (rua, número, bairro e cidade).'; render(); return; }
-  if (!elderName) { A.err='Informe o nome do(a) idoso(a).'; render(); return; }
-  const dateVal = val('of-date') || f.date; if (!dateVal) { A.err='Escolha a data do plantão.'; render(); return; }
-  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: dateVal, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
+  const val = id => String(A.orderFields[id] || '').trim();
+  let street=val('of-street'), number=val('of-number'), neighborhood=val('of-neighborhood'), city=val('of-city');
+  const elderName=val('of-elder-name');
+  if (!val('of-date') && !f.date) return orderError('Escolha a data do plantão.');
+  if (f.place==='home' && !f.level) return orderError('Escolha o nível de dependência do(a) idoso(a): Independente, Semi-dependente ou Dependente.');
+  if (f.place==='hospital') {
+    const hName = val('of-hosp-name');
+    if (!hName) return orderError('Informe o nome do hospital (ex.: Hospital Municipal de Contagem).');
+    if (!street || !city) {
+      // Última tentativa automática pelo nome antes de pedir endereço manual.
+      try {
+        const results = await api('GET', '/hospitals/search?q=' + encodeURIComponent(hName));
+        if (results && results.length) {
+          A.hospitalResults = results; A.pickHospital(0, true);
+          street=val('of-street'); number=val('of-number'); neighborhood=val('of-neighborhood'); city=val('of-city');
+        }
+      } catch(e){}
+    }
+    if (!street || !city) return orderError('Não encontramos esse hospital pelo nome. Confira o nome ou preencha o endereço do hospital abaixo.');
+  } else if (!street || !number || !neighborhood || !city) {
+    return orderError('Preencha o endereço completo onde o(a) cuidador(a) deve ir: rua, número, bairro e cidade.');
+  }
+  if (!elderName) return orderError('Informe o nome do(a) idoso(a).');
+  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: val('of-date') || f.date, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
   if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
-  if (A.lastGps) { body.lat = A.lastGps.lat; body.lng = A.lastGps.lng; }
+  const geo = f.place==='hospital' ? A.hospitalGeo : A.lastGps;
+  if (geo) { body.lat = geo.lat; body.lng = geo.lng; }
   try {
     const o = await api('POST','/orders', body);
     A.msg = 'Pedido enviado! Um(a) cuidador(a) será avisado(a).';
+    A.orderFields = {}; A.hospitalGeo = null; A.hospitalNote = '';
     A.mine = await api('GET','/orders/mine');
     A.currentOrder = o; A.screen='order'; A.tab='home'; render();
-  } catch(e){ A.err = e.message; render(); }
+  } catch(e){ orderError(e.message || 'Não foi possível enviar o pedido. Confira os dados e tente de novo.'); }
 };
 function viewFamilyReports(){
   const done = A.mine.filter(o=>o.status==='completed');

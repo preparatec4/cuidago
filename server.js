@@ -191,6 +191,63 @@ function geocode(address) {
   });
 }
 
+
+// Base local de hospitais da região (endereços verificados em fontes oficiais/CNES
+// em 2026-12-13) + busca no OpenStreetMap/Nominatim como reserva.
+const HOSPITALS = [
+  { name: 'Hospital Municipal de Contagem', aliases: ['hospital municipal de contagem','hospital municipal','hmc','complexo hospitalar de contagem','maternidade municipal de contagem'],
+    address: { street: 'Avenida João César de Oliveira', number: '4495', neighborhood: 'Eldorado', city: 'Contagem' }, lat: -19.936505, lng: -44.061234 },
+  { name: 'Hospital Santa Rita', aliases: ['hospital santa rita','santa rita','hospital e maternidade santa rita'],
+    address: { street: 'Avenida Tito Fulgêncio', number: '1045', neighborhood: 'Cidade Industrial', city: 'Contagem' }, lat: -19.965932, lng: -44.014599 },
+  { name: 'Hospital Público Regional de Betim', aliases: ['hospital publico regional de betim','hospital regional de betim','hospital municipal de betim','hospital de betim'],
+    address: { street: 'Avenida Edmeia Matos Lazzarotti', number: '3800', neighborhood: 'Jardim Brasília', city: 'Betim' }, lat: null, lng: null },
+];
+function normTxt(x){ return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
+function searchLocalHospitals(q){
+  const nq = normTxt(q); if (nq.length < 3) return [];
+  return HOSPITALS.filter(h => h.aliases.some(a => a.includes(nq) || nq.includes(a)) || normTxt(h.name).includes(nq))
+    .map(h => ({ name: h.name, address: h.address, lat: h.lat, lng: h.lng, source: 'base CuidaGo' }));
+}
+function searchNominatim(q){
+  return new Promise((resolve) => {
+    const url = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=br&q='
+      + encodeURIComponent(q + ', Minas Gerais, Brasil');
+    const req = https.get(url, { headers: { 'User-Agent': 'CuidaGo/1.0 (contato via app)' }, timeout: 6000 }, (res) => {
+      let body = '';
+      res.on('data', c => { body += c; });
+      res.on('end', () => {
+        try {
+          const arr = JSON.parse(body);
+          if (!Array.isArray(arr)) return resolve([]);
+          resolve(arr.map(r => {
+            const a = r.address || {};
+            return {
+              name: (r.display_name || q).split(',')[0].trim(),
+              displayName: r.display_name || '',
+              address: {
+                street: a.road || a.pedestrian || a.neighbourhood || '',
+                number: a.house_number || '',
+                neighborhood: a.suburb || a.neighbourhood || a.city_district || '',
+                city: a.city || a.town || a.municipality || '',
+              },
+              lat: r.lat ? parseFloat(r.lat) : null,
+              lng: r.lon ? parseFloat(r.lon) : null,
+              source: 'OpenStreetMap',
+            };
+          }).filter(x => x.lat != null));
+        } catch { resolve([]); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve([]); });
+    req.on('error', () => resolve([]));
+  });
+}
+async function searchHospitals(q){
+  const local = searchLocalHospitals(q);
+  if (local.length) return local;
+  return searchNominatim(q);
+}
+
 // Order view: never expose the other party's phone number to the requester.
 function orderView(order, viewer) {
   const o = { ...order };
@@ -662,6 +719,12 @@ async function handleApi(req, res, pathname, body) {
     if (/trist|chor|sozinh/.test(q)) answer = 'Sinto muito que esteja assim. Você não está sozinha: ligue 188 (CVV) para conversar com uma pessoa, a qualquer hora. Aqui, tente nomear o que sente e dar um passo pequeno de cada vez.';
     return sendJson(res, 200, { answer });
   }
+  if (method === 'GET' && pathname === '/api/hospitals/search') {
+    const u = needAuth(); if (!u) return;
+    const q = new URL(req.url, 'http://localhost').searchParams.get('q') || '';
+    if (q.trim().length < 3) return sendJson(res, 200, []);
+    return sendJson(res, 200, await searchHospitals(q));
+  }
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
@@ -669,7 +732,17 @@ async function handleApi(req, res, pathname, body) {
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
-    if (!address || !address.street || !address.city) return sendErr(res, 400, 'informe o endereço completo');
+    let addr = address;
+    let hospitalGeo = null;
+    if (place === 'hospital' && (!addr || !addr.street || !addr.city)) {
+      const hName = hospital && hospital.name ? String(hospital.name).trim() : '';
+      if (!hName) return sendErr(res, 400, 'Informe o nome do hospital para acharmos o endereço automaticamente.');
+      const found = await searchHospitals(hName);
+      if (!found.length) return sendErr(res, 400, 'Não encontramos esse hospital pelo nome. Confira o nome ou preencha o endereço do hospital manualmente.');
+      addr = found[0].address;
+      if (found[0].lat != null) hospitalGeo = { lat: found[0].lat, lng: found[0].lng };
+    }
+    if (!addr || !addr.street || !addr.city) return sendErr(res, 400, place === 'hospital' ? 'Informe o nome do hospital ou preencha o endereço do hospital.' : 'Preencha o endereço onde o(a) cuidador(a) deve ir (rua, número, bairro e cidade).');
     if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
     if (!date) return sendErr(res, 400, 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
@@ -682,11 +755,12 @@ async function handleApi(req, res, pathname, body) {
     if (total == null) return sendErr(res, 400, 'preço não configurado para este plantão');
     const pct = db.settings.caregiverPct || 80;
     const caregiverShare = round2(total * pct / 100);
-    const geo = await geocode(addressString(address));
+    const clientGeo = (body && isFinite(Number(body.lat)) && isFinite(Number(body.lng)) && body.lat != null) ? { lat: Number(body.lat), lng: Number(body.lng) } : null;
+    const geo = hospitalGeo || clientGeo || await geocode(addressString(addr));
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
       duration: Number(duration), shift: shiftNorm, date, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
-      address, hospital: place === 'hospital' ? (hospital || {}) : null,
+      address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
       elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'pending',
       lat: geo ? geo.lat : null, lng: geo ? geo.lng : null, geocoded: !!geo,
