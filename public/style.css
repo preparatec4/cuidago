@@ -168,3 +168,7 @@ img.thumb{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px s
 hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .hidden{display:none!important}
 .tutorial-video{width:100%;max-height:70vh;border-radius:14px;background:#000;margin:8px 0}
+
+.active-shift{border:2.5px solid var(--blue,#1e50c8);background:#eef2fb}
+.activity-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0}
+.activity-grid .btn{margin:0}

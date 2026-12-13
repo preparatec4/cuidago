@@ -459,6 +459,11 @@ A.openOrder = async function(id){
   try { A.currentOrder = await api('GET','/orders/'+id); A.screen='order'; render(); }
   catch(e){ A.err = e.message; render(); }
 };
+A.openOrderAt = async function(id, anchor){
+  await A.openOrder(id);
+  if (anchor) setTimeout(()=>{ const el=document.getElementById(anchor); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); }, 80);
+};
+A.openChecklist = async function(){ A.tab='prime'; A.currentOrder=null; await A.setPrimeTab('checklist'); };
 A.backToApp = function(){ A.screen='app'; A.currentOrder=null; A.currentChat=null; render(); };
 
 function priceFor(place, level, dur, shift){
@@ -797,11 +802,46 @@ function viewCaregiver(){
   if (A.tab==='account') return viewCaregiverAccount();
   return viewCaregiverHome();
 }
+
+/* Plantão aceito em destaque na tela inicial do cuidador (Bruno 2026-12-13):
+   SAMU + SOS lado a lado e atividades direto, sem procurar em menus. */
+function activeShiftPanelHtml(){
+  const act = A.mine.filter(o=>['accepted','arrived','in_progress'].includes(o.status));
+  if (!act.length) return '';
+  return act.map(o=>{
+    const arrived = ['arrived','in_progress'].includes(o.status);
+    const started = o.status==='in_progress';
+    const statusTxt = o.status==='accepted' ? 'Plantão aceito — a caminho' : o.status==='arrived' ? 'Você chegou — inicie o plantão' : 'Plantão em andamento';
+    const endTxt = started && o.endsAt ? ` · termina às ${hm(o.endsAt)}` : '';
+    const lock = started ? '' : ' disabled style="opacity:.55"';
+    const lockNote = started ? '' : '<p class="small muted">Relatório, sinais vitais e checklist liberam ao iniciar o plantão no local.</p>';
+    return `<div class="card active-shift">
+    <h2 style="margin:0">💙 ${statusTxt}</h2>
+    <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''} · ${placeLabel(o.place)} · ${o.duration}h${endTxt}</div>
+    <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : (o.hospital ? o.hospital.name||'' : ''))}</div>
+    <div class="emergency-row">
+      <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
+      ${arrived
+        ? `<button type="button" class="btn-emergency btn-sos" onclick="A.openOrderAt('${o.id}','sos-box')">🚨 SOS Família<span>avisar a família</span></button>`
+        : `<button type="button" class="btn-emergency btn-sos" disabled style="opacity:.55">🚨 SOS Família<span>libera ao chegar</span></button>`}
+    </div>
+    <h3 style="margin:8px 0 4px">Atividades do plantão</h3>
+    <div class="activity-grid">
+      <button class="btn btn-blue" onclick="A.openOrderAt('${o.id}','report-box')"${lock}>📋 Relatório</button>
+      <button class="btn btn-blue" onclick="A.openOrderAt('${o.id}','vitals-box')"${lock}>🩺 Sinais vitais</button>
+      <button class="btn btn-blue" onclick="A.openChecklist()"${lock}>✅ Checklist</button>
+      <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Família</button>
+    </div>
+    ${lockNote}
+    <button class="btn btn-green" onclick="A.openOrder('${o.id}')">${o.status==='accepted'?'🚗 Abrir plantão — cheguei no local':o.status==='arrived'?'▶️ Abrir plantão — iniciar':'Abrir plantão completo'}</button>
+    </div>`;
+  }).join('');
+}
 function viewCaregiverHome(){
   const c = A.certInfo || {};
   const online = !!c.online;
   const blocked = c.certReview === 'blocked' || (c.certReview==='renewal' && c.daysLeft != null && c.daysLeft <= 0);
-  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 💙</h1>${banner()}${certBannerHtml()}`;
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 💙</h1>${banner()}${certBannerHtml()}` + activeShiftPanelHtml();
   h += `<p class="small muted">🔊 Som de alerta sempre ativado neste aparelho.</p>`;
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber pedidos</h3><p class="muted small" style="margin:2px 0 0">${online ? 'Você está ONLINE e pode receber pedidos.' : 'Você está OFFLINE — ative para receber pedidos.'}</p></div>
   <label class="toggle"><input type="checkbox" ${online?'checked':''} ${blocked?'disabled':''} onchange="A.setOnline(this.checked)"><span class="slider"></span></label></div>
@@ -1058,12 +1098,12 @@ function viewOrderDetail(){
       <label style="display:block;margin:8px 0"><input type="checkbox" id="early-not-alone" style="width:auto;margin-right:8px">Confirmo que o(a) idoso(a) <b>não está sozinho(a)</b></label>
       <p class="small muted">Ao encerrar antes do horário, a Gestora avalia o motivo, o app cria um pedido substituto imediato e o valor do plantão vai para o próximo cuidador. Você recebe só a taxa de saída.</p>
       <button class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value, document.getElementById('early-not-alone').checked)">Confirmar encerramento antecipado</button></div></div>`;
-      h += `<div class="card"><h3>🩺 Registrar sinais vitais</h3>
+      h += `<div class="card" id="vitals-box"><h3>🩺 Registrar sinais vitais</h3>
       <div class="row"><div><label>Pressão</label><input id="v-pressao" placeholder="120/80"></div><div><label>Freq. cardíaca</label><input id="v-fc" inputmode="numeric" placeholder="72"></div></div>
       <div class="row"><div><label>Temperatura °C</label><input id="v-temp" inputmode="decimal" placeholder="36,5"></div><div><label>Saturação %</label><input id="v-sat" inputmode="numeric" placeholder="98"></div></div>
       <div class="row"><div><label>Glicemia</label><input id="v-glic" inputmode="numeric" placeholder="110"></div><div><label>Freq. respiratória</label><input id="v-fr" inputmode="numeric" placeholder="16"></div></div>
       <button class="btn btn-blue btn-sm" onclick="A.sendVitals('${o.id}')">Enviar sinais vitais</button></div>`;
-      h += `<div class="card"><h3>📋 Relatório do plantão</h3>
+      h += `<div class="card" id="report-box"><h3>📋 Relatório do plantão</h3>
       <label>Descrição geral</label><textarea id="r-desc" placeholder="Como foi o plantão?"></textarea>
       <label>Medicação</label><input id="r-med" placeholder="Remédios dados e horários">
       <label>Alimentação</label><input id="r-alim" placeholder="Refeições e líquidos">
