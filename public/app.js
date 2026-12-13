@@ -93,7 +93,7 @@ function setTabbar(){
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
   roleEl.textContent = A.user.role === 'family' ? 'Família' : A.user.role === 'caregiver' ? 'Cuidador(a)' : 'Gestora';
   const tabs = A.user.role === 'family'
-    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['tutorial','Tutorial','▶'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
     ? [['home','Início','⌂'],['agenda','Agenda','▦'],['prime','Plantão Prime','✦'],['reports','Relatórios','▤'],['account','Conta','⚙']]
     : [['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
@@ -421,6 +421,7 @@ function stopAlert(){ if (A.alertTimer) clearInterval(A.alertTimer); A.alertTime
 /* ---------- family views ---------- */
 function viewFamily(){
   if (A.tab==='order') return viewOrderForm();
+  if (A.tab==='tutorial') return viewTutorial();
   if (A.tab==='reports') return viewFamilyReports();
   if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='account') return viewFamilyAccount();
@@ -471,20 +472,39 @@ function saoPauloNow(){
   } catch(e){ const d=new Date(); return { date: d.toISOString().slice(0,10), minutes: d.getHours()*60+d.getMinutes() }; }
 }
 function shiftAvailability(dateStr){
+  // Plantao FIXO 12h/24h, valor CHEIO sempre. Pode pedir a qualquer hora
+  // dentro do turno vigente (dia ate 19h, noite ate 07h, 24h ate 07h do
+  // dia seguinte); so trava turno que JA TERMINOU.
   const now = saoPauloNow();
-  const livre = { day:true, night:true, h24:true, today:now.date, title:'', note:'', reasons:{ day:'', night:'', h24:'' } };
-  if (!dateStr) return livre;
-  if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date,
-    title:'', note:'📅 Essa data já passou — escolha hoje ou amanhã.',
-    reasons:{ day:'data passada', night:'data passada', h24:'data passada' } };
-  if (dateStr > now.date) return livre;
-  if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date,
-    title:'', note:'🌙 Os plantões de hoje já começaram — escolha amanhã na data.',
-    reasons:{ day:'só amanhã', night:'só amanhã', h24:'só amanhã' } };
-  if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date,
-    title:'', note:'🌙 Hoje só plantão da NOITE (19h–07h) — o do dia, só amanhã.',
-    reasons:{ day:'só amanhã', night:'', h24:'só amanhã' } };
-  return livre;
+  const days = d => Math.floor(Date.parse(d + 'T12:00:00Z') / 86400000);
+  const nowAbs = days(now.date) * 1440 + now.minutes;
+  const win = (dur, shift) => {
+    const startAbs = days(dateStr) * 1440 + (shift === 'night' ? 19 : 7) * 60;
+    return { startAbs, endAbs: startAbs + dur * 60 };
+  };
+  const day = win(12, 'day'), night = win(12, 'night'), h24 = win(24, 'day');
+  const av = {
+    day: nowAbs < day.endAbs, night: nowAbs < night.endAbs, h24: nowAbs < h24.endAbs,
+    today: now.date, minDate: now.minutes < 7 * 60
+      ? new Date(Date.parse(now.date + 'T12:00:00Z') - 86400000).toISOString().slice(0, 10)
+      : now.date,
+    nowAbs, windows: { day, night, h24 }, title: '', note: '',
+    reasons: { day: '', night: '', h24: '' },
+  };
+  if (!av.day) av.reasons.day = 'já terminou';
+  if (!av.night) av.reasons.night = 'já terminou';
+  if (!av.h24) av.reasons.h24 = 'já terminou';
+  const emAndamento = w => nowAbs >= w.startAbs && nowAbs < w.endAbs;
+  if (dateStr === now.date && now.minutes >= 19 * 60) {
+    av.note = '🌙 Plantão da NOITE em andamento (19h–7h): pode pedir agora — valor cheio, sai às 7h.';
+  } else if (dateStr === now.date && now.minutes >= 7 * 60) {
+    av.note = '☀️ Plantão do DIA em andamento (7h–19h): pode pedir agora — valor cheio, sai às 19h.';
+  } else if (emAndamento(night) || emAndamento(h24)) {
+    av.note = '🌙 Turno da noite em andamento: pode pedir agora — valor cheio, sai às 7h.';
+  } else if (!av.day && !av.night && !av.h24) {
+    av.note = '📅 Os plantões dessa data já terminaram — escolha outra data.';
+  }
+  return av;
 }
 const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
 function captureOrderFields(){ OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; }); if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date']; }
@@ -497,17 +517,22 @@ function orderError(msg){
 }
 function viewOrderForm(){
   const f = A.orderForm;
-  const effDate = f.date || A.orderFields['of-date'] || saoPauloNow().date;
+  const spNow = saoPauloNow();
+  const defaultDate = spNow.minutes < 7*60
+    ? new Date(Date.parse(spNow.date + 'T12:00:00Z') - 86400000).toISOString().slice(0,10)
+    : spNow.date;
+  const effDate = f.date || A.orderFields['of-date'] || defaultDate;
   const av = shiftAvailability(effDate);
   if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
+  if (f.duration===12 && f.shift==='night' && !av.night && av.day) f.shift='day';
   const price = f.place==='hospital' ? priceFor('hospital', null, f.duration)
     : (f.level ? priceFor('home', f.level, f.duration) : null);
   const shiftLabel = f.duration===24 ? '24h · 07h–07h' : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
   let h = `<h1>Pedir cuidador</h1>${banner()}`;
   // 1) Data (+ faixa discreta da trava, uma linha só)
   h += `<label>📅 Data do plantão</label>
-  <input type="date" id="of-date" required min="${av.today}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  <input type="date" id="of-date" required min="${av.minDate}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
   ${av.note ? `<div class="shift-lock-bar" role="status">${esc(av.note)}</div>` : ''}`;
   // 2) Local
   h += `<label>Onde vai ser?</label><div class="seg" role="tablist">
@@ -539,14 +564,19 @@ function viewOrderForm(){
   // 4b) Chegada dentro do turno fixo + explicacao curta (seguranca)
   const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
   const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
-  const arrivalOpts = [''].concat([1,2,3,4,5,6].map(i => String((startH+i)%24).padStart(2,'0')+':00'));
+  const winSel = f.duration===24 ? av.windows.h24 : (f.shift==='night' ? av.windows.night : av.windows.day);
+  const arrivalOpts = [''];
+  for (let t = winSel.startAbs; t <= winSel.endAbs - 60; t += 60) {
+    if (t < av.nowAbs) continue; // horario que ja passou nao aparece
+    arrivalOpts.push(String(Math.floor((t % 1440) / 60)).padStart(2,'0') + ':00');
+  }
   if (!arrivalOpts.includes(f.arrival||'')) f.arrival='';
   const chegadaTxt = f.arrival ? f.arrival.replace(':00','h') : (startH+'h');
   h += `<label>Horário de chegada da cuidadora</label>
   <select id="of-arrival" onchange="captureOrderFields();A.orderForm.arrival=this.value;render()">
-    ${arrivalOpts.map(o=>`<option value="${o}" ${((f.arrival||'')===o)?'selected':''}>${o?o.replace(':00','h'):'No início do plantão ('+startH+'h)'}</option>`).join('')}
+    ${arrivalOpts.map(o=>`<option value="${o}" ${((f.arrival||'')===o)?'selected':''}>${o?o.replace(':00','h'):(av.nowAbs>=winSel.startAbs?'O quanto antes (agora)':'No início do plantão ('+startH+'h)')}</option>`).join('')}
   </select>
-  <div class="shift-info">🕐 <b>Plantão fixo${f.duration===12?' de 12h':''}:</b> ${f.duration===24?'07h até 07h do dia seguinte':(f.shift==='night'?'noite, 19h até 07h':'dia, 07h até 19h')}. É por segurança — ninguém sai de madrugada fora do horário.${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> (fim do plantão), não estica depois.`:''}</div>`;
+  <div class="shift-info">🕐 <b>${f.duration===24?'Plantão de 24h: 7h às 7h do dia seguinte.':(f.shift==='night'?'Plantão da NOITE: 19h às 7h.':'Plantão do DIA: 7h às 19h.')} Chegou depois? Sai às ${f.duration===24?'7h da manhã seguinte':endH} do mesmo jeito.</b>${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> — não estica depois.`:''} Valor cheio do plantão, mesmo chegando depois — sem desconto proporcional. Plantão fixo por segurança: ninguém sai de madrugada fora do horário.</div>`;
   // 5) Endereco
   h += `<h2>Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do hospital'}</h2>
   <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
@@ -655,6 +685,28 @@ A.submitOrder = async function(){
     A.currentOrder = o; A.screen='order'; A.tab='home'; render();
   } catch(e){ orderError(e.message || 'Não foi possível enviar o pedido. Confira os dados e tente de novo.'); }
 };
+function viewTutorial(){
+  return `<h1>Tutorial — como pedir cuidador</h1>${banner()}
+  <video class="tutorial-video" controls playsinline preload="metadata" poster="tutorial-poster.jpg" src="tutorial-familia.mp4"></video>
+  <p class="small muted">Vídeo de 2 minutos mostrando como funciona para a família.</p>
+  <h2>Passo a passo</h2>
+  <div class="card">
+    <p><b>1.</b> Toque em <b>Pedir cuidador</b> aqui embaixo.</p>
+    <p><b>2.</b> Escolha a <b>data</b> e onde vai ser: <b>em casa</b> ou no <b>hospital</b>.</p>
+    <p><b>3.</b> Em casa, escolha como está o(a) idoso(a): independente, semi-dependente ou dependente — o preço aparece na hora.</p>
+    <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h (7h às 7h do dia seguinte)</b>. Pode pedir a qualquer hora dentro do plantão — o valor é o cheio do plantão e ela sai no horário fixo, por segurança.</p>
+    <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
+    <p><b>6.</b> Preencha o <b>endereço</b>, o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
+    <p><b>7.</b> Toque em <b>Pedir cuidador agora</b>. Os cuidadores perto de você são avisados e quem aceitar aparece aqui no app.</p>
+  </div>
+  <h2>Alertas e emergência</h2>
+  <div class="card">
+    <p>🔔 Na tela <b>Início</b>, ative os <b>alertas fora do app</b> para receber aviso no celular mesmo com o app fechado.</p>
+    <p>🚨 Durante o plantão, se acontecer uma emergência, a cuidadora aperta o <b>SOS Família</b> e seu celular toca o alarme com a tela vermelha. Risco de vida: ligue <b>192 (SAMU)</b>.</p>
+    <p>💬 Toda conversa com a cuidadora passa pelo app, na aba <b>Mensagens</b> — não compartilhamos telefone de ninguém.</p>
+  </div>
+  <button class="btn btn-red" onclick="A.goTab('order')">Pedir cuidador agora</button>`;
+}
 function viewFamilyReports(){
   const done = A.mine.filter(o=>o.status==='completed');
   let h = `<h1>Relatórios</h1>${banner()}${moneyNote}`;

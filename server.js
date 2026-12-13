@@ -455,30 +455,29 @@ function saoPauloParts(ms) {
     minutes: hour * 60 + Number(p.minute) + Number(p.second) / 60,
   };
 }
-// Retorna mensagem de erro (pt-BR) ou null se o plantão pode ser pedido.
+// Plantao FIXO 12h/24h, valor CHEIO sempre (sem proporcional).
+// Pode pedir a qualquer hora DENTRO do turno vigente: dia ate 19h, noite
+// ate 07h da manha seguinte, 24h ate 07h do dia seguinte. A cuidadora sai
+// no horario fixo mesmo chegando depois. So trava quando o turno JA TERMINOU.
+// Retorna mensagem de erro (pt-BR) ou null se pode pedir.
+function shiftWindow(date, duration, shift) {
+  const startHour = shift === 'night' ? 19 : 7;
+  const days = Math.floor(Date.parse(date + 'T12:00:00Z') / 86400000);
+  const startAbs = days * 1440 + startHour * 60;
+  return { startHour, startAbs, endAbs: startAbs + Number(duration) * 60 };
+}
 function shiftTimeLockError(date, duration, shift, ms) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return 'escolha a data do plantão';
   const now = saoPauloParts(ms == null ? nowMs() : ms);
-  if (date < now.date) return '📅 Essa data já passou — escolha hoje ou amanhã.';
-  if (date > now.date) return null; // datas futuras livres
-  // Hoje: trava pelo horário de início fixo.
-  if (Number(duration) === 24) {
-    if (now.minutes >= 7 * 60) return now.minutes >= 19 * 60
-      ? '🌙 Os plantões de hoje já começaram — escolha amanhã na data.'
-      : '🌙 Hoje só plantão da NOITE (19h–07h) — 24h, só amanhã.';
-    return null;
-  }
-  if (shift === 'day' && now.minutes >= 7 * 60) {
-    return now.minutes >= 19 * 60
-      ? '🌙 Os plantões de hoje já começaram — escolha amanhã na data.'
-      : '🌙 Hoje só plantão da NOITE (19h–07h) — o do dia, só amanhã.';
-  }
-  if (shift === 'night' && now.minutes >= 19 * 60) {
-    return '🌙 Os plantões de hoje já começaram — escolha amanhã na data.';
-  }
-  return null;
+  const todayDays = Math.floor(Date.parse(now.date + 'T12:00:00Z') / 86400000);
+  const nowAbs = todayDays * 1440 + now.minutes;
+  const w = shiftWindow(date, duration, shift);
+  if (nowAbs < w.endAbs) return null; // futuro ou turno vigente: pode pedir
+  if (Number(duration) === 24) return '🕐 Esse plantão de 24h já terminou (7h às 7h do dia seguinte). Escolha outra data.';
+  return shift === 'night'
+    ? '🌙 Esse plantão da NOITE já terminou (19h às 7h). Escolha outra data.'
+    : '☀️ Esse plantão do DIA já terminou (7h às 19h). Hoje ainda dá o da NOITE (19h às 7h) ou escolha amanhã.';
 }
-
 function computePrice(settings, place, duration, level, shift) {
   const key = duration === 24 ? 'h24' : (shift === 'night' ? 'night12' : 'day12');
   if (place === 'hospital') return settings.hospital[key];
@@ -673,7 +672,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4',
 };
 
 function serveStatic(req, res, pathname) {
@@ -695,6 +694,19 @@ function serveStatic(req, res, pathname) {
     }
     const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
     if (rel === 'sw.js' || rel === 'app.js' || rel === 'index.html') headers['Cache-Control'] = 'no-cache';
+    // Range: necessario p/ video tocar/avancar no Safari/iPhone.
+    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if (range) {
+      const start = range[1] ? parseInt(range[1], 10) : 0;
+      const end = range[2] ? Math.min(parseInt(range[2], 10), data.length - 1) : data.length - 1;
+      if (start > end || start >= data.length) {
+        res.writeHead(416, { 'Content-Range': 'bytes */' + data.length });
+        return res.end();
+      }
+      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 });
+      return res.end(data.subarray(start, end + 1));
+    }
+    headers['Accept-Ranges'] = 'bytes';
     res.writeHead(200, headers);
     res.end(data);
   });
@@ -1161,9 +1173,9 @@ async function handleApi(req, res, pathname, body) {
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
     const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
     if (lockErr) return sendErr(res, 400, lockErr);
-    // Horario de chegada opcional DENTRO do turno fixo (primeiras 6h).
-    // Plantao e fixo por seguranca: chegando depois, sai no fim do turno
-    // (19h no dia, 07h na noite/24h) — nunca estica p/ madrugada.
+    // Horario de chegada opcional DENTRO do turno fixo, a qualquer hora.
+    // Valor CHEIO sempre, sem proporcional: chegando depois, sai no fim
+    // do turno (19h dia / 07h noite e 24h) — nunca estica p/ madrugada.
     const startHour = shiftNorm === 'night' ? 19 : 7;
     const endLabel = shiftNorm === 'night' ? '07h' : (Number(duration) === 24 ? '07h do dia seguinte' : '19h');
     let arrival = null;
@@ -1172,7 +1184,7 @@ async function handleApi(req, res, pathname, body) {
       if (!mArr) return sendErr(res, 400, 'horário de chegada inválido');
       const mins = Number(mArr[1]) * 60 + Number(mArr[2]);
       const rel = ((mins - startHour * 60) % 1440 + 1440) % 1440;
-      if (rel > 6 * 60) return sendErr(res, 400, 'A chegada precisa ser dentro do turno (das ' + startHour + 'h até 6 horas depois). O plantão é fixo e termina às ' + endLabel + '.');
+      if (rel > Number(duration) * 60 - 30) return sendErr(res, 400, 'A chegada precisa ser dentro do plantão, que termina às ' + endLabel + '. Valor cheio do plantão, mesmo chegando depois.');
       arrival = String(arrivalTime);
     }
     // Server computes the price; any client-sent total is ignored.
