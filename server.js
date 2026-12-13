@@ -1033,7 +1033,7 @@ async function handleApi(req, res, pathname, body) {
       const label = type === 'outro' ? description : types[type];
       const alert = { id: nextId('sos'), orderId: order.id, familyId: order.familyId, caregiverId: u.id, type, description, label, elderName: order.elder && order.elder.name || '', createdAt: Date.now(), seenAt: null };
       db.sosAlerts.push(alert);
-      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: '🚨 SOS FAMÍLIA: ' + label, kind: 'sos', data: alert, createdAt: Date.now() });
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: '🚨 SOS FAMÍLIA: ' + types[type] + (description ? ' — ' + description : ''), kind: 'sos', data: alert, createdAt: Date.now() });
       await saveDb();
       return sendJson(res, 201, { ok: true, alert, message: 'Alerta de emergência enviado. O celular da família está tocando o alarme até ela confirmar que viu, com a faixa vermelha na tela e a mensagem no chat do plantão. Aguarde o retorno da família aqui no aplicativo. Se houver risco de vida, ligue 192 (SAMU).' });
     }

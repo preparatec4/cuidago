@@ -110,12 +110,15 @@ A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
 function render(){
   setTabbar();
   const app = $('#app');
-  if (A.screen === 'role') { app.innerHTML = viewRole(); return; }
-  if (A.screen === 'auth') { app.innerHTML = viewAuth(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = viewOrderDetail(); wireOrderTimers(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = viewChat(); return; }
-  if (!A.user) { app.innerHTML = viewRole(); return; }
-  if (A.user.role === 'family') app.innerHTML = viewFamily();
+  // Emergência SOS: tela VERMELHA cheia na família, em qualquer tela,
+  // até confirmar que viu (sirene tocando enquanto isso).
+  const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
+  if (A.screen === 'role') { app.innerHTML = sosOverlay + viewRole(); return; }
+  if (A.screen === 'auth') { app.innerHTML = sosOverlay + viewAuth(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail(); wireOrderTimers(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat(); return; }
+  if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
+  if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily();
   else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
   else app.innerHTML = viewManager();
 }
@@ -350,7 +353,12 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
       maybeAlert();
     } else if (A.user.role === 'family') {
-      try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){}
+      try {
+        const prevSos = (A.sosAlerts||[]).filter(a=>!a.seenAt).map(a=>a.id).join(',');
+        A.sosAlerts = await api('GET','/sos'); maybeSosSiren();
+        const nowSos = (A.sosAlerts||[]).filter(a=>!a.seenAt).map(a=>a.id).join(',');
+        if (nowSos !== prevSos) render(); // tela vermelha aparece/some na hora
+      } catch(e){}
       const mine = await api('GET','/orders/mine');
       const changed = JSON.stringify(mine.map(o=>o.id+o.status)) !== JSON.stringify(A.mine.map(o=>o.id+o.status));
       A.mine = mine;
@@ -977,7 +985,7 @@ function viewOrderDetail(){
     }
     if (['arrived','in_progress'].includes(o.status)) h += `<div class="card red" id="sos-box"><h3>🚨 SOS Família</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone.</p>
     <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosType='${t}';render()">${l}</button>`).join('')}</div>
-    ${(A.sosType==='outro')?'<label>Descreva a emergência</label><input id="sos-desc" placeholder="Ex.: desmaiou no banheiro">':''}
+    <label>O que ocorreu? Descreva para a família${(A.sosType==='outro')?' (obrigatório)':''}</label><input id="sos-desc" placeholder="Ex.: caiu no banheiro, está consciente, sem sangramento">
     <button class="btn btn-red" onclick="A.sendSos('${o.id}')">🚨 Enviar SOS para a família</button>
     <p class="small muted">Risco de vida? Ligue <a href="tel:192">192 (SAMU)</a>.</p></div>`;
     h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com a família</button>`;
@@ -1071,7 +1079,25 @@ function sosBannerHtml(){
   if (!open.length) return '';
   return open.map(a=>`<div class="sos-banner blink-slow">🚨 EMERGÊNCIA — ${esc(a.label)}${a.elderName?' · '+esc(a.elderName):''}<br><button class="btn" onclick="A.seenSos('${a.id}')">Vi a emergência — parar o alarme</button></div>`).join('');
 }
-A.seenSos = async function(id){ try { await api('POST','/sos/'+id+'/seen'); A.sosAlerts = await api('GET','/sos'); stopSosSiren(); render(); } catch(e){ A.err=e.message; render(); } };
+/* Tela vermelha cheia da emergência: tipo + o que ocorreu (descrição do
+   cuidador), sirene tocando, até a família confirmar que viu. */
+function sosOverlayHtml(){
+  const open = (A.sosAlerts||[]).filter(a=>!a.seenAt);
+  if (!open.length) return '';
+  const typeLabel = { queda:'Queda', falta_de_ar:'Falta de ar', mal_estar:'Mal-estar', sangramento:'Sangramento', outro:'Outro' };
+  return open.map(a=>`<div class="sos-overlay" role="alertdialog" aria-label="Emergência">
+    <div class="sos-overlay-inner">
+      <div class="sos-overlay-icon">🚨</div>
+      <h1>EMERGÊNCIA</h1>
+      <div class="sos-overlay-type">${esc(typeLabel[a.type] || a.label || 'Emergência')}${a.elderName ? ' · ' + esc(a.elderName) : ''}</div>
+      ${a.description ? `<div class="sos-overlay-desc"><span>O que ocorreu (cuidador):</span><p>${esc(a.description)}</p></div>` : ''}
+      <p class="sos-overlay-time">Aviso enviado às ${esc(hm(a.createdAt))} · sirene tocando até você confirmar</p>
+      <button class="btn sos-overlay-btn" onclick="A.seenSos('${a.id}')">Vi a emergência — parar o alarme</button>
+      <p class="sos-overlay-samu">Risco de vida? Ligue <a href="tel:192">192 (SAMU)</a></p>
+    </div>
+  </div>`).join('');
+}
+A.seenSos = async function(id){ try { await api('POST','/sos/'+id+'/seen'); A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); render(); } catch(e){ A.err=e.message; render(); } };
 function sosSirenOnce(){
   try {
     if (!A.audioCtx) A.audioCtx = new (window.AudioContext||window.webkitAudioContext)();
@@ -1079,7 +1105,7 @@ function sosSirenOnce(){
     [660,990,660,990].forEach((fr,i)=>{ const o=A.audioCtx.createOscillator(),g=A.audioCtx.createGain(); o.type='square'; o.frequency.value=fr; g.gain.value=0.25; o.connect(g); g.connect(A.audioCtx.destination); o.start(t+i*0.35); o.stop(t+i*0.35+0.3); });
     if (navigator.vibrate) navigator.vibrate([400,150,400]);
     const a=(A.sosAlerts||[]).find(x=>!x.seenAt);
-    if (a && 'speechSynthesis' in window) { const u=new SpeechSynthesisUtterance('Emergência: '+a.label); u.lang='pt-BR'; u.volume=1; window.speechSynthesis.speak(u); }
+    if (a && 'speechSynthesis' in window) { const u=new SpeechSynthesisUtterance('Emergência: '+a.label+(a.description?'. '+a.description:'')); u.lang='pt-BR'; u.volume=1; window.speechSynthesis.speak(u); }
   } catch(e){}
 }
 function maybeSosSiren(){
