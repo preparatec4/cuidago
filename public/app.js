@@ -232,7 +232,7 @@ async function afterLogin(data){
   A.user = data.user;
   A.screen = 'app'; A.tab = 'home'; A.err=''; A.msg='';
   await loadCommon();
-  startPolling(); initPush().then(()=>render());
+  startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
   render();
 }
 A.submitLogin = async function(ev){
@@ -371,14 +371,21 @@ async function pollOnce(){
 }
 
 /* ---------- caregiver voice/beep alert ---------- */
-function unlockAudio(){
+function unlockAudio(silent){
+  const was = A.audioUnlocked;
   try {
     if (!A.audioCtx) A.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (A.audioCtx.state === 'suspended') A.audioCtx.resume();
     A.audioUnlocked = true;
   } catch(e){}
-  render();
+  if (!silent && !was) render();
 }
+/* Som/sirene sempre ativados: qualquer toque/clique/tecla no app libera o
+   audio automaticamente — sem depender de botao 'ativar'. O mesmo primeiro
+   toque apos o login dispara o pedido de permissao de notificacao. */
+['pointerdown','touchstart','keydown'].forEach(ev =>
+  document.addEventListener(ev, () => { unlockAudio(true); autoEnableAlerts(); }, { passive:true }));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) unlockAudio(true); });
 function playBeep(){
   if (!A.audioCtx) return;
   try {
@@ -430,7 +437,7 @@ function viewFamily(){
 function activeOrders(){ return A.mine.filter(o=>['pending','accepted','arrived','in_progress'].includes(o.status)); }
 function viewFamilyHome(){
   const act = activeOrders();
-  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}${pushBannerHtml()}<button class="btn btn-red" onclick="unlockAudio();A.msg='Alarme de emergência ativado neste aparelho.';render()">🔊 Ativar alarme de emergência</button>${adsStrip()}`;
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}${pushBannerHtml()}${adsStrip()}`;
   h += `<h2>Pedidos ativos</h2>`;
   if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Pedir cuidador</b> abaixo para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
@@ -795,8 +802,7 @@ function viewCaregiverHome(){
   const online = !!c.online;
   const blocked = c.certReview === 'blocked' || (c.certReview==='renewal' && c.daysLeft != null && c.daysLeft <= 0);
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 💙</h1>${banner()}${certBannerHtml()}`;
-  if (!A.audioUnlocked) h += `<button class="btn btn-red blink" onclick="A.unlockAudio()">🔊 Ativar som — toque aqui para ouvir os alertas de pedido</button>`;
-  else h += `<p class="small muted">🔊 Som de alerta ativado.</p>`;
+  h += `<p class="small muted">🔊 Som de alerta sempre ativado neste aparelho.</p>`;
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber pedidos</h3><p class="muted small" style="margin:2px 0 0">${online ? 'Você está ONLINE e pode receber pedidos.' : 'Você está OFFLINE — ative para receber pedidos.'}</p></div>
   <label class="toggle"><input type="checkbox" ${online?'checked':''} ${blocked?'disabled':''} onchange="A.setOnline(this.checked)"><span class="slider"></span></label></div>
   ${blocked ? '<p class="small" style="color:var(--red-dark)">Conta bloqueada — não é possível ficar online.</p>' : ''}</div>`;
@@ -1387,12 +1393,34 @@ A.testPush = async function(){
 };
 function pushBannerHtml(){
   if (!A.user || A.user.role==='manager') return '';
-  if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas fora do app <b>ativados</b> neste aparelho. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
-  if (A.pushState==='denied') return `<div class="push-bar">🔕 Notificações bloqueadas neste aparelho — ative nas configurações do navegador para receber ${A.user.role==='family'?'o SOS':'pedidos'} com o app fechado.</div>`;
-  return `<button class="btn btn-blue" onclick="A.enablePush()">🔔 Ativar alertas fora do app</button>
-  <p class="small muted" style="margin-top:-4px">${A.user.role==='family'
-    ? 'Receba o SOS da família como notificação do celular, mesmo com o app fechado.'
-    : 'Receba pedido novo como notificação do celular, mesmo com o app fechado — não precisa ficar com o app aberto.'}</p>`;
+  if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas de emergência <b>sempre ativados</b> neste aparelho. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
+  if (A.pushState==='denied') return `<div class="push-bar" style="background:#fde8e8;border:2px solid #c0392b;color:#7b1410;padding:12px;border-radius:12px;font-weight:600">🔕 <b>ATENÇÃO: notificações bloqueadas neste aparelho.</b> Sem isso você NÃO recebe ${A.user.role==='family'?'o SOS de emergência':'pedido novo'} com o app fechado. Abra as configurações do navegador → Notificações → permita para este site, depois feche e abra o CuidaGo de novo.</div>`;
+  if (A.pushState==='unsupported') return `<div class="push-bar" style="background:#fff4d6;border:2px solid #d9a400;padding:12px;border-radius:12px">⚠️ ${/iPhone|iPad/i.test(navigator.userAgent) ? 'No iPhone: toque em Compartilhar → <b>Adicionar à Tela de Início</b> e abra o CuidaGo por lá para receber alertas com o app fechado.' : 'Este navegador não suporta alerta fora do app. Use o Chrome no Android para receber alertas com o app fechado.'}</div>`;
+  return `<div class="push-bar">🔔 Alertas de emergência ativando automaticamente… quando o celular perguntar, toque em <b>Permitir</b>.</div>`;
+}
+/* Ativacao automatica (sem botao): pede a permissao de notificacao uma vez,
+   logo apos o login / no primeiro toque na primeira tela, e reinscreve o
+   push sozinho sempre que ja houver permissao. O navegador exige essa unica
+   permissao inicial — nao existe ativar com zero permissao pelo link. */
+let autoPushTried = false;
+async function autoEnableAlerts(fromLogin){
+  if (!A.user || A.user.role==='manager' || !A.token) return;
+  if (!pushSupported()) { if (A.pushState!=='unsupported'){ A.pushState='unsupported'; render(); } return; }
+  if (Notification.permission==='granted') {
+    if (A.pushState!=='subscribed') { try { await subscribePush(); render(); } catch(e){} }
+    return;
+  }
+  if (Notification.permission==='denied') { if (A.pushState!=='denied'){ A.pushState='denied'; render(); } return; }
+  // permission === 'default': pede uma vez (login ou primeiro toque)
+  if (autoPushTried) return;
+  autoPushTried = true;
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm==='granted') { await subscribePush(); A.msg='Alertas de emergência ativados neste aparelho.'; }
+    else if (perm==='denied') A.pushState='denied';
+    else { A.pushState='default'; autoPushTried=false; } // dispensou: tenta de novo no proximo toque/sessao
+  } catch(e){ autoPushTried=false; }
+  render();
 }
 async function initPush(){
   await registerSW();
@@ -1400,7 +1428,7 @@ async function initPush(){
   if (Notification.permission==='denied') { A.pushState='denied'; return; }
   if (Notification.permission==='granted' && A.token) {
     try { await subscribePush(); } catch(e){ A.pushState='granted'; }
-  } else A.pushState = Notification.permission;
+  } else A.pushState = Notification.permission; // 'default': autoEnableAlerts pede no login/1o toque
 }
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', async (e) => {
