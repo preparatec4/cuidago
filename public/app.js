@@ -17,7 +17,8 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [] },
-  orderForm: { place: 'home', duration: 12, level: null, paymentMethod: 'pix' },
+  orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix' },
+  sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
   currentChat: null,
   primeTab: 'tools',
@@ -75,7 +76,9 @@ function setTabbar(){
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); };
 A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
-A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render(); };
+A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
+  if (role === 'manager') api('GET','/manager/status').then(s => { A.managerSetupNeeded = !!s.setupNeeded; if (A.screen==='auth' && A.authRole==='manager') render(); }).catch(()=>{});
+};
 A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
 
 /* ---------- render ---------- */
@@ -165,6 +168,9 @@ function viewAuth(){
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
       <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
+      <label>Foto do rosto <span class="pill red">obrigatória</span></label>
+      <input name="photo" type="file" accept="image/*" required>
+      <p class="small muted">Foto do seu rosto para identificação. Sem ela o cadastro não finaliza.</p>
       ${role==='caregiver' ? `
       <label>Há quanto tempo você cuida de idosos?</label>
       <select name="experienceYears" required>
@@ -176,19 +182,21 @@ function viewAuth(){
       <label>Foto do certificado de cuidador(a) <span class="pill red">obrigatória</span></label>
       <input name="certPhoto" type="file" accept="image/*" required>
       <p class="small muted">Envie uma foto legível do seu certificado. Sem ela o cadastro não é concluído. Não pedimos data de validade do certificado.</p>
-      <label>Foto de perfil (opcional)</label>
-      <input name="photo" type="file" accept="image/*">`
+      <span></span>`
       : `
       <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*" required>
       <p class="small muted">Envie uma foto legível do seu documento com foto.</p>`}
+      <div class="card"><h3>Termos de Uso do CuidaGo</h3>
+      <div class="terms-box" id="terms-box">${esc(A.termsText||'Carregando termos…')}</div>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>Li e aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediadora da conexão, que a responsabilidade pelo cuidado prestado é do cuidador e que a responsabilidade pelas condições e atos da família contratante é da família.</span></label></div>
       <button class="btn btn-blue" type="submit">Criar conta</button>
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Já tenho conta — Entrar</button>`;
   }
   return h;
 }
-A.setAuthMode = function(m){ A.authMode=m; A.err=''; A.msg=''; render(); };
+A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); };
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
@@ -207,15 +215,17 @@ A.submitLogin = async function(ev){
 A.submitRegister = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
   const f = new FormData(ev.target);
-  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password') };
+  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), termsAccepted: !!f.get('termsAccepted') };
   try {
+    const face = f.get('photo');
+    if (!face || !face.size) throw new Error('A foto do rosto é obrigatória para concluir o cadastro.');
+    if (!body.termsAccepted) throw new Error('É obrigatório ler e aceitar os Termos de Uso.');
+    body.photo = await fileToDataURL(face);
     if (A.authRole === 'caregiver') {
       const cert = f.get('certPhoto');
       if (!cert || !cert.size) throw new Error('Envie a foto do seu certificado para concluir o cadastro.');
       body.certPhoto = await fileToDataURL(cert);
       body.experienceYears = Number(f.get('experienceYears'));
-      const photo = f.get('photo');
-      if (photo && photo.size) body.photo = await fileToDataURL(photo);
     } else {
       const doc = f.get('docPhoto');
       if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
@@ -266,7 +276,7 @@ A.submitManagerAuth = async function(ev){
 async function loadCommon(){
   try { A.settings = await api('GET','/settings'); } catch(e){}
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
-  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} }
+  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){} }
   if (A.user && A.user.role === 'caregiver') {
     try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){}
     try { A.orders = await api('GET','/orders/available'); } catch(e){}
@@ -303,6 +313,7 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; render(); }
       maybeAlert();
     } else if (A.user.role === 'family') {
+      try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){}
       const mine = await api('GET','/orders/mine');
       const changed = JSON.stringify(mine.map(o=>o.id+o.status)) !== JSON.stringify(A.mine.map(o=>o.id+o.status));
       A.mine = mine;
@@ -372,7 +383,7 @@ function viewFamily(){
 function activeOrders(){ return A.mine.filter(o=>['pending','accepted','arrived','in_progress'].includes(o.status)); }
 function viewFamilyHome(){
   const act = activeOrders();
-  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${banner()}${adsStrip()}`;
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}<button class="btn btn-red" onclick="unlockAudio();A.msg='Alarme de emergência ativado neste aparelho.';render()">🔊 Ativar alarme de emergência</button>${adsStrip()}`;
   h += `<h2>Pedidos ativos</h2>`;
   if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Pedir cuidador</b> abaixo para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
@@ -396,11 +407,12 @@ A.openOrder = async function(id){
 };
 A.backToApp = function(){ A.screen='app'; A.currentOrder=null; A.currentChat=null; render(); };
 
-function priceFor(place, level, dur){
+function priceFor(place, level, dur, shift){
   if (!A.settings) return null;
-  if (place==='hospital') return dur===12 ? A.settings.hospital.h12 : A.settings.hospital.h24;
+  const key = dur===24 ? 'h24' : ((shift||A.orderForm.shift)==='night' ? 'night12' : 'day12');
+  if (place==='hospital') return A.settings.hospital[key];
   const l = A.settings.home[level]; if (!l) return null;
-  return dur===12 ? l.h12 : l.h24;
+  return l[key];
 }
 function viewOrderForm(){
   const f = A.orderForm, s = A.settings;
@@ -409,11 +421,17 @@ function viewOrderForm(){
     <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">Em casa</button>
     <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">Hospital</button>
   </div>`;
-  h += `<label>Duração do plantão</label>
+  h += `<label>Data do plantão</label><input type="date" id="of-date" required value="${f.date||''}" onchange="A.orderForm.date=this.value">
+  <label>Duração do plantão</label>
   <div class="seg">
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)">12 horas</button>
     <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)">24 horas</button>
   </div>`;
+  if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg">
+    <button class="${f.shift==='day'?'on':''}" onclick="A.setShift('day')">☀️ Diurno 07:00–19:00</button>
+    <button class="${f.shift==='night'?'on':''}" onclick="A.setShift('night')">🌙 Noturno 19:00–07:00</button></div>
+    <p class="small muted">O plantão noturno tem valor maior que o diurno.</p>`;
+  else h += `<p class="small muted">Plantão de 24h: 07:00 até 07:00 do dia seguinte, preço fixo.</p>`;
   if (f.place==='home') {
     const levels = [['independente','Independente','Consegue se virar sozinho(a) na maior parte do tempo; precisa de companhia, ajuda leve e supervisão.'],['semi','Semi-dependente','Precisa de ajuda para banho, vestir-se, andar ou se alimentar em parte do dia.'],['dependente','Dependente','Precisa de ajuda total: banho, alimentação, locomoção e cuidados constantes.']];
     h += `<label>Como está o(a) idoso(a)? Toque em uma opção:</label><div class="levels">` + levels.map(([k,t,d])=>{
@@ -450,6 +468,7 @@ function viewOrderForm(){
 }
 A.setPlace = function(p){ A.orderForm.place=p; render(); };
 A.setDuration = function(d){ A.orderForm.duration=d; render(); };
+A.setShift = function(sh){ A.orderForm.shift=sh; render(); };
 A.setLevel = function(l){ A.orderForm.level=l; render(); };
 A.setPay = function(m){ A.orderForm.paymentMethod=m; render(); };
 A.useMyLocation = function(){
@@ -467,7 +486,8 @@ A.submitOrder = async function(){
   if (f.place==='home' && !f.level) { A.err='Escolha o nível de dependência do(a) idoso(a).'; render(); return; }
   if (!street || !number || !neighborhood || !city) { A.err='Preencha o endereço completo (rua, número, bairro e cidade).'; render(); return; }
   if (!elderName) { A.err='Informe o nome do(a) idoso(a).'; render(); return; }
-  const body = { place: f.place, duration: f.duration, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
+  const dateVal = val('of-date') || f.date; if (!dateVal) { A.err='Escolha a data do plantão.'; render(); return; }
+  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: dateVal, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
   if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
   if (A.lastGps) { body.lat = A.lastGps.lat; body.lng = A.lastGps.lng; }
   try {
@@ -697,7 +717,7 @@ function viewPrime(){
     return h;
   }
   h += `<div class="cert-banner ok">✦ Prime ativo${trialUntil ? ' — período de teste gratuito até ' + trialUntil : ''}.</div>`;
-  const tabs = [['tools','Ferramentas'],['library','Biblioteca'],['ask','IA do Cuidador'],['checklist','Checklist']];
+  const tabs = [['tools','Ferramentas'],['library','Biblioteca'],['ask','IA do Cuidador'],['checklist','Checklist'],['entries','Registros'],['emotional','Apoio emocional']];
   h += `<div class="tabs2">` + tabs.map(([id,l])=>`<button class="${A.primeTab===id?'on':''}" onclick="A.setPrimeTab('${id}')">${l}</button>`).join('') + `</div>`;
   if (A.primeTab==='library') {
     h += `<h2>Biblioteca de cuidados</h2>` + (A.primeLib.length ? A.primeLib.map(it=>`<div class="card"><h3>${esc(it.title||it.name||'')}</h3><p>${esc(it.text||it.content||it.description||'')}</p></div>`).join('') : '<p class="muted">Carregando…</p>');
@@ -707,8 +727,20 @@ function viewPrime(){
     <button class="btn btn-blue" onclick="A.askPrime()">Perguntar</button><div id="prime-answer"></div>`;
   } else if (A.primeTab==='checklist') {
     h += `<h2>Checklist da rotina</h2>` + (A.primeChecklist.length ? A.primeChecklist.map((it,i)=>`<label class="card" style="display:block;cursor:pointer"><input type="checkbox" style="width:auto;margin-right:8px" ${it.done?'checked':''} onchange="A.toggleChecklist(${i}, this.checked)"> ${esc(it.title||it.label||it.text||('Item '+(i+1)))}</label>`).join('') : '<p class="muted">Carregando…</p>');
+  } else if (A.primeTab==='entries') {
+    const tools = [['medicacao','💊 Medicação'],['posicao','🔄 Mudança de posição'],['ficha','🪪 Ficha do idoso'],['fraldas','🧷 Fraldas e eliminações'],['alimentacao','🍽️ Alimentação'],['passagem','📋 Passagem de plantão'],['casa_segura','🏠 Casa segura'],['hidratacao','💧 Hidratação'],['estoque','📦 Estoque domiciliar'],['consultas','🩺 Consultas'],['financeiro','💰 Financeiro'],['agenda','🗓️ Minha escala'],['comunidade','👥 Comunidade']];
+    h += `<h2>Registros do Prime</h2><div class="seg" style="flex-wrap:wrap">` + tools.map(([k,l])=>`<button class="${(A.primeTool||'medicacao')===k?'on':''}" onclick="A.setPrimeTool('${k}')">${l}</button>`).join('') + `</div>
+    <label>Novo registro</label><textarea id="pe-text" placeholder="Descreva o registro (remédio e horário, posição, refeição, etc.)"></textarea>
+    <button class="btn btn-blue" onclick="A.addPrimeEntry()">Salvar registro</button>` +
+    (A.primeEntries.length ? A.primeEntries.map(e=>`<div class="card"><b>${esc(e.category)}</b><p>${esc(e.data && e.data.text || '')}</p><div class="small muted">${dt(e.createdAt)}</div><button class="btn btn-ghost btn-sm" onclick="A.delPrimeEntry('${e.id}')">Apagar</button></div>`).join('') : '<p class="muted">Nenhum registro nesta ferramenta.</p>');
+  } else if (A.primeTab==='emotional') {
+    h += `<h2>Apoio emocional por voz</h2><p class="muted small">Converse com a IA de apoio. Não é psicólogo. Em crise, ligue 188 (CVV).</p>
+    <label>Como você está?</label><textarea id="emo-q" placeholder="Fale ou escreva como está se sentindo…"></textarea>
+    <button class="btn btn-blue" onclick="A.askEmotional()">Conversar</button><div id="emo-answer"></div>`;
   } else {
-    h += `<div class="card"><h3>🛠️ Ferramentas do plantão</h3><p>• Biblioteca de cuidados e apostila<br>• IA do Cuidador para dúvidas rápidas<br>• Checklist da rotina do plantão<br>• Apoio emocional (CVV 188) e SAMU 192</p></div>`;
+    h += `<div class="card"><h3>🛠️ Ferramentas do plantão</h3><p>Assistente IA · Emergências · Biblioteca/apostila · Relatórios · Sinais vitais · Medicação · Mudança de posição · Ficha do idoso · Fraldas e eliminações · Alimentação · Passagem de plantão · Casa segura · Hidratação · Estoque · Consultas · Financeiro · Minha escala · Comunidade · Apoio emocional · Checklist</p>
+    <button class="btn btn-blue" onclick="A.setPrimeTab('entries')">Abrir registros das ferramentas</button>
+    <button class="btn btn-ghost" onclick="A.cancelPrime()">Cancelar Prime</button></div>`;
   }
   return h;
 }
@@ -716,9 +748,15 @@ A.primeMethod = 'pix';
 A.setPrimeTab = async function(t){
   A.primeTab = t;
   if (t==='library' && !A.primeLib.length) { try { const r = await api('GET','/prime/library'); A.primeLib = r.items || r.library || r || []; } catch(e){} }
+  if (t==='entries') { try { A.primeEntries = await api('GET','/prime/entries?category='+encodeURIComponent(A.primeTool||'medicacao')); } catch(e){} }
   if (t==='checklist' && !A.primeChecklist.length) { try { const r = await api('GET','/prime/checklist'); A.primeChecklist = r.items || r.checklist || r || []; } catch(e){} }
   render();
 };
+A.setPrimeTool = async function(k){ A.primeTool=k; try { A.primeEntries = await api('GET','/prime/entries?category='+encodeURIComponent(k)); } catch(e){ A.primeEntries=[]; } render(); };
+A.addPrimeEntry = async function(){ const text=(($('#pe-text')||{}).value||'').trim(); if(!text){A.err='Escreva o registro.';render();return;} try { await api('POST','/prime/entries',{category:A.primeTool||'medicacao',data:{text}}); await A.setPrimeTool(A.primeTool||'medicacao'); } catch(e){ A.err=e.message; render(); } };
+A.delPrimeEntry = async function(id){ try { await api('DELETE','/prime/entries/'+id); await A.setPrimeTool(A.primeTool||'medicacao'); } catch(e){ A.err=e.message; render(); } };
+A.askEmotional = async function(){ const q=(($('#emo-q')||{}).value||'').trim(); try { const r=await api('POST','/prime/emotional',{message:q}); const b=$('#emo-answer'); if(b) b.innerHTML='<div class="card"><p>'+esc(r.answer)+'</p></div>'; try{ const u=new SpeechSynthesisUtterance(r.answer); u.lang='pt-BR'; speechSynthesis.speak(u);}catch(e){} } catch(e){ A.err=e.message; render(); } };
+A.cancelPrime = async function(){ try { await api('POST','/prime/cancel'); A.prime={active:false}; A.msg='Prime cancelado. Você continua trabalhando grátis pelo app.'; render(); } catch(e){ A.err=e.message; render(); } };
 A.subscribePrime = async function(){
   try { const r = await api('POST','/prime/subscribe',{method: A.primeMethod||'pix'}); A.prime = r; A.msg='Prime ativado! Aproveite os 5 dias grátis.'; render(); }
   catch(e){ A.err=e.message; render(); }
@@ -755,7 +793,7 @@ function viewOrderDetail(){
     ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
     <div class="kv"><span>Total</span><b>${BRL(o.total)}</b></div>
-    ${o.split ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
   h += moneyNote;
@@ -801,6 +839,11 @@ function viewOrderDetail(){
       <label>Ocorrências</label><input id="r-ocor" placeholder="Algo fora do normal?">
       <button class="btn btn-blue" onclick="A.sendReport('${o.id}')">Enviar relatório</button></div>`;
     }
+    if (['arrived','in_progress'].includes(o.status)) h += `<div class="card red"><h3>🚨 SOS Família</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone.</p>
+    <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosType='${t}';render()">${l}</button>`).join('')}</div>
+    ${(A.sosType==='outro')?'<label>Descreva a emergência</label><input id="sos-desc" placeholder="Ex.: desmaiou no banheiro">':''}
+    <button class="btn btn-red" onclick="A.sendSos('${o.id}')">🚨 Enviar SOS para a família</button>
+    <p class="small muted">Risco de vida? Ligue <a href="tel:192">192 (SAMU)</a>.</p></div>`;
     h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com a família</button>`;
   }
   if (isFamily && active) {
@@ -879,6 +922,34 @@ A.sendRating = async function(id){
   catch(e){ A.err=e.message; render(); }
 };
 
+A.sosType = 'queda';
+A.sendSos = async function(id){
+  const descEl = document.getElementById('sos-desc');
+  try { const r = await api('POST','/orders/'+id+'/sos',{type:A.sosType||'queda', description: descEl?descEl.value.trim():''}); A.msg = r.message; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+function sosBannerHtml(){
+  const open = (A.sosAlerts||[]).filter(a=>!a.seenAt);
+  if (!open.length) return '';
+  return open.map(a=>`<div class="sos-banner blink-slow">🚨 EMERGÊNCIA — ${esc(a.label)}${a.elderName?' · '+esc(a.elderName):''}<br><button class="btn" onclick="A.seenSos('${a.id}')">Vi a emergência — parar o alarme</button></div>`).join('');
+}
+A.seenSos = async function(id){ try { await api('POST','/sos/'+id+'/seen'); A.sosAlerts = await api('GET','/sos'); stopSosSiren(); render(); } catch(e){ A.err=e.message; render(); } };
+function sosSirenOnce(){
+  try {
+    if (!A.audioCtx) A.audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    const t=A.audioCtx.currentTime;
+    [660,990,660,990].forEach((fr,i)=>{ const o=A.audioCtx.createOscillator(),g=A.audioCtx.createGain(); o.type='square'; o.frequency.value=fr; g.gain.value=0.25; o.connect(g); g.connect(A.audioCtx.destination); o.start(t+i*0.35); o.stop(t+i*0.35+0.3); });
+    if (navigator.vibrate) navigator.vibrate([400,150,400]);
+    const a=(A.sosAlerts||[]).find(x=>!x.seenAt);
+    if (a && 'speechSynthesis' in window) { const u=new SpeechSynthesisUtterance('Emergência: '+a.label); u.lang='pt-BR'; u.volume=1; window.speechSynthesis.speak(u); }
+  } catch(e){}
+}
+function maybeSosSiren(){
+  const open=(A.sosAlerts||[]).some(a=>!a.seenAt);
+  if (open && !A.sosTimer) { sosSirenOnce(); A.sosTimer=setInterval(sosSirenOnce, 5000); }
+  if (!open) stopSosSiren();
+}
+function stopSosSiren(){ if (A.sosTimer) clearInterval(A.sosTimer); A.sosTimer=null; }
 /* ---------- chat ---------- */
 A.openChat = async function(id){
   try { A.currentChat = await api('GET','/orders/'+id); A.messages = await api('GET','/orders/'+id+'/messages'); A.screen='chat'; render(); }
@@ -917,10 +988,8 @@ function viewManagerPrices(){
   const s = A.settings || {home:{independente:{h12:190,h24:340},semi:{h12:250,h24:440},dependente:{h12:320,h24:560}},hospital:{h12:240,h24:420},caregiverPct:80,primePrice:19.99};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
-  <div class="card"><h3>Em casa — Independente</h3><div class="row"><div><label>12h (R$)</label><input name="ind12" type="number" step="0.01" value="${s.home.independente.h12}"></div><div><label>24h (R$)</label><input name="ind24" type="number" step="0.01" value="${s.home.independente.h24}"></div></div></div>
-  <div class="card"><h3>Em casa — Semi-dependente</h3><div class="row"><div><label>12h (R$)</label><input name="semi12" type="number" step="0.01" value="${s.home.semi.h12}"></div><div><label>24h (R$)</label><input name="semi24" type="number" step="0.01" value="${s.home.semi.h24}"></div></div></div>
-  <div class="card"><h3>Em casa — Dependente</h3><div class="row"><div><label>12h (R$)</label><input name="dep12" type="number" step="0.01" value="${s.home.dependente.h12}"></div><div><label>24h (R$)</label><input name="dep24" type="number" step="0.01" value="${s.home.dependente.h24}"></div></div></div>
-  <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>12h (R$)</label><input name="hosp12" type="number" step="0.01" value="${s.hospital.h12}"></div><div><label>24h (R$)</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
+  ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h fixo (R$)</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
+  <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>Diurno 12h (R$)</label><input name="hospDay" type="number" step="0.01" value="${s.hospital.day12}"></div><div><label>Noturno 12h (R$)</label><input name="hospNight" type="number" step="0.01" value="${s.hospital.night12}"></div><div><label>24h fixo (R$)</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
   <div class="card"><h3>Repartição e Prime</h3>
   <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
@@ -932,7 +1001,7 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { home:{independente:{h12:n('ind12'),h24:n('ind24')},semi:{h12:n('semi12'),h24:n('semi24')},dependente:{h12:n('dep12'),h24:n('dep24')}}, hospital:{h12:n('hosp12'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays') };
+  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays') };
   try { A.settings = await api('PUT','/settings', body); A.msg='Preços salvos.'; render(); } catch(e){ A.err=e.message; render(); }
   return false;
 };
@@ -1022,6 +1091,7 @@ A.certReview = async function(userId, decision){
 window.A = A;
 A.render = render; // exposed for debugging / automated checks
 (async function init(){
+  try { const s = await api('GET','/manager/status'); A.managerSetupNeeded = !!s.setupNeeded; } catch(e){}
   try { A.settings = await api('GET','/settings'); } catch(e){}
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
   if (A.token) {

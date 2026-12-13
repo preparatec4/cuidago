@@ -1,15 +1,15 @@
 /* CuidaGo — mobile-first, blue/white/red. No external dependencies. */
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
-  --blue:#0b5ed7; --blue-dark:#0847a8; --blue-soft:#e8f0fe;
+  --blue:#1e50c8; --blue-dark:#173f9e; --blue-soft:#e8eefb;
   --red:#d62828; --red-dark:#a81e1e; --red-soft:#fdecec;
-  --ink:#1c2430; --muted:#6b7686; --line:#e3e8ef; --bg:#f4f6f9;
+  --ink:#101828; --muted:#5b6b8c; --line:#d7e0f2; --bg:#eef2fb;
   --green:#1e9e52; --amber:#b7791f;
 }
 html{-webkit-text-size-adjust:100%}
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#dfe5ec;color:var(--ink);font-size:15px;line-height:1.45}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#e2e9f7;color:var(--ink);font-size:15px;line-height:1.45}
 #phone{max-width:480px;margin:0 auto;background:var(--bg);min-height:100vh;position:relative;box-shadow:0 0 24px rgba(0,0,0,.15)}
-header.topbar{position:sticky;top:0;z-index:30;background:#fff;border-bottom:1px solid var(--line);padding:10px 14px;display:flex;align-items:center;gap:10px}
+header.topbar{position:sticky;top:0;z-index:30;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;align-items:center;gap:10px}
 .logo{font-size:24px;font-weight:800;letter-spacing:-.5px;color:var(--ink)}
 .logo .go{color:var(--blue)}
 .slogan{font-size:11px;color:var(--muted);margin-top:1px}
@@ -50,7 +50,7 @@ textarea{min-height:80px;resize:vertical}
 .ok{background:#e3f5e9;color:#146c37;border:1px solid #bfe6cb;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
 .role-grid{display:grid;gap:12px;margin-top:18px}
 .role-card{background:#fff;border:2px solid var(--line);border-radius:16px;padding:20px;text-align:left;cursor:pointer;width:100%;font-family:inherit}
-.role-card h2{margin:0 0 4px;font-size:18px}
+.role-card h2{margin:0 0 4px;font-size:18px;color:var(--blue)}
 .role-card p{color:var(--muted);font-size:14px;margin:0}
 .role-card:active,.role-card:hover{border-color:var(--blue)}
 .levels{display:grid;gap:10px}

@@ -28,11 +28,11 @@ function seedData() {
     walletEntries: [],
     settings: {
       home: {
-        independente: { h12: 190, h24: 340 },
-        semi: { h12: 250, h24: 440 },
-        dependente: { h12: 320, h24: 560 },
+        independente: { day12: 190, night12: 230, h24: 340 },
+        semi: { day12: 250, night12: 300, h24: 440 },
+        dependente: { day12: 320, night12: 380, h24: 560 },
       },
-      hospital: { h12: 240, h24: 420 },
+      hospital: { day12: 240, night12: 290, h24: 420 },
       caregiverPct: 80,
       primePrice: 19.99,
       primeTrialDays: 5,
@@ -46,6 +46,8 @@ function seedData() {
     sessions: [], // {token, userId, createdAt}
     resetCodes: {}, // email -> {code, expiresAt}
     checklists: {}, // userId -> [{id, text, done}]
+    primeEntries: [], // {id,userId,category,data,createdAt}
+    sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     seq: 1,
   };
 }
@@ -60,6 +62,12 @@ function loadDb() {
     // Backfill any missing top-level keys (forward-compat).
     const seed = seedData();
     for (const k of Object.keys(seed)) if (db[k] === undefined) db[k] = seed[k];
+    // Migrate old single-price settings to day/night/24h approved values.
+    const mig = (obj, def) => { if (!obj) return def; if (obj.day12 == null) obj.day12 = obj.h12 != null ? obj.h12 : def.day12; if (obj.night12 == null) obj.night12 = def.night12; if (obj.h24 == null) obj.h24 = def.h24; delete obj.h12; return obj; };
+    db.settings = db.settings || seed.settings;
+    db.settings.home = db.settings.home || {};
+    for (const lvl of ['independente','semi','dependente']) db.settings.home[lvl] = mig(db.settings.home[lvl], seed.settings.home[lvl]);
+    db.settings.hospital = mig(db.settings.hospital, seed.settings.hospital);
   } catch (e) {
     db = seedData();
     fs.mkdirSync(path.dirname(DATA_PATH), { recursive: true });
@@ -136,14 +144,16 @@ function authUser(req) {
   return findUserById(s.userId);
 }
 
-function computePrice(settings, place, duration, level) {
-  const key = duration === 24 ? 'h24' : 'h12';
+function computePrice(settings, place, duration, level, shift) {
+  const key = duration === 24 ? 'h24' : (shift === 'night' ? 'night12' : 'day12');
   if (place === 'hospital') return settings.hospital[key];
   const map = { independente: 'independente', semi: 'semi', dependente: 'dependente' };
   const lvl = map[level];
   if (!lvl) return null;
   return settings.home[lvl][key];
 }
+const TERMS_VERSION = '2026-12-13';
+const TERMS_TEXT = 'Termos de Uso do CuidaGo. A Prepara Téc, por meio do CuidaGo, atua como intermediadora da conexão entre famílias e cuidadores de idosos, disponibilizando a plataforma de pedidos, comunicação e registro. O CuidaGo não presta diretamente o serviço de cuidado e não é empregador do cuidador. A responsabilidade pela execução do cuidado em casa ou no hospital, incluindo conduta, técnica, pontualidade, sigilo, respeito ao idoso e aos bens da residência, é do cuidador contratado. A responsabilidade pelas informações prestadas, condições oferecidas no local, segurança do ambiente e atos da família contratante é da família. Furto, dano material, mal-estar do idoso, erro de cuidado ou qualquer prejuízo decorrente da relação direta entre família e cuidador são de responsabilidade das partes envolvidas, sem prejuízo da apuração pelas autoridades competentes, não cabendo à empresa intermediadora responder por atos que não praticou. Cada usuário declara que seus dados e documentos são verdadeiros, que manterá conduta respeitosa, que não compartilhará telefone para burlar a plataforma e que em emergência com risco de vida ligará 192 (SAMU). O uso da plataforma implica ciência de que valores, disponibilidade e avaliações são registrados no aplicativo e de que pagamentos e saques dependem do provedor financeiro conectado.';
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371;
@@ -189,6 +199,10 @@ function orderView(order, viewer) {
     const cg = order.caregiverId ? findUserById(order.caregiverId) : null;
     o.familyName = fam ? fam.name : null;
     o.caregiverName = cg ? cg.name : null;
+    o.familyPhoto = fam ? fam.photo : null;
+    o.caregiverPhoto = cg ? cg.photo : null;
+    o.caregiverExperience = cg ? cg.experienceYears : null;
+    if (viewer.role === 'family') delete o.split; // família vê só o total, nunca a divisão
     // Phones are never included in order payloads.
     delete o.familyPhone; delete o.caregiverPhone;
   }
@@ -306,10 +320,12 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Auth ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, docPhoto } = body || {};
+    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, docPhoto, photo, termsAccepted } = body || {};
     if (!['family', 'caregiver'].includes(role)) return sendErr(res, 400, 'role inválido');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
+    if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
+    if (!photo) return sendErr(res, 400, 'A foto do rosto é obrigatória para concluir o cadastro.');
     if (role === 'caregiver' && !certPhoto) {
       return sendErr(res, 400, 'Envie a foto do seu certificado para concluir o cadastro.');
     }
@@ -317,7 +333,8 @@ async function handleApi(req, res, pathname, body) {
     const user = {
       id: nextId('u'), role, name, email, phone, cpf: cpf || '',
       passwordHash: hashPassword(password, salt), salt,
-      photo: null,
+      photo: photo || null,
+      termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' ? certPhoto : null,
       certReview: role === 'caregiver' ? 'pending' : null,
@@ -376,7 +393,13 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (method === 'GET' && pathname === '/api/terms') {
+    return sendJson(res, 200, { version: TERMS_VERSION, text: TERMS_TEXT });
+  }
   // ---- Manager setup/login -------------------------------------------------
+  if (method === 'GET' && pathname === '/api/manager/status') {
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager') });
+  }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
     const { email, password, name } = body || {};
@@ -600,27 +623,69 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, db.checklists[u.id]);
   }
 
+  if (method === 'POST' && pathname === '/api/prime/cancel') {
+    const u = needAuth(); if (!u) return;
+    u.prime = { active: false, trialEndsAt: null, method: null };
+    await saveDb();
+    return sendJson(res, 200, { active: false });
+  }
+  const primeActive = (u) => !!(u.prime && u.prime.active && (!u.prime.trialEndsAt || u.prime.trialEndsAt > Date.now() || u.prime.paid));
+  if (method === 'GET' && pathname === '/api/prime/entries') {
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
+    const cat = new URL(req.url, 'http://localhost').searchParams.get('category');
+    return sendJson(res, 200, db.primeEntries.filter(e => e.userId === u.id && (!cat || e.category === cat)).sort((a,b)=>b.createdAt-a.createdAt));
+  }
+  if (method === 'POST' && pathname === '/api/prime/entries') {
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
+    const { category, data } = body || {};
+    if (!category) return sendErr(res, 400, 'categoria obrigatória');
+    const entry = { id: nextId('pe'), userId: u.id, category, data: data || {}, createdAt: Date.now() };
+    db.primeEntries.push(entry);
+    await saveDb();
+    return sendJson(res, 201, entry);
+  }
+  if (method === 'DELETE' && pathname.startsWith('/api/prime/entries/')) {
+    const u = needRole(['caregiver']); if (!u) return;
+    const id = pathname.split('/').pop();
+    db.primeEntries = db.primeEntries.filter(e => !(e.id === id && e.userId === u.id));
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (method === 'POST' && pathname === '/api/prime/emotional') {
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeActive(u)) return sendErr(res, 403, 'Prime inativo.');
+    const q = String((body && body.message) || '').toLowerCase();
+    let answer = 'Respire fundo, tome um copo de água e sente por dois minutos. Você cuida de alguém todos os dias; também merece cuidado. Se o peso continuar, converse com alguém de confiança ou ligue 188 (CVV), gratuito e 24h. Eu sou uma IA de apoio, não psicólogo.';
+    if (/cansad|exaust/.test(q)) answer = 'Cansaço de cuidador é real. Faça uma pausa curta, alongue ombros e pescoço, hidrate-se e, se possível, peça revezamento à família pelo chat do plantão. Se estiver no limite, ligue 188 (CVV).';
+    if (/trist|chor|sozinh/.test(q)) answer = 'Sinto muito que esteja assim. Você não está sozinha: ligue 188 (CVV) para conversar com uma pessoa, a qualquer hora. Aqui, tente nomear o que sente e dar um passo pequeno de cada vez.';
+    return sendJson(res, 200, { answer });
+  }
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
     if (!address || !address.street || !address.city) return sendErr(res, 400, 'informe o endereço completo');
     if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
+    if (!date) return sendErr(res, 400, 'escolha a data do plantão');
+    const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
+    if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'escolha plantão diurno (07:00–19:00) ou noturno (19:00–07:00)');
     // Server computes the price; any client-sent total is ignored.
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
     }
-    const total = computePrice(db.settings, place, Number(duration), level);
+    const total = computePrice(db.settings, place, Number(duration), level, shiftNorm);
     if (total == null) return sendErr(res, 400, 'preço não configurado para este plantão');
     const pct = db.settings.caregiverPct || 80;
     const caregiverShare = round2(total * pct / 100);
     const geo = await geocode(addressString(address));
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
-      duration: Number(duration), level: place === 'home' ? level : null,
+      duration: Number(duration), shift: shiftNorm, date, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address, hospital: place === 'hospital' ? (hospital || {}) : null,
       elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'pending',
@@ -653,7 +718,7 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|vitals|report|end|rate|messages))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|vitals|report|end|rate|messages|sos))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -692,6 +757,11 @@ async function handleApi(req, res, pathname, body) {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
+      const alat = Number(body && body.lat), alng = Number(body && body.lng);
+      if (order.geocoded === true && order.lat != null && isFinite(alat) && isFinite(alng)) {
+        const dKm = haversineKm(alat, alng, order.lat, order.lng);
+        if (dKm > 0.3) return sendErr(res, 403, 'Você ainda está longe do endereço para marcar a chegada.', { distanceKm: round2(dKm) });
+      }
       order.status = 'arrived';
       await saveDb();
       return sendJson(res, 200, orderView(order, u));
@@ -786,6 +856,23 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, order.ratings);
     }
 
+    if (method === 'POST' && action === 'sos') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (!['arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'SOS disponível após chegar ao local ou durante o plantão');
+      const types = { queda:'Queda', falta_de_ar:'Falta de ar', mal_estar:'Mal-estar', sangramento:'Sangramento', outro:'Outro' };
+      const type = body && body.type;
+      if (!types[type]) return sendErr(res, 400, 'escolha o tipo de emergência');
+      const description = body && body.description ? String(body.description).trim() : '';
+      if (type === 'outro' && !description) return sendErr(res, 400, 'descreva a emergência');
+      const label = type === 'outro' ? description : types[type];
+      const alert = { id: nextId('sos'), orderId: order.id, familyId: order.familyId, caregiverId: u.id, type, description, label, elderName: order.elder && order.elder.name || '', createdAt: Date.now(), seenAt: null };
+      db.sosAlerts.push(alert);
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: '🚨 SOS FAMÍLIA: ' + label, kind: 'sos', data: alert, createdAt: Date.now() });
+      await saveDb();
+      return sendJson(res, 201, { ok: true, alert, message: 'Alerta de emergência enviado. O celular da família está tocando o alarme até ela confirmar que viu, com a faixa vermelha na tela e a mensagem no chat do plantão. Aguarde o retorno da família aqui no aplicativo. Se houver risco de vida, ligue 192 (SAMU).' });
+    }
+
     if (method === 'GET' && action === 'messages') {
       const u = needAuth(); if (!u) return;
       const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id;
@@ -808,6 +895,19 @@ async function handleApi(req, res, pathname, body) {
     return sendErr(res, 404, 'rota não encontrada');
   }
 
+  if (method === 'GET' && pathname === '/api/sos') {
+    const u = needRole(['family']); if (!u) return;
+    return sendJson(res, 200, db.sosAlerts.filter(a => a.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt));
+  }
+  if (method === 'POST' && pathname.startsWith('/api/sos/') && pathname.endsWith('/seen')) {
+    const u = needRole(['family']); if (!u) return;
+    const id = pathname.split('/')[3];
+    const a = db.sosAlerts.find(x => x.id === id && x.familyId === u.id);
+    if (!a) return sendErr(res, 404, 'alerta não encontrado');
+    a.seenAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, a);
+  }
   // ---- Inbox ---------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/messages') {
     const u = needAuth(); if (!u) return;
