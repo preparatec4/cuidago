@@ -471,12 +471,22 @@ function saoPauloNow(){
 }
 function shiftAvailability(dateStr){
   const now = saoPauloNow();
-  if (!dateStr) return { day:true, night:true, h24:true, today:now.date, note:'' };
-  if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date, note:'Essa data já passou. Escolha hoje ou uma data futura.' };
-  if (dateStr > now.date) return { day:true, night:true, h24:true, today:now.date, note:'' };
-  if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date, note:'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha uma data a partir de amanhã.' };
-  if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date, note:'O diurno e o 24h de hoje começam às 07:00 e já passaram. Para hoje, só o plantão noturno (19:00–07:00). Diurno e 24h, a partir de amanhã.' };
-  return { day:true, night:true, h24:true, today:now.date, note:'' };
+  const livre = { day:true, night:true, h24:true, today:now.date, title:'', note:'', reasons:{ day:'', night:'', h24:'' } };
+  if (!dateStr) return livre;
+  if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date,
+    title:'Essa data já passou',
+    note:'Não dá para pedir plantão para uma data que já passou. Escolha a data de hoje ou de amanhã para pedir.',
+    reasons:{ day:'data já passou', night:'data já passou', h24:'data já passou' } };
+  if (dateStr > now.date) return livre;
+  if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date,
+    title:'Para hoje não dá mais para pedir plantão',
+    note:'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.',
+    reasons:{ day:'já começou às 07:00', night:'já começou às 19:00', h24:'já começou às 07:00' } };
+  if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date,
+    title:'Para hoje, só o plantão noturno',
+    note:'O plantão DIURNO de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. O plantão de 24 horas de hoje também já começou às 07:00. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer diurno? Escolha a data de amanhã.',
+    reasons:{ day:'já começou às 07:00 — só amanhã', night:'', h24:'já começou às 07:00 — só amanhã' } };
+  return livre;
 }
 const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
 function captureOrderFields(){ OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; }); if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date']; }
@@ -494,20 +504,23 @@ function viewOrderForm(){
     <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">Em casa</button>
     <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">Hospital</button>
   </div>`;
-  const av = shiftAvailability(f.date || A.orderFields['of-date'] || '');
+  // Sem data escolhida, vale hoje — assim o aviso de trava já aparece na tela,
+  // sem a pessoa precisar tocar em nada.
+  const effDate = f.date || A.orderFields['of-date'] || saoPauloNow().date;
+  const av = shiftAvailability(effDate);
   // Ajusta seleção que ficou travada pela hora (ex.: hoje depois das 07:00).
   if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
-  h += `<label>Data do plantão</label><input type="date" id="of-date" required min="${av.today}" value="${f.date||''}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
-  ${av.note ? `<p class="err">⏰ ${esc(av.note)}</p>` : ''}
+  h += `<label>Data do plantão</label><input type="date" id="of-date" required min="${av.today}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  ${av.note ? `<div class="shift-lock-notice" role="alert"><div class="shift-lock-title">⏰ ${esc(av.title)}</div><p>${esc(av.note)}</p></div>` : ''}
   <label>Duração do plantão</label>
-  <div class="seg">
-    <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)">12 horas</button>
-    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled title="24h de hoje começa às 07:00 e já passou"'} onclick="A.setDuration(24)">24 horas${av.h24?'':' 🔒'}</button>
+  <div class="seg seg-shift">
+    <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
+    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled'} onclick="A.setDuration(24)"><span>24 horas${av.h24?'':' 🔒'}</span>${av.reasons.h24?`<small class="lock-reason">${esc(av.reasons.h24)}</small>`:''}</button>
   </div>`;
-  if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg">
-    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled title="Diurno de hoje começa às 07:00 e já passou"'} onclick="A.setShift('day')">☀️ Diurno 07:00–19:00${av.day?'':' 🔒'}</button>
-    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled title="Noturno de hoje começa às 19:00 e já passou"'} onclick="A.setShift('night')">🌙 Noturno 19:00–07:00${av.night?'':' 🔒'}</button></div>
+  if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg seg-shift">
+    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Diurno 07:00–19:00${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
+    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Noturno 19:00–07:00${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>
     <p class="small muted">Horários fixos: diurno 07:00–19:00, noturno 19:00–07:00. O plantão noturno tem valor maior que o diurno.</p>`;
   else h += `<p class="small muted">Plantão de 24h: 07:00 até 07:00 do dia seguinte, preço fixo.</p>`;
   if (f.place==='home') {

@@ -63,6 +63,12 @@ textarea{min-height:80px;resize:vertical}
 .seg button{flex:1;border:0;background:transparent;padding:10px;border-radius:9px;font-size:15px;font-weight:700;cursor:pointer;color:var(--muted)}
 .seg button.on{background:#fff;color:var(--blue-dark);box-shadow:0 1px 4px rgba(0,0,0,.15)}
 .seg button:disabled{opacity:.45;cursor:not-allowed;text-decoration:line-through}
+.shift-lock-notice{background:#fff8e6;border:2px solid var(--amber);border-radius:14px;padding:14px 16px;margin:10px 0 14px;color:#5c430a}
+.shift-lock-title{font-size:18px;font-weight:800;line-height:1.3;margin-bottom:6px}
+.shift-lock-notice p{font-size:16px;line-height:1.55;margin:0}
+.seg-shift button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.seg-shift button:disabled{opacity:.8;text-decoration:none;background:#f3e9d2;color:#7a6a45}
+.seg-shift .lock-reason{font-size:12px;font-weight:700;line-height:1.3;color:var(--red-dark);text-decoration:none}
 .emergency-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
 .btn-emergency{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:14px;padding:14px 8px;font-size:17px;font-weight:800;cursor:pointer;text-align:center;text-decoration:none;font-family:inherit;line-height:1.25}
 .btn-emergency b{font-size:26px}

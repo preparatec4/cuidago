@@ -172,20 +172,22 @@ function saoPauloParts(ms) {
 function shiftTimeLockError(date, duration, shift, ms) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return 'escolha a data do plantão';
   const now = saoPauloParts(ms == null ? nowMs() : ms);
-  if (date < now.date) return 'Essa data já passou. Escolha hoje ou uma data futura para o plantão.';
+  if (date < now.date) return 'Essa data já passou. Não dá para pedir plantão para uma data que já passou. Escolha a data de hoje ou de amanhã para pedir.';
   if (date > now.date) return null; // datas futuras livres
   // Hoje: trava pelo horário de início fixo.
   if (Number(duration) === 24) {
-    if (now.minutes >= 7 * 60) return 'O plantão de 24h de hoje começa às 07:00 e esse horário já passou. Para hoje, peça o plantão noturno (19:00–07:00) ou escolha 24h a partir de amanhã.';
+    if (now.minutes >= 7 * 60) return now.minutes >= 19 * 60
+      ? 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.'
+      : 'O plantão de 24 horas de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer 24 horas? Escolha a data de amanhã.';
     return null;
   }
   if (shift === 'day' && now.minutes >= 7 * 60) {
     return now.minutes >= 19 * 60
-      ? 'O plantão diurno de hoje (07:00–19:00) já passou e o noturno de hoje (19:00–07:00) também já começou. Escolha uma data a partir de amanhã.'
-      : 'O plantão diurno de hoje começa às 07:00 e esse horário já passou. Para hoje, só dá para pedir o plantão noturno (19:00–07:00). O diurno, só a partir de amanhã.';
+      ? 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.'
+      : 'O plantão DIURNO de hoje já começou às 07:00, por isso não dá mais para pedir para hoje. Para hoje você ainda pode pedir o plantão NOTURNO, que começa às 19:00. Quer diurno? Escolha a data de amanhã.';
   }
   if (shift === 'night' && now.minutes >= 19 * 60) {
-    return 'O plantão noturno de hoje começa às 19:00 e esse horário já passou. Escolha uma data a partir de amanhã.';
+    return 'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha a data de amanhã para pedir.';
   }
   return null;
 }
