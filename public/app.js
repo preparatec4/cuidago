@@ -136,7 +136,7 @@ function adsStrip(){
     `<div class="ad-card"><div class="ad-logo" style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.initials||(ad.name||'C').slice(0,2).toUpperCase())}</div><h4>${esc(ad.name)}</h4><p>${esc(ad.description||'')}</p><button style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.buttonText||'Ver oferta')}</button></div>`).join('') + `</div>`;
 }
 function statusPill(st){
-  const map = { pending:['grey','Pendente'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
+  const map = { awaiting_payment:['red','Aguardando pagamento'], pending:['grey','Pago · buscando cuidador'], no_caregiver:['red','Sem cuidador — escolha estorno ou crédito'], expired_unpaid:['grey','Pagamento não concluído'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
   const m = map[st] || ['grey', st];
   return `<span class="pill ${m[0]}">${m[1]}</span>`;
 }
@@ -375,7 +375,7 @@ async function pollOnce(){
         if (nowSos !== prevSos) render(); // tela vermelha aparece/some na hora
       } catch(e){}
       const mine = await api('GET','/orders/mine');
-      const changed = JSON.stringify(mine.map(o=>o.id+o.status)) !== JSON.stringify(A.mine.map(o=>o.id+o.status));
+      const changed = JSON.stringify(mine.map(o=>o.id+o.status+(o.payment?o.payment.status:''))) !== JSON.stringify(A.mine.map(o=>o.id+o.status+(o.payment?o.payment.status:'')));
       A.mine = mine;
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
@@ -448,10 +448,12 @@ function viewFamily(){
   if (A.tab==='account') return viewFamilyAccount();
   return viewFamilyHome();
 }
-function activeOrders(){ return A.mine.filter(o=>['pending','accepted','arrived','in_progress'].includes(o.status)); }
+function activeOrders(){ return A.mine.filter(o=>['awaiting_payment','pending','no_caregiver','accepted','arrived','in_progress'].includes(o.status)); }
 function viewFamilyHome(){
   const act = activeOrders();
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}${pushBannerHtml()}${adsStrip()}`;
+  const cred = A.wallet && A.wallet.creditBalance;
+  if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente no próximo plantão.</div>`;
   h += `<h2>Pedidos ativos</h2>`;
   if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Pedir cuidador</b> abaixo para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
@@ -619,9 +621,9 @@ function viewOrderForm(){
     <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
     <button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button>
   </div>
-  ${moneyNote}
+  <div class="shift-info">💳 <b>Primeiro você paga, depois o chamado libera.</b> Pagando Pix ou cartão, o pedido é enviado aos cuidadores na hora da confirmação. Se não conseguir cuidador, você escolhe: <b>estorno do valor</b> ou <b>crédito no app</b> para o próximo plantão.${A.wallet && A.wallet.creditBalance>0 ? ` Seu crédito de <b>${BRL(A.wallet.creditBalance)}</b> abate automaticamente${price!=null ? ' — você pagaria <b>'+BRL(Math.max(0,price-A.wallet.creditBalance))+'</b>' : ''}.` : ''}</div>
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(price):'Escolha o nível'}</b></div>
-  <button class="btn btn-red" onclick="A.submitOrder()">Pedir cuidador agora${price!=null?' · '+BRL(price):''}</button>`;
+  <button class="btn btn-red" onclick="A.submitOrder()">Pagar e pedir cuidador${price!=null?' · '+BRL(price):''}</button>`;
   return h;
 }
 A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
@@ -705,7 +707,7 @@ A.submitOrder = async function(){
   if (geo) { body.lat = geo.lat; body.lng = geo.lng; }
   try {
     const o = await api('POST','/orders', body);
-    A.msg = 'Pedido enviado! Um(a) cuidador(a) será avisado(a).';
+    A.msg = o.status==='awaiting_payment' ? 'Falta pagar: assim que o pagamento confirmar, o chamado libera para os cuidadores.' : 'Pagamento confirmado! Chamado liberado para os cuidadores.';
     A.orderFields = {}; A.hospitalGeo = null; A.hospitalNote = '';
     A.mine = await api('GET','/orders/mine');
     A.currentOrder = o; A.screen='order'; A.tab='home'; render();
@@ -723,7 +725,7 @@ function viewTutorial(){
     <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h (7h às 7h do dia seguinte)</b>. Pode pedir a qualquer hora dentro do plantão — o valor é o cheio do plantão e ela sai no horário fixo, por segurança.</p>
     <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
     <p><b>6.</b> Preencha o <b>endereço</b>, o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
-    <p><b>7.</b> Toque em <b>Pedir cuidador agora</b>. Os cuidadores perto de você são avisados e quem aceitar aparece aqui no app.</p>
+    <p><b>7.</b> Toque em <b>Pagar e pedir cuidador</b> e pague Pix ou cartão. <b>Primeiro você paga, depois o chamado libera</b> para os cuidadores. Se não conseguir cuidador, você escolhe <b>estorno</b> ou <b>crédito no app</b> para o próximo plantão.</p>
   </div>
   <h2>Alertas e emergência</h2>
   <div class="card">
@@ -1287,16 +1289,28 @@ function viewOrderDetail(){
     } else h += `<p class="small muted">Aguardando a primeira posição do GPS do cuidador…</p>`;
     h += `</div>`;
   }
-  if (o.payment && o.payment.provider === 'asaas') {
-    if (o.payment.status === 'paid') h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
-    else if (isFamily) {
-      h += `<div class="card"><h3>💳 Pagar o plantão — ${BRL(o.total)}</h3>`;
-      if (o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
-      if (o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
-      if (o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
-      h += `<p class="small muted">Assim que o pagamento confirmar, esta tela mostra “Pagamento confirmado”.</p></div>`;
-    } else h += `<div class="money-note">Pagamento do plantão: aguardando confirmação da família.</div>`;
-  } else h += moneyNote;
+  if (isFamily && o.status === 'awaiting_payment') {
+    const amt = o.chargeAmount != null ? o.chargeAmount : o.total;
+    h += `<div class="card"><h3>💳 Pague para liberar o chamado — ${BRL(amt)}</h3>
+    <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>.${o.creditApplied>0 ? ' Crédito no app aplicado: '+BRL(o.creditApplied)+'.' : ''} Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
+    if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.payment && o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
+    if (o.payment && o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
+    if (o.payment && o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+    h += `<button class="btn btn-green" onclick="A.checkPayment('${o.id}')">Já paguei — conferir</button>`;
+    if (!o.payment || !o.payment.chargeId) h += `<button class="btn btn-ghost" onclick="A.retryPayment('${o.id}')">${o.payment && o.payment.provider==='simulado' ? 'Confirmar pagamento (teste)' : 'Gerar cobrança de novo'}</button>`;
+    h += `<button class="btn btn-ghost" onclick="A.cancelOrder('${o.id}')">Cancelar pedido</button></div>`;
+  } else if (isFamily && ['pending','no_caregiver'].includes(o.status) && !o.caregiverId) {
+    const refundable = o.refundableAmount != null ? o.refundableAmount : o.total;
+    h += `<div class="card"><h3>${o.status==='pending' ? '✅ Pago — buscando cuidador' : '😔 Não conseguimos cuidador para este plantão'}</h3>
+    <p class="muted small">${o.status==='pending' ? 'Seu chamado está liberado para os cuidadores. Se ninguém aceitar até o fim do plantão, ou se você cancelar agora, escolha o que fazer com os '+BRL(refundable)+' pagos:' : 'Escolha o que fazer com os '+BRL(refundable)+' pagos:'}</p>
+    <button class="btn btn-blue" onclick="A.refundChoice('${o.id}','credit')">💰 Ficar com crédito no app (${BRL(refundable)})</button>
+    <button class="btn btn-ghost" onclick="A.refundChoice('${o.id}','refund')">↩️ Quero o estorno (${BRL(refundable)})</button></div>`;
+  } else if (o.payment && o.payment.status === 'paid') {
+    h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
+  } else if (o.payment && ['refunded','credited'].includes(o.payment.status)) {
+    h += `<div class="cert-banner ok">${o.payment.status==='credited' ? '💰 Valor ficou como crédito no app para o próximo plantão.' : '↩️ Estorno solicitado — volta pelo mesmo meio de pagamento.'}</div>`;
+  }
   // live timer
   if (o.status === 'in_progress' && o.startedAtReal && o.endsAt) {
     const endMs = new Date(o.endsAt).getTime();
@@ -1375,6 +1389,14 @@ function viewOrderDetail(){
   }
   return h;
 }
+A.checkPayment = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-check'); A.mine = await api('GET','/orders/mine'); A.msg = A.currentOrder.status==='pending' ? 'Pagamento confirmado! Chamado liberado para os cuidadores.' : 'Ainda não confirmou. Se já pagou, aguarde alguns segundos e confira de novo.'; render(); } catch(e){ A.err=e.message; render(); } };
+A.retryPayment = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-retry'); A.mine = await api('GET','/orders/mine'); render(); } catch(e){ A.err=e.message; render(); } };
+A.cancelOrder = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/cancel',{}); A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg='Pedido cancelado.'; render(); } catch(e){ A.err=e.message; render(); } };
+A.refundChoice = async function(id, choice){
+  if (!confirm(choice==='credit' ? 'Ficar com o valor como crédito no app para o próximo plantão?' : 'Pedir o estorno do valor pago?')) return;
+  try { const r = await api('POST','/orders/'+id+'/refund-choice',{choice}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Crédito guardado no app — abate no próximo plantão.' : 'Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.stars = 0;
 A.setStars = function(n){ A.stars = n; document.querySelectorAll('#rate-stars button').forEach((b,i)=>b.classList.toggle('on', i<n)); };
 function wireOrderTimers(){

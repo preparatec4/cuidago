@@ -73,9 +73,14 @@ reinícios do Render. Sem ela, continua o arquivo local de teste.
 
 ## Pagamento real (Asaas)
 Sem `ASAAS_API_KEY` no Render, o pagamento continua simulado. Com a chave
-(conta CNPJ): subconta do cuidador no cadastro, cobrança Pix/cartão da família
-no aceite do plantão com split automático (% da Gestora), webhook
-`POST /api/webhooks/asaas` confirma o pagamento e saque Pix sai da subconta
+(conta CNPJ): subconta do cuidador no cadastro. **Regra 2026-12-13: a família
+paga Pix/cartão ANTES — o chamado só libera para os cuidadores depois do
+pagamento confirmado** (webhook `POST /api/webhooks/asaas` ou polling).
+Cobrança sem split (ainda não há cuidador): valor fica na conta mãe e a parte
+do cuidador (% da Gestora) é transferida para a subconta dele no fim do
+plantão; família nunca vê a divisão. Sem cuidador (cancelou sem aceite ou
+turno terminou sem aceite), a família escolhe **estorno Asaas** ou **crédito
+no app** (abate no próximo plantão). Saque Pix sai da subconta
 do cuidador (Gestora saca da conta mãe). Opcional: `ASAAS_WEBHOOK_TOKEN`
 (exige o mesmo token no header do webhook configurado no Asaas) e
 `ASAAS_ENV=sandbox` para testes. Status sem segredo:

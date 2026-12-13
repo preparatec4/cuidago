@@ -193,31 +193,30 @@ async function ensureFamilyCustomer(user) {
   return c.id;
 }
 
-// Cobrança da família no aceite (é quando se sabe o cuidador do split).
-// Pix: devolve QR/copia-e-cola. Cartão: link de pagamento do Asaas
-// (invoiceUrl) — dado de cartão nunca passa pelo CuidaGo.
+// Cobranca da familia ANTES do chamado (regra Bruno 2026-12-13): o pedido
+// so e liberado p/ cuidadores depois do pagamento confirmado (Pix/cartao).
+// Sem split na cobranca (ainda nao se sabe o cuidador): o valor fica na
+// conta mae e a parte do cuidador e transferida p/ subconta dele no fim
+// do plantao (payoutCaregiver). Familia nunca ve a divisao.
 async function createOrderCharge(order) {
-  if (!pagamentoReal() || order.payment) return order.payment || null;
+  if (!pagamentoReal() || (order.payment && order.payment.chargeId)) return order.payment || null;
   const family = findUserById(order.familyId);
-  const caregiver = order.caregiverId ? findUserById(order.caregiverId) : null;
-  if (!family || !caregiver) return null;
-  const sub = await ensureCaregiverSubaccount(caregiver);
+  if (!family) return null;
   const customer = await ensureFamilyCustomer(family);
-  const pct = db.settings.caregiverPct || 80;
+  const amount = round2(order.chargeAmount != null ? order.chargeAmount : order.total);
   const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   const payload = {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
-    value: order.total, dueDate: due,
+    value: amount, dueDate: due,
     description: 'CuidaGo — plantão de cuidador(a) ' + order.duration + 'h (' + order.date + ')',
     externalReference: order.id,
   };
-  if (sub && sub.walletId) payload.split = [{ walletId: sub.walletId, percentualValue: pct }];
   const charge = await asaasRequest('POST', '/payments', payload);
   order.payment = {
     provider: 'asaas', chargeId: charge.id, status: 'pending',
-    invoiceUrl: charge.invoiceUrl || null, splitApplied: !!(sub && sub.walletId),
-    createdAt: Date.now(), paidAt: null,
+    amount, invoiceUrl: charge.invoiceUrl || null, splitApplied: false,
+    createdAt: Date.now(), paidAt: null, lastCheckedAt: null,
   };
   if (payload.billingType === 'PIX') {
     try {
@@ -227,6 +226,145 @@ async function createOrderCharge(order) {
     } catch { /* invoiceUrl continua valendo */ }
   }
   return order.payment;
+}
+
+// Pagamento confirmado -> libera o chamado (dispatch) p/ cuidadores.
+function markOrderPaid(order, via) {
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', createdAt: Date.now() };
+  if (order.payment.status === 'paid') return false;
+  order.payment.status = 'paid';
+  order.payment.paidAt = Date.now();
+  order.payment.paidVia = via || null;
+  order.paidAt = order.payment.paidAt;
+  if (order.status === 'awaiting_payment') {
+    order.status = 'pending';
+    order.dispatchedAt = Date.now();
+    db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento confirmado. Chamado liberado para os cuidadores.', kind: 'system', createdAt: Date.now() });
+    return true;
+  }
+  // Pagou depois de cancelado/expirado sem cuidador: vira escolha estorno/credito.
+  if (['cancelled', 'expired_unpaid'].includes(order.status) && !order.caregiverId) {
+    order.status = 'no_caregiver';
+    order.refundChoice = order.refundChoice || 'pending';
+    return false;
+  }
+  return false;
+}
+
+// Polling de confirmacao (reserva do webhook): consulta o Asaas no maximo
+// a cada 10s por pedido aguardando pagamento.
+async function refreshPaymentStatus(order, force) {
+  if (!pagamentoReal() || !order.payment || !order.payment.chargeId) return false;
+  if (order.payment.status === 'paid') return false;
+  if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
+  order.payment.lastCheckedAt = Date.now();
+  try {
+    const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+      const dispatch = markOrderPaid(order, 'polling');
+      await saveDb();
+      if (dispatch) pushNewOrder(order);
+      return true;
+    }
+    if (pay.status === 'OVERDUE' && order.payment.status === 'pending') order.payment.status = 'overdue';
+    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
+  } catch (e) { order.payment.checkError = e.message; }
+  return false;
+}
+
+// Credito da familia no app (quando nao consegue cuidador e escolhe credito,
+// ou devolucao de credito aplicado em pedido nao pago cancelado).
+function familyCreditBalance(userId) {
+  let bal = 0;
+  for (const e of db.walletEntries) {
+    if (e.userId !== userId) continue;
+    if (e.kind === 'family_credit' && e.type === 'credit') bal += e.amount;
+    else if (e.kind === 'family_credit_use') bal -= e.amount;
+  }
+  return round2(Math.max(0, bal));
+}
+function addFamilyCredit(userId, amount, orderId, note) {
+  if (!(amount > 0)) return null;
+  const entry = { id: nextId('w'), userId, orderId: orderId || null, type: 'credit', amount: round2(amount), status: 'available', kind: 'family_credit', note: note || null, createdAt: Date.now() };
+  db.walletEntries.push(entry);
+  return entry;
+}
+
+// Sem cuidador (cancelou sem aceite ou turno terminou sem aceite):
+// familia escolhe estorno Asaas ou credito no app.
+async function resolveNoCaregiver(order, choice) {
+  const refundable = round2(order.refundableAmount != null ? order.refundableAmount : order.total);
+  if (choice === 'credit') {
+    addFamilyCredit(order.familyId, refundable, order.id, 'Crédito: plantão sem cuidador');
+    order.refundChoice = 'credit';
+    order.status = 'cancelled';
+    if (order.payment) order.payment.status = 'credited';
+    return { choice, amount: refundable };
+  }
+  if (choice === 'refund') {
+    // Parte paga com credito volta como credito; parte Asaas, estorno real.
+    const creditPart = round2(Math.min(order.creditApplied || 0, refundable));
+    const asaasPart = round2(refundable - creditPart);
+    if (asaasPart > 0) {
+      if (!pagamentoReal() || !order.payment || !order.payment.chargeId) {
+        // Sem cobranca real (simulado/herdado): devolve como credito p/ nao sumir.
+        addFamilyCredit(order.familyId, refundable, order.id, 'Devolução: plantão sem cuidador');
+      } else {
+        await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: asaasPart, description: 'CuidaGo: plantão sem cuidador disponível' });
+        if (creditPart > 0) addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: plantão sem cuidador');
+      }
+    } else if (creditPart > 0) {
+      addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: plantão sem cuidador');
+    }
+    order.refundChoice = 'refund';
+    order.status = 'cancelled';
+    if (order.payment) order.payment.status = 'refunded';
+    return { choice, amount: refundable };
+  }
+  throw new Error('Escolha estorno ou crédito no app.');
+}
+
+// Expira pedidos: nao pago vencido cancela (devolve credito aplicado);
+// pago sem aceite ate o fim do turno vira no_caregiver (estorno/credito).
+function expireOrders() {
+  let changed = false;
+  for (const o of db.orders) {
+    if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
+        && !(o.payment && o.payment.status === 'paid')) {
+      o.status = 'expired_unpaid';
+      if (o.creditApplied > 0 && !o.creditRestored) {
+        addFamilyCredit(o.familyId, o.creditApplied, o.id, 'Crédito devolvido: pagamento não concluído');
+        o.creditRestored = true;
+      }
+      changed = true;
+    }
+    if (o.status === 'pending' && !o.caregiverId && Date.now() > shiftEndsAt(o)) {
+      o.status = 'no_caregiver';
+      o.refundChoice = o.refundChoice || 'pending';
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Split pos-plantao: transfere a parte do cuidador da conta mae p/ subconta
+// dele (transferencia interna Asaas por walletId). Falha nao some: fica
+// registrado e a entrada da carteira fica pendente p/ Gestora resolver.
+async function payoutCaregiver(order, amount, kind) {
+  const now = Date.now();
+  let status = 'available', transferId = null, error = null;
+  if (pagamentoReal() && amount > 0) {
+    try {
+      const cg = findUserById(order.caregiverId);
+      const sub = cg ? await ensureCaregiverSubaccount(cg) : null;
+      if (!sub || !sub.walletId) throw new Error((cg && cg.asaas && cg.asaas.error) || 'cuidador sem conta de recebimento');
+      const t = await asaasRequest('POST', '/transfers', { value: round2(amount), walletId: sub.walletId, description: 'CuidaGo plantão ' + order.id });
+      transferId = t.id || null;
+    } catch (e) { status = 'pending'; error = e.message; }
+  }
+  const entry = { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: round2(amount), status, kind: kind || 'shift', transferId, payoutError: error, createdAt: now };
+  db.walletEntries.push(entry);
+  return entry;
 }
 
 // Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
@@ -626,11 +764,12 @@ function walletSummary(userId) {
   const entries = db.walletEntries.filter(e => e.userId === userId);
   let available = 0, pending = 0;
   for (const e of entries) {
+    if (e.kind === 'family_credit' || e.kind === 'family_credit_use') continue; // credito de plantao, nao saque
     if (e.type === 'credit' && e.status === 'available') available += e.amount;
     else if (e.type === 'credit' && e.status === 'pending') pending += e.amount;
     else if (e.type === 'withdraw') available -= e.amount;
   }
-  return { available: round2(available), pending: round2(pending), entries };
+  return { available: round2(available), pending: round2(pending), creditBalance: familyCreditBalance(userId), entries };
 }
 function round2(n) { return Math.round(n * 100) / 100; }
 
@@ -846,11 +985,13 @@ async function handleApi(req, res, pathname, body) {
     const pay = body && body.payment;
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
-    if (order && order.payment) {
-      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event) && order.payment.status !== 'paid') {
-        order.payment.status = 'paid'; order.payment.paidAt = Date.now();
-        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento do plantão confirmado.', kind: 'system', createdAt: Date.now() });
-      } else if (['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) {
+    if (order) {
+      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
+        const dispatch = markOrderPaid(order, 'webhook');
+        await saveDb();
+        if (dispatch) pushNewOrder(order);
+        return sendJson(res, 200, { ok: true });
+      } else if (order.payment && ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) {
         order.payment.status = 'refunded';
       } else if (event === 'PAYMENT_OVERDUE' && order.payment.status === 'pending') {
         order.payment.status = 'overdue';
@@ -1044,7 +1185,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, walletSummary(u.id));
   }
   if (method === 'POST' && pathname === '/api/wallet/withdraw') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver', 'manager']); if (!u) return;
     const amount = Number(body && body.amount);
     const pixKey = body && body.pixKey;
     if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
@@ -1230,12 +1371,20 @@ async function handleApi(req, res, pathname, body) {
     const caregiverShare = round2(total * pct / 100);
     const clientGeo = (body && isFinite(Number(body.lat)) && isFinite(Number(body.lng)) && body.lat != null) ? { lat: Number(body.lat), lng: Number(body.lng) } : null;
     const geo = hospitalGeo || clientGeo || await geocode(addressString(addr));
+    // Credito no app abate primeiro; o restante paga Pix/cartao ANTES do
+    // chamado ser liberado p/ cuidadores (regra Bruno 2026-12-13).
+    const creditBalance = familyCreditBalance(u.id);
+    const creditApplied = round2(Math.min(creditBalance, total));
+    const chargeAmount = round2(total - creditApplied);
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
       duration: Number(duration), shift: shiftNorm, date, arrivalTime: arrival, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
-      elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
-      status: 'pending',
+      elder: elder || {}, total, creditApplied, chargeAmount, refundableAmount: total,
+      split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
+      status: 'awaiting_payment',
+      paymentExpiresAt: Date.now() + 30 * 60000, dispatchedAt: null, paidAt: null,
+      refundChoice: null,
       lat: geo ? geo.lat : null, lng: geo ? geo.lng : null, geocoded: !!geo,
       startedAtReal: null, endsAt: null, completedAt: null, caregiverLat: null, caregiverLng: null, caregiverLocAt: null,
       endedEarly: false, earlyEndReason: null,
@@ -1243,13 +1392,31 @@ async function handleApi(req, res, pathname, body) {
       ratings: {}, createdAt: Date.now(),
     };
     db.orders.push(order);
+    if (creditApplied > 0) {
+      db.walletEntries.push({ id: nextId('w'), userId: u.id, orderId: order.id, type: 'debit', amount: creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
+    }
+    if (chargeAmount <= 0) {
+      order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markOrderPaid(order, 'credito');
+    } else if (pagamentoReal()) {
+      try { await createOrderCharge(order); }
+      catch (e) { order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo.'; }
+    } else {
+      order.payment = { provider: 'simulado', status: 'pending', amount: chargeAmount, createdAt: Date.now(), paidAt: null };
+    }
     await saveDb();
-    pushNewOrder(order);
+    if (order.status === 'pending') pushNewOrder(order);
     return sendJson(res, 201, orderView(order, u));
   }
 
   if (method === 'GET' && pathname === '/api/orders/mine') {
     const u = needAuth(); if (!u) return;
+    if (expireOrders()) await saveDb();
+    if (u.role === 'family') {
+      for (const o of db.orders.filter(x => x.familyId === u.id && x.status === 'awaiting_payment')) {
+        await refreshPaymentStatus(o);
+      }
+    }
     let list;
     if (u.role === 'family') list = db.orders.filter(o => o.familyId === u.id);
     else if (u.role === 'caregiver') list = db.orders.filter(o => o.caregiverId === u.id);
@@ -1261,12 +1428,13 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['caregiver']); if (!u) return;
     if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
+    if (expireOrders()) await saveDb();
     const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id));
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -1279,7 +1447,63 @@ async function handleApi(req, res, pathname, body) {
         || order.familyId === u.id || order.caregiverId === u.id
         || (u.role === 'caregiver' && order.status === 'pending');
       if (!allowed) return sendErr(res, 403, 'sem permissão');
+      if (expireOrders()) await saveDb();
+      if (order.status === 'awaiting_payment') await refreshPaymentStatus(order);
       return sendJson(res, 200, orderView(order, u));
+    }
+
+    if (method === 'POST' && action === 'payment-check') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (expireOrders()) await saveDb();
+      await refreshPaymentStatus(order, true);
+      return sendJson(res, 200, orderView(order, u));
+    }
+    if (method === 'POST' && action === 'payment-retry') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (order.status !== 'awaiting_payment') return sendErr(res, 409, 'este pedido não está aguardando pagamento');
+      order.paymentExpiresAt = Date.now() + 30 * 60000;
+      if (!pagamentoReal()) {
+        // Sem provedor real (teste local): confirma simulado p/ liberar.
+        const dispatch = markOrderPaid(order, 'simulado');
+        await saveDb();
+        if (dispatch) pushNewOrder(order);
+        return sendJson(res, 200, orderView(order, u));
+      }
+      try { order.paymentError = null; await createOrderCharge(order); }
+      catch (e) { return sendErr(res, 502, 'Não foi possível gerar a cobrança: ' + e.message); }
+      await saveDb();
+      return sendJson(res, 200, orderView(order, u));
+    }
+    // Cancelar sem cuidador: nao pago cancela e devolve credito; pago sem
+    // aceite exige escolha estorno ou credito (body.choice).
+    if (method === 'POST' && (action === 'cancel' || action === 'refund-choice')) {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (expireOrders()) await saveDb();
+      const choice = body && body.choice;
+      if (order.status === 'awaiting_payment') {
+        order.status = 'cancelled';
+        if (order.creditApplied > 0 && !order.creditRestored) {
+          addFamilyCredit(u.id, order.creditApplied, order.id, 'Crédito devolvido: pedido cancelado antes do pagamento');
+          order.creditRestored = true;
+        }
+        await saveDb();
+        return sendJson(res, 200, orderView(order, u));
+      }
+      if (['pending', 'no_caregiver'].includes(order.status) && !order.caregiverId) {
+        if (!['refund', 'credit'].includes(choice)) {
+          return sendErr(res, 400, 'Você já pagou este plantão. Escolha: estorno do valor ou crédito no app para o próximo plantão.', { needsChoice: true, refundableAmount: order.refundableAmount != null ? order.refundableAmount : order.total });
+        }
+        try { await resolveNoCaregiver(order, choice); }
+        catch (e) { return sendErr(res, 502, 'Não foi possível concluir: ' + e.message + ' Tente de novo ou escolha crédito no app.'); }
+        await saveDb();
+        const view = orderView(order, u);
+        view.creditBalance = familyCreditBalance(u.id);
+        return sendJson(res, 200, view);
+      }
+      return sendErr(res, 409, 'Este pedido já tem cuidador ou já foi encerrado — cancelamento com estorno/crédito só vale sem cuidador.');
     }
 
     if (method === 'POST' && action === 'accept') {
@@ -1288,12 +1512,10 @@ async function handleApi(req, res, pathname, body) {
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado.');
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
+      if (!(order.payment && order.payment.status === 'paid')) return sendErr(res, 409, 'Este chamado ainda não foi pago pela família.');
       order.status = 'accepted';
       order.caregiverId = u.id;
-      if (pagamentoReal()) {
-        try { await createOrderCharge(order); }
-        catch (e) { order.paymentError = 'Cobrança não gerada: ' + e.message; }
-      }
+      order.acceptedAt = Date.now();
       await saveDb();
       sendPushToUsers([order.familyId], {
         title: 'Cuidador a caminho',
@@ -1405,8 +1627,12 @@ async function handleApi(req, res, pathname, body) {
           duration: order.duration, shift: order.shift, date: saoPauloParts(now).date, arrivalTime: order.arrivalTime || null,
           windowLabel: order.windowLabel, level: order.level,
           address: order.address, hospital: order.hospital, elder: order.elder,
-          total: order.total, split: { ...order.split },
+          total: order.total, creditApplied: 0, chargeAmount: 0,
+          refundableAmount: round2(order.total - round2(order.total * 0.20)),
+          split: { ...order.split },
           status: 'pending', isSubstitute: true, replacesOrderId: order.id,
+          payment: { provider: 'herdado', status: 'paid', amount: 0, fromOrderId: order.id, createdAt: now, paidAt: now },
+          paidAt: now, dispatchedAt: now, refundChoice: null,
           lat: order.lat, lng: order.lng, geocoded: order.geocoded,
           startedAtReal: null, endsAt: null, completedAt: null,
           endedEarly: false, earlyEndReason: null,
@@ -1419,17 +1645,16 @@ async function handleApi(req, res, pathname, body) {
         // o valor cheio do plantão vai para o próximo cuidador no substituto.
         const exitFee = round2(order.total * 0.20);
         order.exitFee = exitFee;
-        db.walletEntries.push(
-          { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: exitFee, status: 'available', kind: 'exit_fee', createdAt: now },
-        );
+        await payoutCaregiver(order, exitFee, 'exit_fee');
         db.messages.push(
           { id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado antes do horário. Motivo: ' + reason + ' Confirmado que o(a) idoso(a) não está sozinho(a). Um pedido substituto imediato foi criado e o valor do plantão vai para o próximo cuidador.', kind: 'system', createdAt: now },
           { id: nextId('m'), orderId: substitute.id, fromUserId: manager ? manager.id : 'manager', fromRole: 'manager', toUserId: manager ? manager.id : 'manager', text: 'Encerramento antecipado para avaliar: ' + (u.name || 'cuidador(a)') + ' encerrou o plantão. Motivo: ' + reason, kind: 'system', createdAt: now },
         );
       } else {
-        // Wallet split (in-app only, no real money).
+        // Split: parte do cuidador transferida p/ subconta dele; parte da
+        // Prepara Tec fica na conta mae (carteira da Gestora).
+        await payoutCaregiver(order, order.split.caregiver, 'shift');
         db.walletEntries.push(
-          { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: order.split.caregiver, status: 'available', createdAt: now },
           { id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: order.split.manager, status: 'available', createdAt: now },
         );
         db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
