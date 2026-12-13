@@ -1314,12 +1314,17 @@ function viewOrderDetail(){
     const amt = o.chargeAmount != null ? o.chargeAmount : o.total;
     h += `<div class="card"><h3>💳 Pague para liberar o chamado — ${BRL(amt)}</h3>
     <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>.${o.creditApplied>0 ? ' Crédito no app aplicado: '+BRL(o.creditApplied)+'.' : ''} Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
-    if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> O Pix só libera com a conta aprovada, prova de vida feita e chave Pix cadastrada no Asaas. Seu pedido <b>não foi cancelado</b>: pague com cartão agora para liberar o chamado, ou tente o Pix de novo mais tarde.</div>`;
+    else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
     if (o.payment && o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
     if (o.payment && o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
     if (o.payment && o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
     h += `<button class="btn btn-green" onclick="A.checkPayment('${o.id}')">Já paguei — conferir</button>`;
-    if (!o.payment || !o.payment.chargeId) h += `<button class="btn btn-ghost" onclick="A.retryPayment('${o.id}')">${o.payment && o.payment.provider==='simulado' ? 'Confirmar pagamento (teste)' : 'Gerar cobrança de novo'}</button>`;
+    if (!o.payment || !o.payment.chargeId) {
+      if (o.payment && o.payment.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.retryPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
+      else if (o.paymentMethod==='pix') h += `<button class="btn btn-blue" onclick="A.retryPayment('${o.id}','card')">💳 Pagar com cartão agora</button><button class="btn btn-ghost" onclick="A.retryPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
+      else h += `<button class="btn btn-blue" onclick="A.retryPayment('${o.id}','card')">💳 Gerar pagamento com cartão de novo</button><button class="btn btn-ghost" onclick="A.retryPayment('${o.id}','pix')">🔁 Tentar Pix</button>`;
+    }
     h += `<button class="btn btn-ghost" onclick="A.cancelOrder('${o.id}')">Cancelar pedido</button></div>`;
   } else if (isFamily && ['pending','no_caregiver'].includes(o.status) && !o.caregiverId) {
     const refundable = o.refundableAmount != null ? o.refundableAmount : o.total;
@@ -1389,6 +1394,16 @@ function viewOrderDetail(){
     <p class="small muted">Risco de vida? Ligue <a href="tel:192">192 (SAMU)</a>.</p></div>`;
     h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com a família</button>`;
   }
+  if (isFamily && active && o.cancelPreview) {
+    const cp = o.cancelPreview;
+    h += `<div class="card"><h3>❌ Cancelar plantão</h3>
+    ${cp.phase==='antes_chegada'
+      ? `<p class="muted small">Cancelando <b>antes do cuidador chegar</b>, você paga só a <b>taxa de atendimento de ${BRL(cp.fee)}</b> (${cp.feePct}% de ${BRL(cp.total)}). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>`
+      : `<p class="muted small">Cancelando <b>durante o plantão</b>, você paga o <b>proporcional ao tempo que o cuidador ficou: ${BRL(cp.proportional)}</b> (${cp.elapsedMin} min de ${o.duration}h). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>
+    <label style="display:block;margin:8px 0"><input type="checkbox" id="fam-cancel-not-alone" style="width:auto;margin-right:8px">Confirmo que o(a) idoso(a) <b>não vai ficar sozinho(a)</b></label>`}
+    <button class="btn btn-blue" onclick="A.familyCancel('${o.id}','credit')">💰 Cancelar e ficar com crédito (${BRL(cp.refundable)})</button>
+    <button class="btn btn-ghost" onclick="A.familyCancel('${o.id}','refund')">↩️ Cancelar e pedir estorno (${BRL(cp.refundable)})</button></div>`;
+  }
   if (isFamily && active) {
     h += `<div class="card"><h3>📍 Acompanhamento</h3><p class="muted small">O(a) cuidador(a) registra os sinais vitais e o relatório aqui e na aba Mensagens.</p>
     <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o(a) cuidador(a)</button></div>`;
@@ -1411,8 +1426,19 @@ function viewOrderDetail(){
   return h;
 }
 A.checkPayment = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-check'); A.mine = await api('GET','/orders/mine'); A.msg = A.currentOrder.status==='pending' ? 'Pagamento confirmado! Chamado liberado para os cuidadores.' : 'Ainda não confirmou. Se já pagou, aguarde alguns segundos e confira de novo.'; render(); } catch(e){ A.err=e.message; render(); } };
-A.retryPayment = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-retry'); A.mine = await api('GET','/orders/mine'); render(); } catch(e){ A.err=e.message; render(); } };
+A.retryPayment = async function(id, method){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-retry', method?{method}:{}); if (A.currentOrder.pixUnavailable) A.err='Pix ainda aguardando aprovação do Asaas — pague com cartão ou tente o Pix mais tarde.'; else if (A.currentOrder.payment && A.currentOrder.payment.chargeId) A.msg='Cobrança gerada — pague para liberar o chamado.'; A.mine = await api('GET','/orders/mine'); render(); } catch(e){ A.err=e.message; render(); } };
 A.cancelOrder = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/cancel',{}); A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg='Pedido cancelado.'; render(); } catch(e){ A.err=e.message; render(); } };
+A.familyCancel = async function(id, choice){
+  const o = A.currentOrder; const cp = o && o.cancelPreview;
+  const notAloneEl = document.getElementById('fam-cancel-not-alone');
+  if (cp && cp.phase==='durante' && !(notAloneEl && notAloneEl.checked)) { A.err='Confirme que o(a) idoso(a) não vai ficar sozinho(a).'; render(); return; }
+  const resumo = cp ? (cp.phase==='antes_chegada'
+    ? 'Cancelar antes da chegada? Você paga só a taxa de atendimento de '+BRL(cp.fee)+' e recebe '+BRL(cp.refundable)+' de volta ('+(choice==='credit'?'crédito no app':'estorno')+').'
+    : 'Cancelar durante o plantão? Você paga o proporcional de '+BRL(cp.proportional)+' e recebe '+BRL(cp.refundable)+' de volta ('+(choice==='credit'?'crédito no app':'estorno')+').') : 'Cancelar este plantão?';
+  if (!confirm(resumo)) return;
+  try { const r = await api('POST','/orders/'+id+'/cancel',{choice, elderNotAlone: !!(notAloneEl && notAloneEl.checked)}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Plantão cancelado. Crédito guardado no app — abate no próximo plantão.' : 'Plantão cancelado. Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.refundChoice = async function(id, choice){
   if (!confirm(choice==='credit' ? 'Ficar com o valor como crédito no app para o próximo plantão?' : 'Pedir o estorno do valor pago?')) return;
   try { const r = await api('POST','/orders/'+id+'/refund-choice',{choice}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Crédito guardado no app — abate no próximo plantão.' : 'Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
@@ -1593,7 +1619,9 @@ function viewManagerPrices(){
   <div class="card"><h3>Repartição e Prime</h3>
   <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
-  <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}"></div>
+  <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}">
+  <label>Taxa de atendimento — cliente cancela antes do cuidador chegar (% do plantão)</label><input name="cancelFeePct" type="number" min="0" max="90" value="${s.cancelFeePct!=null?s.cancelFeePct:20}">
+  <p class="small muted">Cancelando antes da chegada, o cliente paga só essa taxa e o resto volta (estorno ou crédito). Cancelando durante o plantão, paga o proporcional ao tempo que o cuidador ficou.</p></div>
   <button class="btn btn-blue" type="submit">Salvar preços</button></form>
   ${moneyNote()}`;
   return h;
@@ -1601,7 +1629,7 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays') };
+  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct') };
   try { A.settings = await api('PUT','/settings', body); A.msg='Preços salvos.'; render(); } catch(e){ A.err=e.message; render(); }
   return false;
 };

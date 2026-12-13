@@ -198,6 +198,11 @@ async function ensureFamilyCustomer(user) {
 // Sem split na cobranca (ainda nao se sabe o cuidador): o valor fica na
 // conta mae e a parte do cuidador e transferida p/ subconta dele no fim
 // do plantao (payoutCaregiver). Familia nunca ve a divisao.
+function isPixUnavailable(msg) {
+  return /pix/i.test(String(msg || '')) && /(aprovad|dispon|indispon|prova de vida|chave)/i.test(String(msg || ''));
+}
+const PIX_AGUARDANDO_MSG = 'O Pix ainda está aguardando a aprovação da conta no Asaas (conta aprovada + prova de vida + chave Pix). Você pode pagar com cartão agora, ou tentar o Pix de novo mais tarde — seu pedido não foi cancelado.';
+
 async function createOrderCharge(order) {
   if (!pagamentoReal() || (order.payment && order.payment.chargeId)) return order.payment || null;
   const family = findUserById(order.familyId);
@@ -213,6 +218,7 @@ async function createOrderCharge(order) {
     externalReference: order.id,
   };
   const charge = await asaasRequest('POST', '/payments', payload);
+  order.paymentError = null; order.pixUnavailable = false;
   order.payment = {
     provider: 'asaas', chargeId: charge.id, status: 'pending',
     amount, invoiceUrl: charge.invoiceUrl || null, splitApplied: false,
@@ -292,10 +298,11 @@ function addFamilyCredit(userId, amount, orderId, note) {
 
 // Sem cuidador (cancelou sem aceite ou turno terminou sem aceite):
 // familia escolhe estorno Asaas ou credito no app.
-async function resolveNoCaregiver(order, choice) {
-  const refundable = round2(order.refundableAmount != null ? order.refundableAmount : order.total);
+async function resolveNoCaregiver(order, choice, refundableArg, note) {
+  const refundable = round2(refundableArg != null ? refundableArg : (order.refundableAmount != null ? order.refundableAmount : order.total));
+  const rotulo = note || 'plantão sem cuidador';
   if (choice === 'credit') {
-    addFamilyCredit(order.familyId, refundable, order.id, 'Crédito: plantão sem cuidador');
+    addFamilyCredit(order.familyId, refundable, order.id, 'Crédito: ' + rotulo);
     order.refundChoice = 'credit';
     order.status = 'cancelled';
     if (order.payment) order.payment.status = 'credited';
@@ -308,13 +315,13 @@ async function resolveNoCaregiver(order, choice) {
     if (asaasPart > 0) {
       if (!pagamentoReal() || !order.payment || !order.payment.chargeId) {
         // Sem cobranca real (simulado/herdado): devolve como credito p/ nao sumir.
-        addFamilyCredit(order.familyId, refundable, order.id, 'Devolução: plantão sem cuidador');
+        addFamilyCredit(order.familyId, refundable, order.id, 'Devolução: ' + rotulo);
       } else {
-        await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: asaasPart, description: 'CuidaGo: plantão sem cuidador disponível' });
-        if (creditPart > 0) addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: plantão sem cuidador');
+        await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: asaasPart, description: 'CuidaGo: ' + rotulo });
+        if (creditPart > 0) addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: ' + rotulo);
       }
     } else if (creditPart > 0) {
-      addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: plantão sem cuidador');
+      addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: ' + rotulo);
     }
     order.refundChoice = 'refund';
     order.status = 'cancelled';
@@ -398,6 +405,7 @@ function seedData() {
       },
       hospital: { day12: 240, night12: 290, h24: 420 },
       caregiverPct: 80,
+      cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
       primePrice: 19.99,
       primeTrialDays: 5,
     },
@@ -434,6 +442,7 @@ function normalizeDb(parsed) {
   out.settings.home = out.settings.home || {};
   for (const lvl of ['independente','semi','dependente']) out.settings.home[lvl] = mig(out.settings.home[lvl], seed.settings.home[lvl]);
   out.settings.hospital = mig(out.settings.hospital, seed.settings.hospital);
+  if (typeof out.settings.cancelFeePct !== 'number') out.settings.cancelFeePct = 20;
   return out;
 }
 
@@ -740,6 +749,28 @@ async function searchHospitals(q){
 }
 
 // Order view: never expose the other party's phone number to the requester.
+// Cancelamento pelo CLIENTE (regra Bruno 2026-12-13):
+// - antes do cuidador chegar/iniciar (accepted/arrived): só taxa de
+//   atendimento (settings.cancelFeePct, padrão 20% editável na Gestora);
+//   o resto volta estorno/crédito. A taxa é dividida cuidador/Gestora.
+// - durante o plantão (in_progress): proporcional ao tempo que ficou
+//   (horas desde o início / duração), resto estorno/crédito.
+// Sem cuidador (pending/no_caregiver) continua devolução integral.
+function familyCancelPreview(order) {
+  const pctFee = typeof db.settings.cancelFeePct === 'number' ? db.settings.cancelFeePct : 20;
+  if (['accepted', 'arrived'].includes(order.status)) {
+    const fee = round2(order.total * pctFee / 100);
+    return { phase: 'antes_chegada', feePct: pctFee, fee, proportional: 0, refundable: round2(order.total - fee), total: order.total };
+  }
+  if (order.status === 'in_progress' && order.startedAtReal) {
+    const elapsedMin = Math.max(0, (Date.now() - order.startedAtReal) / 60000);
+    const totalMin = order.duration * 60;
+    const proportional = round2(Math.min(order.total, order.total * elapsedMin / totalMin));
+    return { phase: 'durante', feePct: pctFee, fee: 0, proportional, elapsedMin: Math.round(elapsedMin), refundable: round2(order.total - proportional), total: order.total };
+  }
+  return null;
+}
+
 function orderView(order, viewer) {
   const o = { ...order };
   if (viewer) {
@@ -750,7 +781,7 @@ function orderView(order, viewer) {
     o.familyPhoto = fam ? fam.photo : null;
     o.caregiverPhoto = cg ? cg.photo : null;
     o.caregiverExperience = cg ? cg.experienceYears : null;
-    if (viewer.role === 'family') delete o.split; // família vê só o total, nunca a divisão
+    if (viewer.role === 'family') { delete o.split; const cp = familyCancelPreview(order); if (cp) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
     if (viewer.role === 'caregiver' && o.payment) {
       o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
     }
@@ -1002,7 +1033,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length });
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -1121,6 +1152,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (s.hospital) db.settings.hospital = { ...db.settings.hospital, ...s.hospital };
     if (typeof s.caregiverPct === 'number') db.settings.caregiverPct = s.caregiverPct;
+    if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = s.primePrice;
     if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = s.primeTrialDays;
     await saveDb();
@@ -1400,7 +1432,7 @@ async function handleApi(req, res, pathname, body) {
       markOrderPaid(order, 'credito');
     } else if (pagamentoReal()) {
       try { await createOrderCharge(order); }
-      catch (e) { order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo.'; }
+      catch (e) { if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; } else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo.'; }
     } else {
       order.payment = { provider: 'simulado', status: 'pending', amount: chargeAmount, createdAt: Date.now(), paidAt: null };
     }
@@ -1464,6 +1496,16 @@ async function handleApi(req, res, pathname, body) {
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'awaiting_payment') return sendErr(res, 409, 'este pedido não está aguardando pagamento');
       order.paymentExpiresAt = Date.now() + 30 * 60000;
+      // Troca de meio: Pix indisponível (aguardando aprovação Asaas) ->
+      // cartão imediato, ou tentar Pix de novo. Pedido nunca trava.
+      const wantMethod = body && ['pix', 'card'].includes(body.method) ? body.method : null;
+      if (wantMethod && wantMethod !== order.paymentMethod) {
+        if (order.payment && order.payment.chargeId && pagamentoReal()) {
+          try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* cobrança antiga expira sozinha */ }
+        }
+        order.payment = null;
+        order.paymentMethod = wantMethod;
+      }
       if (!pagamentoReal()) {
         // Sem provedor real (teste local): confirma simulado p/ liberar.
         const dispatch = markOrderPaid(order, 'simulado');
@@ -1472,7 +1514,11 @@ async function handleApi(req, res, pathname, body) {
         return sendJson(res, 200, orderView(order, u));
       }
       try { order.paymentError = null; await createOrderCharge(order); }
-      catch (e) { return sendErr(res, 502, 'Não foi possível gerar a cobrança: ' + e.message); }
+      catch (e) {
+        // Não trava o pedido: devolve a tela com a explicação e as opções.
+        if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
+        else order.paymentError = 'Não foi possível gerar a cobrança: ' + e.message + ' Tente de novo ou pague com cartão.';
+      }
       await saveDb();
       return sendJson(res, 200, orderView(order, u));
     }
@@ -1503,7 +1549,45 @@ async function handleApi(req, res, pathname, body) {
         view.creditBalance = familyCreditBalance(u.id);
         return sendJson(res, 200, view);
       }
-      return sendErr(res, 409, 'Este pedido já tem cuidador ou já foi encerrado — cancelamento com estorno/crédito só vale sem cuidador.');
+      // Cliente cancela COM cuidador (regra Bruno 2026-12-13):
+      // antes de chegar/iniciar = só taxa de atendimento; durante o
+      // plantão = proporcional ao tempo que ficou. Resto estorno/crédito.
+      const preview = familyCancelPreview(order);
+      if (preview) {
+        if (!['refund', 'credit'].includes(choice)) {
+          return sendErr(res, 400, preview.phase === 'antes_chegada'
+            ? 'Cancelando antes do cuidador chegar, você paga só a taxa de atendimento de R$ ' + preview.fee.toFixed(2).replace('.', ',') + ' (' + preview.feePct + '%). Os outros R$ ' + preview.refundable.toFixed(2).replace('.', ',') + ' voltam: escolha estorno ou crédito no app.'
+            : 'Cancelando durante o plantão, você paga o proporcional ao tempo que o cuidador ficou: R$ ' + preview.proportional.toFixed(2).replace('.', ',') + '. Os outros R$ ' + preview.refundable.toFixed(2).replace('.', ',') + ' voltam: escolha estorno ou crédito no app.',
+            { needsChoice: true, cancelPreview: preview, refundableAmount: preview.refundable });
+        }
+        if (preview.phase === 'durante' && !(body && body.elderNotAlone === true)) {
+          return sendErr(res, 400, 'Confirme que o(a) idoso(a) não vai ficar sozinho(a) ao cancelar durante o plantão.', { needsElderConfirm: true, cancelPreview: preview });
+        }
+        const kept = preview.phase === 'antes_chegada' ? preview.fee : preview.proportional;
+        const pct = db.settings.caregiverPct || 80;
+        const caregiverPart = round2(kept * pct / 100);
+        const manager = db.users.find(x => x.role === 'manager');
+        order.cancelledBy = 'family';
+        order.cancelPhase = preview.phase;
+        order.cancelFee = preview.fee;
+        order.cancelProportional = preview.proportional;
+        order.refundableAmount = preview.refundable;
+        try {
+          await resolveNoCaregiver(order, choice, preview.refundable,
+            preview.phase === 'antes_chegada' ? 'cancelamento antes da chegada (taxa de atendimento retida)' : 'cancelamento durante o plantão (proporcional retido)');
+        } catch (e) { return sendErr(res, 502, 'Não foi possível concluir: ' + e.message + ' Tente de novo ou escolha crédito no app.'); }
+        // Parte retida é dividida: cuidador (deslocamento/tempo) + Gestora.
+        if (caregiverPart > 0) await payoutCaregiver(order, caregiverPart, preview.phase === 'antes_chegada' ? 'cancel_fee' : 'proportional');
+        if (kept - caregiverPart > 0) db.walletEntries.push({ id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: round2(kept - caregiverPart), status: 'available', createdAt: Date.now() });
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'family', text: preview.phase === 'antes_chegada' ? 'A família cancelou antes da chegada. Taxa de atendimento aplicada; o restante foi devolvido (estorno/crédito).' : 'A família cancelou durante o plantão. Pago o proporcional ao tempo trabalhado; o restante foi devolvido (estorno/crédito).', kind: 'system', createdAt: Date.now() });
+        await saveDb();
+        sendPushToUsers([order.caregiverId], { title: 'Plantão cancelado pela família', body: preview.phase === 'antes_chegada' ? 'A família cancelou antes da sua chegada. Você recebe sua parte da taxa de atendimento.' : 'A família cancelou durante o plantão. Você recebe o proporcional ao tempo trabalhado.', tag: 'cancel-' + order.id, url: '/', kind: 'cancelled', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+        const view = orderView(order, u);
+        view.creditBalance = familyCreditBalance(u.id);
+        view.cancelPreview = preview;
+        return sendJson(res, 200, view);
+      }
+      return sendErr(res, 409, 'Este pedido já foi encerrado e não pode mais ser cancelado.');
     }
 
     if (method === 'POST' && action === 'accept') {
