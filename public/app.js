@@ -34,6 +34,7 @@ const A = {
   lastGps: null,
   gpsDist: null,
   managerSetupNeeded: false,
+  payStatus: null, // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
 };
@@ -71,7 +72,27 @@ function fileToDataURL(file){
     } catch (e) { fallback(); }
   });
 }
-const moneyNote = '<div class="money-note">Atenção: a movimentação de dinheiro real ainda não está ativa — os valores aparecem apenas na carteira dentro do app.</div>';
+function moneyNote(){
+  const ps = A.payStatus;
+  if (!ps) return ''; // status ainda nao conferido: nao afirma nada
+  if (ps.pagamentoReal) {
+    const amb = ps.pagamentoAmbiente === 'producao' ? 'produção' : (ps.pagamentoAmbiente || '');
+    const prov = ps.pagamentoProvedor ? ps.pagamentoProvedor.charAt(0).toUpperCase() + ps.pagamentoProvedor.slice(1) : 'Asaas';
+    return '<div class="money-note ok">✅ Pagamento real ativo — ' + esc(prov) + (amb ? ' ' + esc(amb) : '') + '. Cobranças, estornos e repasses são de verdade.</div>';
+  }
+  return '<div class="money-note">Atenção: a movimentação de dinheiro real ainda não está ativa — os valores aparecem apenas na carteira dentro do app.</div>';
+}
+async function refreshPayStatus(){
+  try {
+    const s = await api('GET','/manager/status');
+    const ps = { pagamentoReal: !!s.pagamentoReal, pagamentoProvedor: s.pagamentoProvedor || '', pagamentoAmbiente: s.pagamentoAmbiente || '' };
+    const changed = JSON.stringify(A.payStatus) !== JSON.stringify(ps) || A.managerSetupNeeded !== !!s.setupNeeded;
+    A.managerSetupNeeded = !!s.setupNeeded;
+    A.payStatus = ps;
+    if (changed && A.screen === 'app') render();
+    return s;
+  } catch(e){ return null; }
+}
 
 /* ---------- API ---------- */
 async function api(method, path, body){
@@ -101,10 +122,10 @@ function setTabbar(){
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
-A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); };
+A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); };
 A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
-  if (role === 'manager') api('GET','/manager/status').then(s => { A.managerSetupNeeded = !!s.setupNeeded; if (A.screen==='auth' && A.authRole==='manager') render(); }).catch(()=>{});
+  if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
 };
 A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
 
@@ -737,7 +758,7 @@ function viewTutorial(){
 }
 function viewFamilyReports(){
   const done = A.mine.filter(o=>o.status==='completed');
-  let h = `<h1>Relatórios</h1>${banner()}${moneyNote}`;
+  let h = `<h1>Relatórios</h1>${banner()}${moneyNote()}`;
   if (!done.length) return h + `<div class="empty">Nenhum plantão concluído ainda.</div>`;
   done.forEach(o=>{
     h += `<div class="order-card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
@@ -881,7 +902,7 @@ function viewCaregiverHome(){
     <div class="meta">💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'} · 📅 ${dt(o.createdAt)}</div>
     <div class="price-big">${BRL(o.total)}</div>
     <div class="small muted">Você recebe ${A.settings ? (A.settings.caregiverPct||80) : 80}% = ${BRL(o.total * ((A.settings?A.settings.caregiverPct:80)||80)/100)}</div>
-    ${moneyNote}
+    ${moneyNote()}
     <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">Aceitar plantão</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
   });
   h += adsStrip();
@@ -914,7 +935,7 @@ function viewCaregiverAgenda(){
 }
 function viewCaregiverReports(){
   const done = A.mine.filter(o=>o.status==='completed');
-  let h = `<h1>Relatórios</h1>${banner()}${moneyNote}`;
+  let h = `<h1>Relatórios</h1>${banner()}${moneyNote()}`;
   if (!done.length) return h + `<div class="empty">Nenhum plantão concluído ainda.</div>`;
   done.forEach(o=>{
     h += `<div class="order-card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
@@ -934,7 +955,7 @@ function viewCaregiverAccount(){
   h += `<div class="card"><h3>💰 Minha carteira</h3>
   <div class="kv"><span>Disponível para saque</span><b>${BRL(w.available)}</b></div>
   <div class="kv"><span>A receber (pendente)</span><b>${BRL(w.pending)}</b></div>
-  ${moneyNote}
+  ${moneyNote()}
   <label>Valor do saque (R$)</label><input id="wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 100,00">
   <label>Chave Pix</label><input id="wd-pix" placeholder="CPF, e-mail, telefone ou chave aleatória">
   <button class="btn btn-green" onclick="A.withdraw()">Sacar via Pix</button>
@@ -1060,7 +1081,7 @@ function viewPrime(){
     h+=`<div class="banner-prime"><h3>✦ Plantão Prime — ${BRL(A.settings?A.settings.primePrice:19.99)}/mês</h3>
     <p><b>5 dias grátis.</b> O app para trabalhar é gratuito; o Prime é opcional e traz as ferramentas abaixo.</p>
     <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['boleto','Boleto'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
-    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>${moneyNote}`;
+    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>${moneyNote()}`;
     PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool locked-tool" onclick="A.msg='Assine o Prime para usar ${esc(name)}. Trabalhar pelo app continua grátis.';render()"><span class="pt-icon">${icon}</span><b>${name} 🔒</b><small>${desc}</small></button>`).join('')+`</div>`; });
     return h;
   }
@@ -1574,7 +1595,7 @@ function viewManagerPrices(){
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
   <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}"></div>
   <button class="btn btn-blue" type="submit">Salvar preços</button></form>
-  ${moneyNote}`;
+  ${moneyNote()}`;
   return h;
 }
 A.saveSettings = async function(ev){
@@ -1586,7 +1607,7 @@ A.saveSettings = async function(ev){
 };
 function viewManagerFinances(){
   const fin = A.manager.finances || {available:0, entries:[]};
-  let h = `<h1>Finanças — Prepara Téc</h1>${banner()}${moneyNote}
+  let h = `<h1>Finanças — Prepara Téc</h1>${banner()}${moneyNote()}
   <div class="card"><div class="kv"><span>Disponível para saque</span><b>${BRL(fin.available)}</b></div>
   <label>Valor do saque (R$)</label><input id="mg-wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 200,00">
   <label>Chave Pix</label><input id="mg-wd-pix" placeholder="Sua chave Pix">
@@ -1779,7 +1800,7 @@ function handleDeepLink(){
 window.A = A;
 A.render = render; // exposed for debugging / automated checks
 (async function init(){
-  try { const s = await api('GET','/manager/status'); A.managerSetupNeeded = !!s.setupNeeded; } catch(e){}
+  await refreshPayStatus();
   try { A.settings = await api('GET','/settings'); } catch(e){}
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
   if (A.token) {
