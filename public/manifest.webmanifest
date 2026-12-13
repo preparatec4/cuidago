@@ -1,0 +1,16 @@
+{
+  "name": "CuidaGo — Pediu, chegou",
+  "short_name": "CuidaGo",
+  "description": "Cuidador de idosos sob demanda em casa ou no hospital.",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#eef2fb",
+  "theme_color": "#1e50c8",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

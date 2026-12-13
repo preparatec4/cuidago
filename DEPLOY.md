@@ -80,3 +80,16 @@ do cuidador (Gestora saca da conta mãe). Opcional: `ASAAS_WEBHOOK_TOKEN`
 (exige o mesmo token no header do webhook configurado no Asaas) e
 `ASAAS_ENV=sandbox` para testes. Status sem segredo:
 `GET /api/manager/status` → `pagamentoReal/pagamentoProvedor/pagamentoAmbiente`.
+
+## Web Push (alerta fora do app) — 2026-12-13
+- Pedido novo (cuidadores online), aceite (família), SOS Família e alerta da
+  Gestora chegam como notificação do celular mesmo com o app fechado/minimizado.
+  Cada pessoa toca em "🔔 Ativar alertas fora do app" na Início e permite.
+- Android Chrome: funciona pelo link. iPhone: só adicionando à tela inicial
+  (Compartilhar → Adicionar à Tela de Início, iOS 16.4+) e abrindo por lá.
+- LIMITE: navegador não abre a tela sozinho por cima de outros apps nem fura
+  silencioso/não perturbe — isso só no app instalado da Play Store. Tocar na
+  notificação abre o CuidaGo na tela certa (pedidos/SOS/pedido).
+- Chaves VAPID geradas 1x e guardadas no banco (db.vapid); opcional definir
+  VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY no Render. Status: /api/manager/status
+  expõe pushAtivo/pushInscricoes (sem segredo).

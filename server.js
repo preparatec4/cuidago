@@ -58,6 +58,73 @@ const ASAAS_BASE = (process.env.ASAAS_BASE_URL || (ASAAS_SANDBOX
 const ASAAS_WEBHOOK_TOKEN = String(process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
 const pagamentoReal = () => !!ASAAS_API_KEY;
 
+// ---------------------------------------------------------------------------
+// Web Push (alerta fora do app): pedido novo p/ cuidadores online e SOS p/
+// familia chegam como notificacao do celular mesmo com o app fechado/minimizado
+// (Android Chrome; iPhone exige adicionar a tela inicial, iOS 16.4+).
+// LIMITE HONESTO: navegador nao abre tela sozinho por cima de outros apps nem
+// fura modo silencioso/nao perturbe — isso so o app instalado (Play Store).
+// Chaves VAPID: env VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY se definidas; senao
+// geradas uma vez e persistidas no banco (db.vapid), nunca exposta a privada.
+// ---------------------------------------------------------------------------
+let webpush = null;
+try { webpush = require('web-push'); } catch (e) { webpush = null; }
+const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:preparatec4@gmail.com';
+function ensureVapid() {
+  if (!webpush || !db) return null;
+  if (!db.vapid) {
+    if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+      db.vapid = { publicKey: process.env.VAPID_PUBLIC_KEY.trim(), privateKey: process.env.VAPID_PRIVATE_KEY.trim() };
+    } else {
+      db.vapid = webpush.generateVAPIDKeys();
+    }
+    saveDb();
+  }
+  try {
+    webpush.setVapidDetails(VAPID_SUBJECT, db.vapid.publicKey, db.vapid.privateKey);
+  } catch (e) { console.error('VAPID invalido:', e.message); return null; }
+  return db.vapid;
+}
+// Envia push p/ todos os aparelhos inscritos dos usuarios; remove inscricao
+// morta (404/410). Nunca lanca: push e ajuda, nao pode quebrar o pedido/SOS.
+async function sendPushToUsers(userIds, payload, opts) {
+  try {
+    if (!ensureVapid()) return { sent: 0, failed: 0 };
+    const ids = new Set(userIds.filter(Boolean));
+    const subs = (db.pushSubs || []).filter(x => ids.has(x.userId));
+    let sent = 0, failed = 0, pruned = false;
+    await Promise.all(subs.map(async (rec) => {
+      try {
+        await webpush.sendNotification(rec.subscription, JSON.stringify(payload), {
+          TTL: (opts && opts.ttl) || 3600,
+          urgency: (opts && opts.urgency) || 'high',
+        });
+        sent++;
+      } catch (e) {
+        failed++;
+        if (e && (e.statusCode === 404 || e.statusCode === 410)) {
+          db.pushSubs = db.pushSubs.filter(x => x !== rec); pruned = true;
+        }
+      }
+    }));
+    if (pruned) saveDb();
+    return { sent, failed };
+  } catch (e) { return { sent: 0, failed: 0 }; }
+}
+function pushNewOrder(order) {
+  const targets = db.users
+    .filter(u => u.role === 'caregiver' && u.online && !isBlocked(u)
+      && !(order.refusedBy || []).includes(u.id))
+    .map(u => u.id);
+  if (!targets.length) return;
+  const onde = [order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ');
+  sendPushToUsers(targets, {
+    title: 'Preciso de cuidador',
+    body: 'Plantao de ' + order.duration + 'h' + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
+    tag: 'pedido-' + order.id, url: '/?abrir=pedidos', kind: 'order', orderId: order.id,
+  }, { urgency: 'high', ttl: 3600 });
+}
+
 function asaasRequest(method, apiPath, payload, apiKey) {
   return new Promise((resolve, reject) => {
     const url = new URL(ASAAS_BASE + apiPath);
@@ -207,6 +274,8 @@ function seedData() {
     checklists: {}, // userId -> [{id, text, done}]
     primeEntries: [], // {id,userId,category,data,createdAt}
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
+    pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
+    vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
 }
@@ -390,22 +459,22 @@ function saoPauloParts(ms) {
 function shiftTimeLockError(date, duration, shift, ms) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return 'escolha a data do plantão';
   const now = saoPauloParts(ms == null ? nowMs() : ms);
-  if (date < now.date) return '⚠️ ATENÇÃO: Essa data já passou. Escolha a data de HOJE ou de AMANHÃ para pedir o seu plantão.';
+  if (date < now.date) return '📅 Essa data já passou — escolha hoje ou amanhã.';
   if (date > now.date) return null; // datas futuras livres
   // Hoje: trava pelo horário de início fixo.
   if (Number(duration) === 24) {
     if (now.minutes >= 7 * 60) return now.minutes >= 19 * 60
-      ? '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.'
-      : '⚠️ ATENÇÃO: Hoje já passou das 7 da manhã. O plantão de 24 horas de hoje já começou, então não pode mais ser pedido para hoje. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer 24 horas, escolha AMANHÃ na data.';
+      ? '🌙 Os plantões de hoje já começaram — escolha amanhã na data.'
+      : '🌙 Hoje só plantão da NOITE (19h–07h) — 24h, só amanhã.';
     return null;
   }
   if (shift === 'day' && now.minutes >= 7 * 60) {
     return now.minutes >= 19 * 60
-      ? '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.'
-      : '⚠️ ATENÇÃO: Hoje já passou das 7 da manhã. O plantão do DIA de hoje não pode mais ser pedido. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer plantão do dia, escolha AMANHÃ na data.';
+      ? '🌙 Os plantões de hoje já começaram — escolha amanhã na data.'
+      : '🌙 Hoje só plantão da NOITE (19h–07h) — o do dia, só amanhã.';
   }
   if (shift === 'night' && now.minutes >= 19 * 60) {
-    return '⚠️ ATENÇÃO: Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.';
+    return '🌙 Os plantões de hoje já começaram — escolha amanhã na data.';
   }
   return null;
 }
@@ -604,6 +673,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 function serveStatic(req, res, pathname) {
@@ -623,7 +693,9 @@ function serveStatic(req, res, pathname) {
       }
       return sendErr(res, 404, 'not found');
     }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
+    if (rel === 'sw.js' || rel === 'app.js' || rel === 'index.html') headers['Cache-Control'] = 'no-cache';
+    res.writeHead(200, headers);
     res.end(data);
   });
 }
@@ -747,7 +819,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null });
+    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -787,6 +859,41 @@ async function handleApi(req, res, pathname, body) {
     // No save here: certReview blocking is derived on every read, and saving
     // on every /me would keep the free database awake.
     return sendJson(res, 200, { user: sanitizeUser(u) });
+  }
+  // ---- Web Push: inscricao do aparelho (por usuario logado) ----------------
+  if (method === 'GET' && pathname === '/api/push/key') {
+    const u = needAuth(); if (!u) return;
+    const v = ensureVapid();
+    return sendJson(res, 200, { publicKey: v ? v.publicKey : null, ativo: !!v,
+      inscritos: (db.pushSubs || []).filter(x => x.userId === u.id).length });
+  }
+  if (method === 'POST' && pathname === '/api/push/subscribe') {
+    const u = needAuth(); if (!u) return;
+    const sub = body && body.subscription;
+    if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
+      return sendErr(res, 400, 'inscricao de notificacao invalida');
+    }
+    db.pushSubs = db.pushSubs || [];
+    const existing = db.pushSubs.find(x => x.subscription && x.subscription.endpoint === sub.endpoint);
+    if (existing) { existing.userId = u.id; existing.subscription = sub; existing.ua = String(req.headers['user-agent'] || '').slice(0, 200); }
+    else db.pushSubs.push({ id: nextId('push'), userId: u.id, subscription: sub, createdAt: Date.now(), ua: String(req.headers['user-agent'] || '').slice(0, 200) });
+    await saveDb();
+    return sendJson(res, 201, { ok: true, inscritos: db.pushSubs.filter(x => x.userId === u.id).length });
+  }
+  if (method === 'POST' && pathname === '/api/push/unsubscribe') {
+    const u = needAuth(); if (!u) return;
+    const endpoint = body && body.endpoint;
+    db.pushSubs = (db.pushSubs || []).filter(x => !(x.userId === u.id && (!endpoint || (x.subscription && x.subscription.endpoint === endpoint))));
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (method === 'POST' && pathname === '/api/push/test') {
+    const u = needAuth(); if (!u) return;
+    const r = await sendPushToUsers([u.id], {
+      title: 'CuidaGo', body: 'Notificacao de teste: alerta fora do app funcionando neste aparelho.',
+      tag: 'teste-' + Date.now(), url: '/', kind: 'test',
+    }, { urgency: 'high', ttl: 300 });
+    return sendJson(res, 200, { ok: r.sent > 0, ...r });
   }
   if (method === 'POST' && pathname === '/api/me/photo') {
     const u = needAuth(); if (!u) return;
@@ -863,6 +970,9 @@ async function handleApi(req, res, pathname, body) {
     const alert = { id: nextId('al'), title, message, createdAt: Date.now() };
     db.alerts.push(alert);
     await saveDb();
+    sendPushToUsers(db.users.filter(x => x.role === 'caregiver').map(x => x.id), {
+      title: title, body: message, tag: 'alerta-' + alert.id, url: '/', kind: 'alert',
+    }, { urgency: 'high', ttl: 86400 });
     return sendJson(res, 201, alert);
   }
 
@@ -1030,7 +1140,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
@@ -1051,6 +1161,20 @@ async function handleApi(req, res, pathname, body) {
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
     const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
     if (lockErr) return sendErr(res, 400, lockErr);
+    // Horario de chegada opcional DENTRO do turno fixo (primeiras 6h).
+    // Plantao e fixo por seguranca: chegando depois, sai no fim do turno
+    // (19h no dia, 07h na noite/24h) — nunca estica p/ madrugada.
+    const startHour = shiftNorm === 'night' ? 19 : 7;
+    const endLabel = shiftNorm === 'night' ? '07h' : (Number(duration) === 24 ? '07h do dia seguinte' : '19h');
+    let arrival = null;
+    if (arrivalTime) {
+      const mArr = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(arrivalTime));
+      if (!mArr) return sendErr(res, 400, 'horário de chegada inválido');
+      const mins = Number(mArr[1]) * 60 + Number(mArr[2]);
+      const rel = ((mins - startHour * 60) % 1440 + 1440) % 1440;
+      if (rel > 6 * 60) return sendErr(res, 400, 'A chegada precisa ser dentro do turno (das ' + startHour + 'h até 6 horas depois). O plantão é fixo e termina às ' + endLabel + '.');
+      arrival = String(arrivalTime);
+    }
     // Server computes the price; any client-sent total is ignored.
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
@@ -1063,7 +1187,7 @@ async function handleApi(req, res, pathname, body) {
     const geo = hospitalGeo || clientGeo || await geocode(addressString(addr));
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
-      duration: Number(duration), shift: shiftNorm, date, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
+      duration: Number(duration), shift: shiftNorm, date, arrivalTime: arrival, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
       elder: elder || {}, total, split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'pending',
@@ -1075,6 +1199,7 @@ async function handleApi(req, res, pathname, body) {
     };
     db.orders.push(order);
     await saveDb();
+    pushNewOrder(order);
     return sendJson(res, 201, orderView(order, u));
   }
 
@@ -1125,6 +1250,11 @@ async function handleApi(req, res, pathname, body) {
         catch (e) { order.paymentError = 'Cobrança não gerada: ' + e.message; }
       }
       await saveDb();
+      sendPushToUsers([order.familyId], {
+        title: 'Cuidador a caminho',
+        body: (u.name || 'Um(a) cuidador(a)') + ' aceitou o plantao. Toque para acompanhar.',
+        tag: 'aceite-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'accepted', orderId: order.id,
+      }, { urgency: 'high', ttl: 3600 });
       return sendJson(res, 200, orderView(order, u));
     }
 
@@ -1227,7 +1357,7 @@ async function handleApi(req, res, pathname, body) {
         // cuidador. Quem saiu não pode pegar o próprio substituto.
         substitute = {
           id: nextId('o'), familyId: order.familyId, caregiverId: null, place: order.place,
-          duration: order.duration, shift: order.shift, date: saoPauloParts(now).date,
+          duration: order.duration, shift: order.shift, date: saoPauloParts(now).date, arrivalTime: order.arrivalTime || null,
           windowLabel: order.windowLabel, level: order.level,
           address: order.address, hospital: order.hospital, elder: order.elder,
           total: order.total, split: { ...order.split },
@@ -1260,6 +1390,7 @@ async function handleApi(req, res, pathname, body) {
         db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
       }
       await saveDb();
+      if (substitute) pushNewOrder(substitute);
       const view = orderView(order, u);
       if (substitute) view.substituteOrder = orderView(substitute, u);
       return sendJson(res, 200, view);
@@ -1295,6 +1426,11 @@ async function handleApi(req, res, pathname, body) {
       db.sosAlerts.push(alert);
       db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: '🚨 SOS FAMÍLIA: ' + types[type] + (description ? ' — ' + description : ''), kind: 'sos', data: alert, createdAt: Date.now() });
       await saveDb();
+      sendPushToUsers([order.familyId], {
+        title: 'SOS FAMILIA: ' + types[type],
+        body: (alert.elderName ? alert.elderName + ' — ' : '') + (description || types[type]) + '. Toque para abrir a tela de emergencia.',
+        tag: 'sos-' + alert.id, url: '/?abrir=sos', kind: 'sos', orderId: order.id, requireInteraction: true,
+      }, { urgency: 'high', ttl: 3600 });
       return sendJson(res, 201, { ok: true, alert, message: 'Alerta de emergência enviado. O celular da família está tocando o alarme até ela confirmar que viu, com a faixa vermelha na tela e a mensagem no chat do plantão. Aguarde o retorno da família aqui no aplicativo. Se houver risco de vida, ligue 192 (SAMU).' });
     }
 
@@ -1410,6 +1546,7 @@ const server = http.createServer(async (req, res) => {
 
 initDb()
   .then((where) => {
+    ensureVapid();
     server.listen(PORT, () => {
       console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);
     });

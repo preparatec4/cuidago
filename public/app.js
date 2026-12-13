@@ -17,7 +17,7 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [] },
-  orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix' },
+  orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '' },
   orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
@@ -34,6 +34,7 @@ const A = {
   lastGps: null,
   gpsDist: null,
   managerSetupNeeded: false,
+  pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
 };
 
 /* ---------- helpers ---------- */
@@ -231,7 +232,7 @@ async function afterLogin(data){
   A.user = data.user;
   A.screen = 'app'; A.tab = 'home'; A.err=''; A.msg='';
   await loadCommon();
-  startPolling();
+  startPolling(); initPush().then(()=>render());
   render();
 }
 A.submitLogin = async function(ev){
@@ -428,7 +429,7 @@ function viewFamily(){
 function activeOrders(){ return A.mine.filter(o=>['pending','accepted','arrived','in_progress'].includes(o.status)); }
 function viewFamilyHome(){
   const act = activeOrders();
-  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}<button class="btn btn-red" onclick="unlockAudio();A.msg='Alarme de emergência ativado neste aparelho.';render()">🔊 Ativar alarme de emergência</button>${adsStrip()}`;
+  let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}${banner()}${pushBannerHtml()}<button class="btn btn-red" onclick="unlockAudio();A.msg='Alarme de emergência ativado neste aparelho.';render()">🔊 Ativar alarme de emergência</button>${adsStrip()}`;
   h += `<h2>Pedidos ativos</h2>`;
   if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Pedir cuidador</b> abaixo para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
@@ -442,7 +443,7 @@ function orderCard(o, clickable){
   return `<div class="order-card" ${click} ${style}>
     <h3>${placeLabel(o.place)} ${o.level? '· '+levelLabel(o.level):''} · ${o.duration}h ${statusPill(o.status)}</h3>
     <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')} · ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
-    <div class="meta">📅 ${dt(o.createdAt)} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
+    <div class="meta">📅 ${o.date?esc(o.date.split('-').reverse().join('/')):dt(o.createdAt)} · ${esc(o.windowLabel||(o.duration+'h'))}${o.arrivalTime?' · chegada '+esc(o.arrivalTime.replace(':00','h')):''} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
     <div class="price-big">${BRL(o.total)}</div>
   </div>`;
 }
@@ -474,18 +475,15 @@ function shiftAvailability(dateStr){
   const livre = { day:true, night:true, h24:true, today:now.date, title:'', note:'', reasons:{ day:'', night:'', h24:'' } };
   if (!dateStr) return livre;
   if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date,
-    title:'⚠️ ATENÇÃO: essa data já passou',
-    note:'Escolha a data de HOJE ou de AMANHÃ para pedir o seu plantão.',
-    reasons:{ day:'essa data já passou', night:'essa data já passou', h24:'essa data já passou' } };
+    title:'', note:'📅 Essa data já passou — escolha hoje ou amanhã.',
+    reasons:{ day:'data passada', night:'data passada', h24:'data passada' } };
   if (dateStr > now.date) return livre;
   if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date,
-    title:'⚠️ ATENÇÃO: hoje não dá mais para pedir',
-    note:'Hoje já passou das 7 da noite. Os plantões de hoje já começaram, então hoje não dá mais para pedir. Escolha AMANHÃ na data para pedir o seu plantão.',
-    reasons:{ day:'hoje já começou — só amanhã', night:'hoje já começou — só amanhã', h24:'hoje já começou — só amanhã' } };
+    title:'', note:'🌙 Os plantões de hoje já começaram — escolha amanhã na data.',
+    reasons:{ day:'só amanhã', night:'só amanhã', h24:'só amanhã' } };
   if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date,
-    title:'⚠️ ATENÇÃO: hoje só dá o plantão da NOITE',
-    note:'Hoje já passou das 7 da manhã. O plantão do DIA de hoje não pode mais ser pedido. Hoje só dá o plantão da NOITE, que começa às 7 da noite. Se quer plantão do dia, escolha AMANHÃ na data.',
-    reasons:{ day:'hoje já passou das 7 da manhã — só amanhã', night:'', h24:'hoje já passou das 7 da manhã — só amanhã' } };
+    title:'', note:'🌙 Hoje só plantão da NOITE (19h–07h) — o do dia, só amanhã.',
+    reasons:{ day:'só amanhã', night:'', h24:'só amanhã' } };
   return livre;
 }
 const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
@@ -498,49 +496,59 @@ function orderError(msg){
   if (box) { box.textContent = msg; box.scrollIntoView({behavior:'smooth', block:'center'}); }
 }
 function viewOrderForm(){
-  const f = A.orderForm, s = A.settings;
-  let h = `<h1>Pedir cuidador</h1>${banner()}`;
-  h += `<div class="seg" role="tablist">
-    <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">Em casa</button>
-    <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">Hospital</button>
-  </div>`;
-  // Sem data escolhida, vale hoje — assim o aviso de trava já aparece na tela,
-  // sem a pessoa precisar tocar em nada.
+  const f = A.orderForm;
   const effDate = f.date || A.orderFields['of-date'] || saoPauloNow().date;
   const av = shiftAvailability(effDate);
-  // Ajusta seleção que ficou travada pela hora (ex.: hoje depois das 07:00).
   if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
-  h += `<label>Data do plantão</label><input type="date" id="of-date" required min="${av.today}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
-  ${av.note ? `<div class="shift-lock-notice" role="alert"><div class="shift-lock-title">${esc(av.title)}</div><p>${esc(av.note)}</p></div>` : ''}
-  <label>Duração do plantão</label>
-  <div class="seg seg-shift">
-    <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
-    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled'} onclick="A.setDuration(24)"><span>24 horas${av.h24?'':' 🔒'}</span>${av.reasons.h24?`<small class="lock-reason">${esc(av.reasons.h24)}</small>`:''}</button>
+  const price = f.place==='hospital' ? priceFor('hospital', null, f.duration)
+    : (f.level ? priceFor('home', f.level, f.duration) : null);
+  const shiftLabel = f.duration===24 ? '24h · 07h–07h' : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
+  let h = `<h1>Pedir cuidador</h1>${banner()}`;
+  // 1) Data (+ faixa discreta da trava, uma linha só)
+  h += `<label>📅 Data do plantão</label>
+  <input type="date" id="of-date" required min="${av.today}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  ${av.note ? `<div class="shift-lock-bar" role="status">${esc(av.note)}</div>` : ''}`;
+  // 2) Local
+  h += `<label>Onde vai ser?</label><div class="seg" role="tablist">
+    <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">🏠 Em casa</button>
+    <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">🏥 Hospital</button>
   </div>`;
-  if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg seg-shift">
-    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Plantão do DIA (7 da manhã até 7 da noite)${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
-    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Plantão da NOITE (7 da noite até 7 da manhã)${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>
-    <p class="small muted">Plantão do DIA: das 7 da manhã até as 7 da noite. Plantão da NOITE: das 7 da noite até as 7 da manhã. O plantão da noite custa um pouco mais.</p>`;
-  else h += `<p class="small muted">Plantão de 24 horas: começa às 7 da manhã e termina às 7 da manhã do dia seguinte. Preço fixo.</p>`;
+  // 3) Nivel (casa) ou hospital
   if (f.place==='home') {
-    const levels = [['independente','Independente','Consegue se virar sozinho(a) na maior parte do tempo; precisa de companhia, ajuda leve e supervisão.'],['semi','Semi-dependente','Precisa de ajuda para banho, vestir-se, andar ou se alimentar em parte do dia.'],['dependente','Dependente','Precisa de ajuda total: banho, alimentação, locomoção e cuidados constantes.']];
-    h += `<label>Como está o(a) idoso(a)? Toque em uma opção:</label><div class="levels">` + levels.map(([k,t,d])=>{
+    const levels = [['independente','Independente','Se vira sozinho(a); companhia e ajuda leve.'],['semi','Semi-dependente','Ajuda para banho, vestir, andar ou comer.'],['dependente','Dependente','Ajuda total e cuidados constantes.']];
+    h += `<label>Como está o(a) idoso(a)?</label><div class="levels">` + levels.map(([k,t,d])=>{
       const p = priceFor('home', k, f.duration);
-      return `<button type="button" class="level-card ${f.level===k?'sel':''}" onclick="A.setLevel('${k}')"><h3>${t}</h3><p>${d}</p><span class="price">${p!=null?BRL(p)+' · '+f.duration+'h':'—'}</span></button>`;
+      return `<button type="button" class="level-card ${f.level===k?'sel':''}" onclick="A.setLevel('${k}')"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${p!=null?BRL(p):'—'}</span></button>`;
     }).join('') + `</div>`;
   } else {
-    const p = priceFor('hospital', null, f.duration);
-    h += `<div class="card"><h3>Plantão no hospital</h3><p class="muted">No hospital o valor é fixo — há uma equipe no local e não há níveis de dependência.</p><div class="price-big">${p!=null?BRL(p)+' · '+f.duration+'h':'—'}</div></div>
-    <label>Nome do hospital</label><input id="of-hosp-name" required placeholder="Ex.: Hospital Santa Rita" value="${ofVal('of-hosp-name')}" oninput="A.hospitalInput(this.value)" autocomplete="off">
+    h += `<label>Nome do hospital</label><input id="of-hosp-name" required placeholder="Ex.: Hospital Santa Rita" value="${ofVal('of-hosp-name')}" oninput="A.hospitalInput(this.value)" autocomplete="off">
     <div id="hosp-results">${A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')}</div>
     <div id="hosp-note" class="small" style="color:var(--green,#15803d)">${esc(A.hospitalNote||'')}</div>
-    <p class="small muted">Digite o nome do hospital que o endereço aparece automático — não precisa preencher o endereço.</p>
     <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica" value="${ofVal('of-hosp-sector')}"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar" value="${ofVal('of-hosp-floor')}"></div></div>
     <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305" value="${ofVal('of-hosp-bed')}">`;
   }
+  // 4) Duracao / turno (travados discretos)
+  h += `<label>Duração</label><div class="seg seg-shift">
+    <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
+    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled'} onclick="A.setDuration(24)"><span>24 horas${av.h24?'':' 🔒'}</span>${av.reasons.h24?`<small class="lock-reason">${esc(av.reasons.h24)}</small>`:''}</button>
+  </div>`;
+  if (f.duration===12) h += `<label>Turno</label><div class="seg seg-shift">
+    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Dia · 07h–19h${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
+    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Noite · 19h–07h${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>`;
+  // 4b) Chegada dentro do turno fixo + explicacao curta (seguranca)
+  const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
+  const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
+  const arrivalOpts = [''].concat([1,2,3,4,5,6].map(i => String((startH+i)%24).padStart(2,'0')+':00'));
+  if (!arrivalOpts.includes(f.arrival||'')) f.arrival='';
+  const chegadaTxt = f.arrival ? f.arrival.replace(':00','h') : (startH+'h');
+  h += `<label>Horário de chegada da cuidadora</label>
+  <select id="of-arrival" onchange="captureOrderFields();A.orderForm.arrival=this.value;render()">
+    ${arrivalOpts.map(o=>`<option value="${o}" ${((f.arrival||'')===o)?'selected':''}>${o?o.replace(':00','h'):'No início do plantão ('+startH+'h)'}</option>`).join('')}
+  </select>
+  <div class="shift-info">🕐 <b>Plantão fixo${f.duration===12?' de 12h':''}:</b> ${f.duration===24?'07h até 07h do dia seguinte':(f.shift==='night'?'noite, 19h até 07h':'dia, 07h até 19h')}. É por segurança — ninguém sai de madrugada fora do horário.${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> (fim do plantão), não estica depois.`:''}</div>`;
+  // 5) Endereco
   h += `<h2>Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do hospital'}</h2>
-  <p class="small muted">${f.place==='hospital' ? 'Endereço preenchido automático pelo nome do hospital. Confira e corrija se precisar.' : 'Digite o endereço onde o(a) cuidador(a) deve ir — não usamos só o GPS, pois quem pede pode não estar no local.'}</p>
   <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
   <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro" value="${ofVal('of-neighborhood')}"></div></div>
   <label>Cidade</label><input id="of-city" required value="${ofVal('of-city')}" placeholder="Contagem">
@@ -549,20 +557,20 @@ function viewOrderForm(){
   <h2>Quem vai receber o cuidado</h2>
   <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria" value="${ofVal('of-elder-name')}">
   <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78" value="${ofVal('of-elder-age')}"></div></div>
-  <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h, prefere banho de manhã…">${ofVal('of-elder-notes')}</textarea>
+  <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h…">${ofVal('of-elder-notes')}</textarea>
   <h2>Pagamento</h2>
   <div class="seg">
     <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
     <button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button>
   </div>
-  <p class="small muted">Não aceitamos dinheiro em espécie.</p>
   ${moneyNote}
-  <div class="sticky-cta"><button class="btn btn-red" onclick="A.submitOrder()">Pedir cuidador agora${f.place==='home' && f.level ? ' · ' + BRL(priceFor('home', f.level, f.duration)) : f.place==='hospital' ? ' · ' + BRL(priceFor('hospital', null, f.duration)) : ''}</button></div>`;
+  <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(price):'Escolha o nível'}</b></div>
+  <button class="btn btn-red" onclick="A.submitOrder()">Pedir cuidador agora${price!=null?' · '+BRL(price):''}</button>`;
   return h;
 }
 A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
-A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; render(); };
-A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; render(); };
+A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; render(); };
+A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
 A.setLevel = function(l){ captureOrderFields(); A.orderForm.level=l; render(); };
 A.setPay = function(m){ captureOrderFields(); A.orderForm.paymentMethod=m; render(); };
 A.useMyLocation = function(){
@@ -635,7 +643,7 @@ A.submitOrder = async function(){
     return orderError('Preencha o endereço completo onde o(a) cuidador(a) deve ir: rua, número, bairro e cidade.');
   }
   if (!elderName) return orderError('Informe o nome do(a) idoso(a).');
-  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: val('of-date') || f.date, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod };
+  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: val('of-date') || f.date, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.arrival || undefined };
   if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
   const geo = f.place==='hospital' ? A.hospitalGeo : A.lastGps;
   if (geo) { body.lat = geo.lat; body.lng = geo.lng; }
@@ -740,6 +748,7 @@ function viewCaregiverHome(){
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber pedidos</h3><p class="muted small" style="margin:2px 0 0">${online ? 'Você está ONLINE e pode receber pedidos.' : 'Você está OFFLINE — ative para receber pedidos.'}</p></div>
   <label class="toggle"><input type="checkbox" ${online?'checked':''} ${blocked?'disabled':''} onchange="A.setOnline(this.checked)"><span class="slider"></span></label></div>
   ${blocked ? '<p class="small" style="color:var(--red-dark)">Conta bloqueada — não é possível ficar online.</p>' : ''}</div>`;
+  h += pushBannerHtml();
   if (A.alerts && A.alerts.length) {
     h += `<h2>Avisos da Gestora</h2>` + A.alerts.map(a=>`<div class="card red"><b>${esc(a.title)}</b><p>${esc(a.message)}</p><div class="small muted">${dt(a.createdAt)}</div></div>`).join('');
   }
@@ -1273,6 +1282,93 @@ A.certReview = async function(userId, decision){
   catch(e){ A.err=e.message; render(); }
 };
 
+
+/* ---------- Web Push: alerta fora do app ----------
+   Pedido novo / SOS chegam como notificacao do celular mesmo com o app
+   fechado (Android Chrome; iPhone: adicionar a tela inicial, iOS 16.4+).
+   O navegador nao abre tela sozinho por cima de outros apps nem fura o
+   silencioso — isso so no app instalado da Play Store. Tocar na notificacao
+   abre o CuidaGo na tela certa (?abrir=...). */
+function pushSupported(){ return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+function urlB64ToUint8(base64){
+  const pad = '='.repeat((4 - base64.length % 4) % 4);
+  const raw = atob((base64 + pad).replace(/-/g,'+').replace(/_/g,'/'));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+async function registerSW(){
+  if (!('serviceWorker' in navigator)) return null;
+  try { return await navigator.serviceWorker.register('/sw.js'); } catch(e){ return null; }
+}
+async function subscribePush(){
+  const reg = await registerSW();
+  if (!reg || !pushSupported()) { A.pushState='unsupported'; return false; }
+  const { publicKey } = await api('GET','/push/key');
+  if (!publicKey) { A.pushState='unsupported'; return false; }
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:urlB64ToUint8(publicKey) });
+  await api('POST','/push/subscribe',{ subscription: sub.toJSON() });
+  A.pushState='subscribed';
+  return true;
+}
+A.enablePush = async function(){
+  unlockAudio();
+  if (!pushSupported()) {
+    A.err = /iPhone|iPad/i.test(navigator.userAgent)
+      ? 'No iPhone, adicione o CuidaGo à tela inicial (Compartilhar → Adicionar à Tela de Início) e abra por lá para ativar os alertas.'
+      : 'Este navegador não suporta alerta fora do app. Use o Chrome no Android.';
+    render(); return;
+  }
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { A.pushState='denied'; A.err='Permissão de notificação negada. Ative nas configurações do navegador para receber alertas fora do app.'; render(); return; }
+    await subscribePush();
+    A.msg='Alertas fora do app ativados neste aparelho. Você recebe pedido novo e SOS mesmo com o app fechado.';
+  } catch(e){ A.err='Não foi possível ativar os alertas: ' + e.message; }
+  render();
+};
+A.testPush = async function(){
+  try {
+    const r = await api('POST','/push/test');
+    A.msg = r.sent ? 'Notificação de teste enviada — feche o app e veja se chega.' : 'Nenhum aparelho inscrito ainda. Toque em ativar alertas primeiro.';
+  } catch(e){ A.err=e.message; }
+  render();
+};
+function pushBannerHtml(){
+  if (!A.user || A.user.role==='manager') return '';
+  if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas fora do app <b>ativados</b> neste aparelho. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
+  if (A.pushState==='denied') return `<div class="push-bar">🔕 Notificações bloqueadas neste aparelho — ative nas configurações do navegador para receber ${A.user.role==='family'?'o SOS':'pedidos'} com o app fechado.</div>`;
+  return `<button class="btn btn-blue" onclick="A.enablePush()">🔔 Ativar alertas fora do app</button>
+  <p class="small muted" style="margin-top:-4px">${A.user.role==='family'
+    ? 'Receba o SOS da família como notificação do celular, mesmo com o app fechado.'
+    : 'Receba pedido novo como notificação do celular, mesmo com o app fechado — não precisa ficar com o app aberto.'}</p>`;
+}
+async function initPush(){
+  await registerSW();
+  if (!pushSupported()) { A.pushState='unsupported'; return; }
+  if (Notification.permission==='denied') { A.pushState='denied'; return; }
+  if (Notification.permission==='granted' && A.token) {
+    try { await subscribePush(); } catch(e){ A.pushState='granted'; }
+  } else A.pushState = Notification.permission;
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', async (e) => {
+    if (e.data && e.data.type==='push-resubscribe' && A.token) {
+      try { await api('POST','/push/subscribe',{ subscription:e.data.subscription }); A.pushState='subscribed'; } catch(err){}
+    }
+  });
+}
+function handleDeepLink(){
+  try {
+    const abrir = new URLSearchParams(location.search).get('abrir');
+    if (!abrir) return;
+    history.replaceState(null,'',location.pathname);
+    if (!A.user) return;
+    if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; }
+    else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; }
+    else if (abrir.startsWith('pedido:')) { const id=abrir.slice(7); if (id) { A.openOrder(id); return; } }
+  } catch(e){}
+}
+
 /* ---------- boot ---------- */
 window.A = A;
 A.render = render; // exposed for debugging / automated checks
@@ -1285,8 +1381,10 @@ A.render = render; // exposed for debugging / automated checks
       const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
       A.screen = 'app'; A.tab = 'home';
       await loadCommon();
-      startPolling();
+      startPolling(); initPush().then(()=>render());
     } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
   }
+  await initPush();
+  handleDeepLink();
   render();
 })();
