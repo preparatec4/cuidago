@@ -62,6 +62,13 @@ textarea{min-height:80px;resize:vertical}
 .seg{display:flex;background:#e9edf2;border-radius:12px;padding:4px;margin:10px 0}
 .seg button{flex:1;border:0;background:transparent;padding:10px;border-radius:9px;font-size:15px;font-weight:700;cursor:pointer;color:var(--muted)}
 .seg button.on{background:#fff;color:var(--blue-dark);box-shadow:0 1px 4px rgba(0,0,0,.15)}
+.seg button:disabled{opacity:.45;cursor:not-allowed;text-decoration:line-through}
+.emergency-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+.btn-emergency{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:0;border-radius:14px;padding:14px 8px;font-size:17px;font-weight:800;cursor:pointer;text-align:center;text-decoration:none;font-family:inherit;line-height:1.25}
+.btn-emergency b{font-size:26px}
+.btn-emergency span{font-size:12px;font-weight:600;opacity:.9}
+.btn-samu{background:var(--red);color:#fff}
+.btn-sos{background:#fff;color:var(--red-dark);border:2.5px solid var(--red)}
 .tabs2{display:flex;gap:8px;margin:10px 0}
 .tabs2 button{flex:1;border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:11px;font-size:15px;font-weight:700;cursor:pointer}
 .tabs2 button.on{border-color:var(--blue);background:var(--blue-soft);color:var(--blue-dark)}

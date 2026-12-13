@@ -451,6 +451,25 @@ function priceFor(place, level, dur, shift){
   const l = A.settings.home[level]; if (!l) return null;
   return l[key];
 }
+/* Trava de horário fixo (America/Sao_Paulo): diurno 07–19, noturno 19–07, 24h 07–07.
+   Hoje, depois das 07:00, diurno e 24h de hoje travam (só noturno);
+   depois das 19:00, tudo de hoje trava (só a partir de amanhã). */
+function saoPauloNow(){
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date());
+    const p={}; parts.forEach(x=>p[x.type]=x.value);
+    return { date: p.year+'-'+p.month+'-'+p.day, minutes: (Number(p.hour)%24)*60 + Number(p.minute) };
+  } catch(e){ const d=new Date(); return { date: d.toISOString().slice(0,10), minutes: d.getHours()*60+d.getMinutes() }; }
+}
+function shiftAvailability(dateStr){
+  const now = saoPauloNow();
+  if (!dateStr) return { day:true, night:true, h24:true, today:now.date, note:'' };
+  if (dateStr < now.date) return { day:false, night:false, h24:false, today:now.date, note:'Essa data já passou. Escolha hoje ou uma data futura.' };
+  if (dateStr > now.date) return { day:true, night:true, h24:true, today:now.date, note:'' };
+  if (now.minutes >= 19*60) return { day:false, night:false, h24:false, today:now.date, note:'Os plantões de hoje já começaram (diurno 07:00 e noturno 19:00). Escolha uma data a partir de amanhã.' };
+  if (now.minutes >= 7*60) return { day:false, night:true, h24:false, today:now.date, note:'O diurno e o 24h de hoje começam às 07:00 e já passaram. Para hoje, só o plantão noturno (19:00–07:00). Diurno e 24h, a partir de amanhã.' };
+  return { day:true, night:true, h24:true, today:now.date, note:'' };
+}
 const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes'];
 function captureOrderFields(){ OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; }); if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date']; }
 const ofVal = id => esc(A.orderFields[id] != null ? A.orderFields[id] : (id==='of-city' ? 'Contagem' : ''));
@@ -467,16 +486,21 @@ function viewOrderForm(){
     <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">Em casa</button>
     <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">Hospital</button>
   </div>`;
-  h += `<label>Data do plantão</label><input type="date" id="of-date" required value="${f.date||''}" onchange="A.orderForm.date=this.value">
+  const av = shiftAvailability(f.date || A.orderFields['of-date'] || '');
+  // Ajusta seleção que ficou travada pela hora (ex.: hoje depois das 07:00).
+  if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
+  if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
+  h += `<label>Data do plantão</label><input type="date" id="of-date" required min="${av.today}" value="${f.date||''}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  ${av.note ? `<p class="err">⏰ ${esc(av.note)}</p>` : ''}
   <label>Duração do plantão</label>
   <div class="seg">
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)">12 horas</button>
-    <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)">24 horas</button>
+    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled title="24h de hoje começa às 07:00 e já passou"'} onclick="A.setDuration(24)">24 horas${av.h24?'':' 🔒'}</button>
   </div>`;
   if (f.duration===12) h += `<label>Turno do plantão de 12h</label><div class="seg">
-    <button class="${f.shift==='day'?'on':''}" onclick="A.setShift('day')">☀️ Diurno 07:00–19:00</button>
-    <button class="${f.shift==='night'?'on':''}" onclick="A.setShift('night')">🌙 Noturno 19:00–07:00</button></div>
-    <p class="small muted">O plantão noturno tem valor maior que o diurno.</p>`;
+    <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled title="Diurno de hoje começa às 07:00 e já passou"'} onclick="A.setShift('day')">☀️ Diurno 07:00–19:00${av.day?'':' 🔒'}</button>
+    <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled title="Noturno de hoje começa às 19:00 e já passou"'} onclick="A.setShift('night')">🌙 Noturno 19:00–07:00${av.night?'':' 🔒'}</button></div>
+    <p class="small muted">Horários fixos: diurno 07:00–19:00, noturno 19:00–07:00. O plantão noturno tem valor maior que o diurno.</p>`;
   else h += `<p class="small muted">Plantão de 24h: 07:00 até 07:00 do dia seguinte, preço fixo.</p>`;
   if (f.place==='home') {
     const levels = [['independente','Independente','Consegue se virar sozinho(a) na maior parte do tempo; precisa de companhia, ajuda leve e supervisão.'],['semi','Semi-dependente','Precisa de ajuda para banho, vestir-se, andar ou se alimentar em parte do dia.'],['dependente','Dependente','Precisa de ajuda total: banho, alimentação, locomoção e cuidados constantes.']];
@@ -566,6 +590,11 @@ A.submitOrder = async function(){
   let street=val('of-street'), number=val('of-number'), neighborhood=val('of-neighborhood'), city=val('of-city');
   const elderName=val('of-elder-name');
   if (!val('of-date') && !f.date) return orderError('Escolha a data do plantão.');
+  const avSubmit = shiftAvailability(val('of-date') || f.date);
+  if ((f.duration===24 && !avSubmit.h24) || (f.duration===12 && f.shift==='day' && !avSubmit.day) || (f.duration===12 && f.shift==='night' && !avSubmit.night)) {
+    render();
+    return orderError(avSubmit.note || 'Esse horário de plantão já passou para a data escolhida. Escolha outro turno ou outra data.');
+  }
   if (f.place==='home' && !f.level) return orderError('Escolha o nível de dependência do(a) idoso(a): Independente, Semi-dependente ou Dependente.');
   if (f.place==='hospital') {
     const hName = val('of-hosp-name');
@@ -907,6 +936,10 @@ function viewOrderDetail(){
   }
   // caregiver actions
   if (isCaregiver && active) {
+    if (['arrived','in_progress'].includes(o.status)) h += `<div class="emergency-row">
+      <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
+      <button type="button" class="btn-emergency btn-sos" onclick="document.getElementById('sos-box').scrollIntoView({behavior:'smooth',block:'center'})">🚨 SOS Família<span>avisar a família</span></button>
+    </div>`;
     if (o.status === 'accepted') {
       h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço. Ao chegar, confirme abaixo.</p>
       <button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button></div>`;
@@ -924,7 +957,10 @@ function viewOrderDetail(){
       h += `<div class="card"><h3>⏹️ Encerrar plantão</h3>
       <p class="muted small">Término exato: <b>${hm(o.endsAt)}</b> · falta <b data-countdown="${endMs}">--:--:--</b></p>
       ${locked ? `<button class="btn btn-red" onclick="A.showEarlyEnd()">Encerrar antes do horário (com motivo)</button>` : `<button class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar plantão</button>`}
-      <div id="early-end-box" class="hidden"><label>Motivo do encerramento antecipado (obrigatório)</label><textarea id="early-reason" placeholder="Ex.: família pediu para encerrar mais cedo…"></textarea><button class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value)">Confirmar encerramento antecipado</button></div></div>`;
+      <div id="early-end-box" class="hidden"><label>Motivo do encerramento antecipado (obrigatório)</label><textarea id="early-reason" placeholder="Ex.: família pediu para encerrar mais cedo…"></textarea>
+      <label style="display:block;margin:8px 0"><input type="checkbox" id="early-not-alone" style="width:auto;margin-right:8px">Confirmo que o(a) idoso(a) <b>não está sozinho(a)</b></label>
+      <p class="small muted">Ao encerrar antes do horário, a Gestora avalia o motivo, o app cria um pedido substituto imediato e o valor do plantão vai para o próximo cuidador. Você recebe só a taxa de saída.</p>
+      <button class="btn btn-red" onclick="A.endShift('${o.id}', document.getElementById('early-reason').value, document.getElementById('early-not-alone').checked)">Confirmar encerramento antecipado</button></div></div>`;
       h += `<div class="card"><h3>🩺 Registrar sinais vitais</h3>
       <div class="row"><div><label>Pressão</label><input id="v-pressao" placeholder="120/80"></div><div><label>Freq. cardíaca</label><input id="v-fc" inputmode="numeric" placeholder="72"></div></div>
       <div class="row"><div><label>Temperatura °C</label><input id="v-temp" inputmode="decimal" placeholder="36,5"></div><div><label>Saturação %</label><input id="v-sat" inputmode="numeric" placeholder="98"></div></div>
@@ -939,7 +975,7 @@ function viewOrderDetail(){
       <label>Ocorrências</label><input id="r-ocor" placeholder="Algo fora do normal?">
       <button class="btn btn-blue" onclick="A.sendReport('${o.id}')">Enviar relatório</button></div>`;
     }
-    if (['arrived','in_progress'].includes(o.status)) h += `<div class="card red"><h3>🚨 SOS Família</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone.</p>
+    if (['arrived','in_progress'].includes(o.status)) h += `<div class="card red" id="sos-box"><h3>🚨 SOS Família</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone.</p>
     <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosType='${t}';render()">${l}</button>`).join('')}</div>
     ${(A.sosType==='outro')?'<label>Descreva a emergência</label><input id="sos-desc" placeholder="Ex.: desmaiou no banheiro">':''}
     <button class="btn btn-red" onclick="A.sendSos('${o.id}')">🚨 Enviar SOS para a família</button>
@@ -997,11 +1033,13 @@ A.startShift = async function(id){
   }, ()=>{ A.err='Ative o GPS para iniciar o plantão.'; render(); }, {enableHighAccuracy:true, timeout:10000});
 };
 A.showEarlyEnd = function(){ const b = $('#early-end-box'); if (b) b.classList.remove('hidden'); };
-A.endShift = async function(id, reason){
+A.endShift = async function(id, reason, elderNotAlone){
   reason = (reason||'').trim();
   const o = A.currentOrder;
-  if (o && o.endsAt && Date.now() < new Date(o.endsAt).getTime() && !reason) { A.err='Para encerrar antes do horário, escreva o motivo.'; render(); return; }
-  try { const res = await api('POST','/orders/'+id+'/end', reason?{reason}:{}); A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg='Plantão encerrado. Valor liberado na carteira.'; render(); }
+  const early = o && o.endsAt && Date.now() < new Date(o.endsAt).getTime();
+  if (early && !reason) { A.err='Para encerrar antes do horário, escreva o motivo.'; render(); return; }
+  if (early && !elderNotAlone) { A.err='Confirme que o(a) idoso(a) não está sozinho(a) para encerrar antes do horário.'; render(); return; }
+  try { const res = await api('POST','/orders/'+id+'/end', early?{reason, elderNotAlone:true}:{}); A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = res.substituteOrder ? 'Plantão encerrado. Pedido substituto imediato criado — o valor do plantão vai para o próximo cuidador e a Gestora vai avaliar o motivo.' : 'Plantão encerrado. Valor liberado na carteira.'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.sendVitals = async function(id){

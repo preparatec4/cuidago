@@ -144,6 +144,52 @@ function authUser(req) {
   return findUserById(s.userId);
 }
 
+// --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
+// Diurno 07–19, noturno 19–07, 24h 07–07. Se a data é HOJE e o horário de
+// início já passou, aquele plantão não pode mais ser pedido para hoje:
+// passou das 07:00 → só noturno hoje; passou das 19:00 → só a partir de amanhã.
+// CUIDAGO_NOW_OVERRIDE (ISO) existe só para teste local com horário simulado;
+// não é definido em produção.
+function nowMs() {
+  const o = process.env.CUIDAGO_NOW_OVERRIDE;
+  if (o) { const t = Date.parse(o); if (isFinite(t)) return t; }
+  return Date.now();
+}
+function saoPauloParts(ms) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }).formatToParts(new Date(ms));
+  const p = {};
+  for (const x of parts) p[x.type] = x.value;
+  const hour = Number(p.hour) % 24;
+  return {
+    date: `${p.year}-${p.month}-${p.day}`,
+    minutes: hour * 60 + Number(p.minute) + Number(p.second) / 60,
+  };
+}
+// Retorna mensagem de erro (pt-BR) ou null se o plantão pode ser pedido.
+function shiftTimeLockError(date, duration, shift, ms) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return 'escolha a data do plantão';
+  const now = saoPauloParts(ms == null ? nowMs() : ms);
+  if (date < now.date) return 'Essa data já passou. Escolha hoje ou uma data futura para o plantão.';
+  if (date > now.date) return null; // datas futuras livres
+  // Hoje: trava pelo horário de início fixo.
+  if (Number(duration) === 24) {
+    if (now.minutes >= 7 * 60) return 'O plantão de 24h de hoje começa às 07:00 e esse horário já passou. Para hoje, peça o plantão noturno (19:00–07:00) ou escolha 24h a partir de amanhã.';
+    return null;
+  }
+  if (shift === 'day' && now.minutes >= 7 * 60) {
+    return now.minutes >= 19 * 60
+      ? 'O plantão diurno de hoje (07:00–19:00) já passou e o noturno de hoje (19:00–07:00) também já começou. Escolha uma data a partir de amanhã.'
+      : 'O plantão diurno de hoje começa às 07:00 e esse horário já passou. Para hoje, só dá para pedir o plantão noturno (19:00–07:00). O diurno, só a partir de amanhã.';
+  }
+  if (shift === 'night' && now.minutes >= 19 * 60) {
+    return 'O plantão noturno de hoje começa às 19:00 e esse horário já passou. Escolha uma data a partir de amanhã.';
+  }
+  return null;
+}
+
 function computePrice(settings, place, duration, level, shift) {
   const key = duration === 24 ? 'h24' : (shift === 'night' ? 'night12' : 'day12');
   if (place === 'hospital') return settings.hospital[key];
@@ -747,6 +793,8 @@ async function handleApi(req, res, pathname, body) {
     if (!date) return sendErr(res, 400, 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'escolha plantão diurno (07:00–19:00) ou noturno (19:00–07:00)');
+    const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
+    if (lockErr) return sendErr(res, 400, lockErr);
     // Server computes the price; any client-sent total is ignored.
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
@@ -897,21 +945,64 @@ async function handleApi(req, res, pathname, body) {
       if (order.status !== 'in_progress') return sendErr(res, 409, 'plantão não está em andamento');
       const now = Date.now();
       const reason = body && body.reason ? String(body.reason).trim() : '';
-      if (now < order.endsAt && !reason) {
-        return sendErr(res, 403, 'O plantão só termina no horário previsto. Para encerrar antes, escreva o motivo.', { endsAt: order.endsAt });
+      const elderNotAlone = !!(body && (body.elderNotAlone === true || body.notAlone === true || body.confirmElderNotAlone === true));
+      const early = now < order.endsAt;
+      if (early && !reason) {
+        return sendErr(res, 403, 'O plantão só termina no horário previsto. Para encerrar antes, escreva o motivo do encerramento.', { endsAt: order.endsAt });
+      }
+      if (early && !elderNotAlone) {
+        return sendErr(res, 403, 'Para encerrar antes do horário, confirme que o(a) idoso(a) não está sozinho(a).', { endsAt: order.endsAt });
       }
       order.status = 'completed';
       order.completedAt = now;
-      if (now < order.endsAt) { order.endedEarly = true; order.earlyEndReason = reason; }
-      // Wallet split (in-app only, no real money).
       const manager = db.users.find(x => x.role === 'manager');
-      db.walletEntries.push(
-        { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: order.split.caregiver, status: 'available', createdAt: now },
-        { id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: order.split.manager, status: 'available', createdAt: now },
-      );
-      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
+      let substitute = null;
+      if (early) {
+        order.endedEarly = true;
+        order.earlyEndReason = reason;
+        order.elderNotAloneConfirmed = true;
+        // A Gestora avalia o encerramento (motivo registrado para conferência).
+        order.earlyEndReview = 'pendente_gestora';
+        // Pedido substituto IMEDIATO: mesmo plantão, valor cheio para o próximo
+        // cuidador. Quem saiu não pode pegar o próprio substituto.
+        substitute = {
+          id: nextId('o'), familyId: order.familyId, caregiverId: null, place: order.place,
+          duration: order.duration, shift: order.shift, date: saoPauloParts(now).date,
+          windowLabel: order.windowLabel, level: order.level,
+          address: order.address, hospital: order.hospital, elder: order.elder,
+          total: order.total, split: { ...order.split },
+          status: 'pending', isSubstitute: true, replacesOrderId: order.id,
+          lat: order.lat, lng: order.lng, geocoded: order.geocoded,
+          startedAtReal: null, endsAt: null, completedAt: null,
+          endedEarly: false, earlyEndReason: null,
+          paymentMethod: order.paymentMethod, refusedBy: [order.caregiverId], vitals: [], report: null,
+          ratings: {}, createdAt: now,
+        };
+        db.orders.push(substitute);
+        order.substituteOrderId = substitute.id;
+        // Quem saiu recebe só a taxa de saída (20% do valor do plantão);
+        // o valor cheio do plantão vai para o próximo cuidador no substituto.
+        const exitFee = round2(order.total * 0.20);
+        order.exitFee = exitFee;
+        db.walletEntries.push(
+          { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: exitFee, status: 'available', kind: 'exit_fee', createdAt: now },
+        );
+        db.messages.push(
+          { id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado antes do horário. Motivo: ' + reason + ' Confirmado que o(a) idoso(a) não está sozinho(a). Um pedido substituto imediato foi criado e o valor do plantão vai para o próximo cuidador.', kind: 'system', createdAt: now },
+          { id: nextId('m'), orderId: substitute.id, fromUserId: manager ? manager.id : 'manager', fromRole: 'manager', toUserId: manager ? manager.id : 'manager', text: 'Encerramento antecipado para avaliar: ' + (u.name || 'cuidador(a)') + ' encerrou o plantão. Motivo: ' + reason, kind: 'system', createdAt: now },
+        );
+      } else {
+        // Wallet split (in-app only, no real money).
+        db.walletEntries.push(
+          { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: order.split.caregiver, status: 'available', createdAt: now },
+          { id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: order.split.manager, status: 'available', createdAt: now },
+        );
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
+      }
       await saveDb();
-      return sendJson(res, 200, orderView(order, u));
+      const view = orderView(order, u);
+      if (substitute) view.substituteOrder = orderView(substitute, u);
+      return sendJson(res, 200, view);
     }
 
     if (method === 'POST' && action === 'rate') {
