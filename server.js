@@ -646,6 +646,12 @@ function rememberCaregiverLocation(user, loc) {
 // A renewal deadline that passed without a new certificate blocks the caregiver.
 // Derived on every read: mutate certReview to 'blocked' when expired.
 function refreshCertStatus(u) {
+  // Bruno 2026-12-14: documento enviado entra automático, sem OK da Gestora.
+  // 'pending' antigo vira aprovado na leitura; renovação/bloqueio continuam
+  // sendo decisão da Gestora.
+  if (u && u.role === 'caregiver' && u.certReview === 'pending') {
+    u.certReview = 'approved';
+  }
   if (u && u.role === 'caregiver' && u.certReview === 'renewal'
       && u.renewalDeadline && Date.now() > u.renewalDeadline) {
     u.certReview = 'blocked';
@@ -667,7 +673,7 @@ function findUserById(id) {
   return u ? refreshCertStatus(u) : null;
 }
 function findUserByEmail(email) {
-  const u = db.users.find(x => x.email && x.email.toLowerCase() === String(email).toLowerCase());
+  const u = db.users.find(x => !x.deletedAt && x.email && x.email.toLowerCase() === String(email).toLowerCase());
   return u ? refreshCertStatus(u) : null;
 }
 function findOrder(id) { return db.orders.find(o => o.id === id); }
@@ -678,7 +684,8 @@ function authUser(req) {
   if (!m) return null;
   const s = db.sessions.find(x => x.token === m[1]);
   if (!s) return null;
-  return findUserById(s.userId);
+  const u = findUserById(s.userId);
+  return u && !u.deletedAt ? u : null;
 }
 
 // --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
@@ -1056,7 +1063,7 @@ async function handleApi(req, res, pathname, body) {
       certPhoto: role === 'caregiver' ? certPhoto : null,
       backgroundCheck: parsedBackgroundCheck,
       lastLocation: null,
-      certReview: role === 'caregiver' ? 'pending' : null,
+      certReview: role === 'caregiver' ? 'approved' : null, // documentos obrigatórios enviados = entra automático, sem OK da Gestora
       renewalDeadline: null,
       documents: [],
       prime: { active: false, trialEndsAt: null, method: null },
@@ -1307,7 +1314,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.role !== 'caregiver') return sendErr(res, 403, 'somente cuidador(a)');
     if (!body || !body.photo) return sendErr(res, 400, 'foto do certificado obrigatória');
     u.certPhoto = body.photo;
-    u.certReview = 'pending';
+    u.certReview = 'approved'; // novo certificado também entra automático
     u.renewalDeadline = null;
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
@@ -1372,7 +1379,7 @@ async function handleApi(req, res, pathname, body) {
     const alert = { id: nextId('al'), title, message, createdAt: Date.now() };
     db.alerts.push(alert);
     await saveDb();
-    sendPushToUsers(db.users.filter(x => x.role === 'caregiver').map(x => x.id), {
+    sendPushToUsers(db.users.filter(x => x.role === 'caregiver' && !x.deletedAt).map(x => x.id), {
       title: title, body: message, tag: 'alerta-' + alert.id, url: '/', kind: 'alert',
     }, { urgency: 'high', ttl: 86400 });
     return sendJson(res, 201, alert);
@@ -2051,7 +2058,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['manager']); if (!u) return;
     const now = Date.now();
     const activeStatuses = ['accepted','arrived','in_progress'];
-    const caregivers = db.users.filter(x => x.role === 'caregiver').map(cg => {
+    const caregivers = db.users.filter(x => x.role === 'caregiver' && !x.deletedAt).map(cg => {
       refreshCertStatus(cg);
       const active = activeOrderForCaregiver(cg.id);
       const visibleLocation = (cg.online || active) && cg.lastLocation && cg.lastLocation.lat != null
@@ -2139,7 +2146,85 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();
-    return sendJson(res, 200, db.users.map(u => sanitizeUser(u, true)));
+    return sendJson(res, 200, db.users.filter(x => !x.deletedAt).map(x => sanitizeUser(x, true)));
+  }
+  // Gestora adiciona cuidador(a) ou cliente manualmente (Bruno 2026-12-14):
+  // para quem não consegue se cadastrar sozinho. Senha provisória definida
+  // pela Gestora, que passa para a pessoa entrar e trocar depois.
+  if (method === 'POST' && pathname === '/api/manager/people') {
+    const u = needRole(['manager']); if (!u) return;
+    const { role, name, email, phone, cpf, password, experienceYears } = body || {};
+    if (!['family', 'caregiver'].includes(role)) return sendErr(res, 400, 'Escolha se é cuidador(a) ou cliente.');
+    if (!name || !String(name).trim()) return sendErr(res, 400, 'Informe o nome da pessoa.');
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe um e-mail válido para a pessoa entrar no app.');
+    if (!phone || !String(phone).trim()) return sendErr(res, 400, 'Informe o telefone da pessoa.');
+    if (!password || String(password).length < 6) return sendErr(res, 400, 'Defina uma senha provisória com pelo menos 6 caracteres para passar para a pessoa.');
+    if (findUserByEmail(cleanEmail)) return sendErr(res, 409, 'Esse e-mail já está cadastrado no CuidaGo. Confira se a pessoa já tem conta.');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = {
+      id: nextId('u'), role, name: String(name).trim(), email: cleanEmail,
+      phone: String(phone).trim(), cpf: cpf ? String(cpf).trim() : '',
+      passwordHash: hashPassword(String(password), salt), salt,
+      photo: null, termsAcceptedAt: null, termsVersion: null,
+      experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
+      certPhoto: null, backgroundCheck: null, lastLocation: null,
+      // Entra automático; sem documento ainda fica marcado como pendente
+      // de documento nas listas da Gestora (certificado/atestado faltando).
+      certReview: role === 'caregiver' ? 'approved' : null,
+      renewalDeadline: null, documents: [],
+      prime: { active: false, trialEndsAt: null, method: null },
+      online: false, createdAt: Date.now(),
+      createdManuallyByManager: true,
+    };
+    db.users.push(user);
+    if (role === 'caregiver') await ensureCaregiverSubaccount(user);
+    await saveDb();
+    return sendJson(res, 201, sanitizeUser(user, true));
+  }
+  // Gestora exclui cuidador(a) ou cliente. Exclusão lógica: login e listas
+  // somem, mas pedidos/financeiro históricos ficam guardados.
+  if (method === 'DELETE' && pathname.startsWith('/api/manager/people/')) {
+    const u = needRole(['manager']); if (!u) return;
+    const userId = pathname.split('/').pop();
+    const target = findUserById(userId);
+    if (!target || target.deletedAt) return sendErr(res, 404, 'Pessoa não encontrada.');
+    if (target.role === 'manager' || target.id === u.id) return sendErr(res, 403, 'A conta da Gestora não pode ser excluída por aqui.');
+    const openStatuses = target.role === 'caregiver'
+      ? ['accepted', 'arrived', 'in_progress']
+      : ['awaiting_payment', 'pending', 'no_caregiver', 'accepted', 'arrived', 'in_progress'];
+    const open = db.orders.find(o => openStatuses.includes(o.status)
+      && (target.role === 'caregiver' ? o.caregiverId === target.id : o.familyId === target.id));
+    if (open) {
+      return sendErr(res, 409, target.role === 'caregiver'
+        ? 'Não dá para excluir agora: esta pessoa está em um plantão ativo. Exclua depois que o plantão terminar.'
+        : 'Não dá para excluir agora: este cliente tem um pedido/plantão em aberto. Exclua depois que terminar ou for cancelado.');
+    }
+    target.deletedAt = Date.now();
+    target.online = false;
+    target.lastLocation = null;
+    target.deletedEmail = target.email;
+    target.email = 'excluido+' + target.id + '@cuidago.local';
+    db.sessions = db.sessions.filter(x => x.userId !== target.id);
+    db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== target.id);
+    await saveDb();
+    return sendJson(res, 200, { ok: true, id: target.id, name: target.name, role: target.role });
+  }
+  // Gestora troca o próprio e-mail de login (ex.: corrigir @vmail.com),
+  // confirmando com a senha atual. Não altera sem ela confirmar.
+  if (method === 'POST' && pathname === '/api/manager/change-email') {
+    const u = needRole(['manager']); if (!u) return;
+    const cleanEmail = String((body && body.newEmail) || '').trim().toLowerCase();
+    const currentPassword = body && body.currentPassword;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe o novo e-mail completo e válido.');
+    if (!currentPassword || hashPassword(String(currentPassword), u.salt) !== u.passwordHash) {
+      return sendErr(res, 401, 'Senha atual incorreta. O e-mail não foi alterado.');
+    }
+    const other = findUserByEmail(cleanEmail);
+    if (other && other.id !== u.id) return sendErr(res, 409, 'Esse e-mail já está cadastrado em outra conta do CuidaGo.');
+    u.email = cleanEmail;
+    await saveDb();
+    return sendJson(res, 200, { ok: true, user: sanitizeUser(u), managerEmailHint: maskEmailHint(u.email) });
   }
   if (method === 'POST' && pathname.startsWith('/api/manager/cert-review/')) {
     const u = needRole(['manager']); if (!u) return;

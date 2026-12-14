@@ -941,13 +941,13 @@ function certBannerHtml(){
   const st = c.certReview || (A.user && A.user.certReview);
   const hasBackgroundCheck = c.hasBackgroundCheck != null ? c.hasBackgroundCheck : !!(A.user && A.user.backgroundCheck && A.user.backgroundCheck.dataUrl);
   const backgroundWarning = hasBackgroundCheck ? '' : `<div class="cert-banner renewal"><b>⚠️ Falta o atestado de bons antecedentes.</b><br>Envie a foto ou o PDF na aba Conta. <button type="button" class="btn btn-blue btn-sm" onclick="A.goTab('account')">Enviar agora</button></div>`;
-  if (st === 'approved') return `<div class="cert-banner ok">✅ Certificado aprovado pela Gestora.</div>` + backgroundWarning;
+  if (st === 'approved') return `<div class="cert-banner ok">✅ Documentos enviados — você já pode ficar online e receber pedidos. A Gestora confere os documentos depois, sem travar seu cadastro.</div>` + backgroundWarning;
   if (st === 'blocked') return `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Seu certificado não foi aprovado. Envie um certificado válido abaixo para voltar a receber pedidos.</div>` + backgroundWarning;
   if (st === 'renewal') {
     const days = c.daysLeft != null ? c.daysLeft : null;
     return `<div class="cert-banner renewal blink-slow"><b>⚠️ Renove seu certificado!</b><br>Prazo: ${c.renewalDeadline ? dt(c.renewalDeadline) : '—'}${days!=null ? ` · faltam <b>${days} dia(s)</b>` : ''}. Se o prazo passar sem novo certificado, sua conta será bloqueada.</div>` + backgroundWarning;
   }
-  return `<div class="cert-banner pending">📄 <b>Seu certificado e atestado estão em conferência</b> pela Gestora. Você poderá receber pedidos após a aprovação.</div>` + backgroundWarning;
+  return `<div class="cert-banner ok">✅ Documentos enviados — você já pode ficar online e receber pedidos. A Gestora confere os documentos depois, sem travar seu cadastro.</div>` + backgroundWarning;
 }
 function viewCaregiver(){
   if (A.tab==='agenda') return viewCaregiverAgenda();
@@ -2063,29 +2063,99 @@ A.sendAlert = async function(ev){
   catch(e){ A.err=e.message; render(); }
   return false;
 };
+function managerPersonFormHtml(role){
+  const isCg = role === 'caregiver';
+  return `<form class="card" onsubmit="return A.addManagerPerson(event,'${role}')">
+  <h3 style="margin-top:0">${isCg ? '➕ Adicionar cuidador(a) manualmente' : '➕ Adicionar cliente manualmente'}</h3>
+  <p class="small muted">Para quem não consegue se cadastrar sozinho. Defina uma senha provisória e passe para a pessoa entrar com o e-mail dela.${isCg ? ' Sem certificado/atestado ainda, ela entra marcada como pendente de documento.' : ''}</p>
+  <label>Nome completo</label><input name="name" required placeholder="Nome da pessoa">
+  <label>E-mail (login no app)</label><input name="email" type="email" required placeholder="pessoa@email.com">
+  <label>Telefone / WhatsApp</label><input name="phone" required placeholder="(31) 99999-9999">
+  <label>CPF (opcional)</label><input name="cpf" placeholder="Somente números">
+  ${isCg ? '<label>Anos de experiência (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">' : ''}
+  <label>Senha provisória (mínimo 6 caracteres)</label><input name="password" required minlength="6" placeholder="Senha para passar para a pessoa">
+  <button class="btn btn-green" type="submit">${isCg ? 'Adicionar cuidador(a)' : 'Adicionar cliente'}</button></form>`;
+}
 function viewManagerPeople(){
   const people = A.manager.people || [];
   const caregivers = people.filter(u=>u.role==='caregiver');
   const families = people.filter(u=>u.role==='family');
-  const toReview = caregivers.filter(u=>u.certReview==='pending' || u.certReview==='renewal');
   let h = `<h1>Pessoas</h1>${banner()}`;
-  h += `<h2>📄 Certificados para conferir (${toReview.length})</h2>`;
-  if (!toReview.length) h += `<div class="empty">Nenhum certificado aguardando conferência.</div>`;
-  toReview.forEach(u=>{
-    h += `<div class="card red"><h3>${esc(u.name||'')}</h3>
-    <div class="meta">Tempo como cuidador(a): <b>${u.experienceYears!=null?u.experienceYears+' ano(s)':'não informado'}</b> · Status: <b>${esc(u.certReview||'—')}</b></div>
-    ${u.certPhoto ? `<img class="preview" src="${esc(u.certPhoto)}" alt="Certificado de ${esc(u.name||'')}">` : '<p class="muted">Sem foto do certificado.</p>'}
-    <h3>🛡️ Atestado de bons antecedentes</h3>
-    ${backgroundCheckPreviewHtml(u.backgroundCheck, `A.openManagerBackgroundCheck('${u.id}')`)}
-    <p class="small muted">Confira certificado e atestado antes de dar OK. Se os tempos do certificado não baterem, peça a renovação (1 mês de prazo).</p>
-    <div class="row"><button class="btn btn-green" onclick="A.certReview('${u.id}','ok')">Dar OK</button><button class="btn btn-red" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button></div></div>`;
-  });
+  h += `<div class="card"><h3 style="margin-top:0">📄 Documentos entram automático</h3>
+  <p class="small muted">Quando o(a) cuidador(a) envia certificado e atestado no cadastro, ele(a) já entra e pode receber pedidos — <b>não precisa você dar OK</b>. Confira os documentos aqui quando quiser; se algo estiver errado, peça renovação ou exclua a pessoa.</p></div>`;
+  h += managerPersonFormHtml('caregiver');
   h += `<h2>Cuidadores(as) (${caregivers.length})</h2>`;
-  caregivers.forEach(u=>{ const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl); h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')} · ${u.experienceYears!=null?u.experienceYears+' ano(s) de experiência':''}</div><span class="pill ${u.certReview==='approved'?'green':u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'blue'}">${esc(u.certReview||'—')}</span> <span class="pill ${hasBg?'green':'red'}">${hasBg?'atestado enviado':'sem atestado'}</span> ${u.online?'<span class="pill green">online</span>':''}${hasBg?`<div style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button></div>`:''}</div>`; });
-  h += `<h2>Famílias (${families.length})</h2>`;
-  families.forEach(u=>{ h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')}</div></div>`; });
+  if (!caregivers.length) h += `<div class="empty">Nenhum(a) cuidador(a) cadastrado(a) ainda.</div>`;
+  caregivers.forEach(u=>{
+    const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
+    const hasCert = !!u.certPhoto;
+    const docPendente = !hasBg || !hasCert;
+    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div>
+    <span class="pill ${u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'green'}">${u.certReview==='blocked'?'bloqueado':u.certReview==='renewal'?'renovação pedida':'liberado automático'}</span>
+    <span class="pill ${hasCert?'green':'red'}">${hasCert?'certificado enviado':'sem certificado'}</span>
+    <span class="pill ${hasBg?'green':'red'}">${hasBg?'atestado enviado':'sem atestado'}</span>
+    ${docPendente?'<span class="pill amber">pendente de documento</span>':''}
+    ${u.online?'<span class="pill green">online</span>':''}
+    ${hasCert?`<img class="preview" src="${esc(u.certPhoto)}" alt="Certificado de ${esc(u.name||'')}">`:''}
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">
+    ${hasBg?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
+    <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
+    <button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
+    </div></div>`;
+  });
+  h += managerPersonFormHtml('family');
+  h += `<h2>Clientes / Famílias (${families.length})</h2>`;
+  if (!families.length) h += `<div class="empty">Nenhum cliente cadastrado ainda.</div>`;
+  families.forEach(u=>{
+    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div>
+    <div style="margin-top:8px"><button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div></div>`;
+  });
+  h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
+  <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
+  <p class="small muted">E-mail atual: <b>${esc((A.user&&A.user.email)||'')}</b>. Para corrigir (ex.: trocar @vmail.com por @gmail.com), digite o e-mail certo e confirme com sua senha atual.</p>
+  <label>Novo e-mail da Gestora</label><input name="newEmail" type="email" required placeholder="seu@email.com">
+  <label>Sua senha atual</label><input name="currentPassword" type="password" required placeholder="Senha da Gestora">
+  <button class="btn btn-blue" type="submit">Trocar meu e-mail</button></form>`;
   return h;
 }
+A.addManagerPerson = async function(ev, role){
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const body = { role, name:f.get('name'), email:f.get('email'), phone:f.get('phone'), cpf:f.get('cpf')||'', password:f.get('password') };
+  if (role==='caregiver' && f.get('experienceYears')!=='') body.experienceYears = Number(f.get('experienceYears'));
+  try {
+    const created = await api('POST','/manager/people', body);
+    A.manager.people = await api('GET','/manager/people');
+    A.msg = (role==='caregiver' ? 'Cuidador(a) adicionado(a): ' : 'Cliente adicionado: ') + (created.name||'') + '. Passe para a pessoa o e-mail e a senha provisória que você definiu para ela entrar.';
+    A.err='';
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+  return false;
+};
+A.deleteManagerPerson = async function(userId, name, kind){
+  if (!confirm('Excluir ' + kind + ' ' + name + ' do aplicativo?\n\nA pessoa perde o acesso e sai das listas. Pedidos e financeiro antigos ficam guardados.')) return;
+  try {
+    await api('DELETE','/manager/people/'+userId);
+    A.manager.people = await api('GET','/manager/people');
+    A.msg = name + ' foi excluído(a) do aplicativo.';
+    A.err='';
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+};
+A.changeManagerEmail = async function(ev){
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    const r = await api('POST','/manager/change-email',{ newEmail:f.get('newEmail'), currentPassword:f.get('currentPassword') });
+    if (r.user) A.user = Object.assign({}, A.user, r.user);
+    A.msg = 'E-mail da Gestora trocado para ' + ((r.user&&r.user.email)||'') + '. Da próxima vez, entre com esse e-mail.';
+    A.err='';
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+  return false;
+};
 A.certReview = async function(userId, decision){
   try { await api('POST','/manager/cert-review/'+userId,{decision}); A.manager.people = await api('GET','/manager/people'); A.msg = decision==='ok' ? 'Certificado aprovado.' : 'Renovação pedida — prazo de 1 mês e alerta enviado ao(à) cuidador(a).'; render(); }
   catch(e){ A.err=e.message; render(); }
@@ -2095,7 +2165,6 @@ A.openManagerBackgroundCheck = function(userId){
   const bg = u && u.backgroundCheck;
   if (bg && bg.dataUrl) openDataUrlFile(bg.dataUrl, bg.name);
 };
-
 
 /* ---------- Web Push: alerta fora do app ----------
    Pedido novo / SOS chegam como notificacao do celular mesmo com o app
