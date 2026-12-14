@@ -18,7 +18,7 @@ const A = {
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null },
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
-  shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {},
+  shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
@@ -685,6 +685,11 @@ A.joinWaitlist = async function(){
     A.msg = r.note; render();
   } catch(e){ A.err=e.message; render(); }
 };
+function cartSuggestion(items){
+  const totalWeightKg = Math.round(items.reduce((a,it)=>a+(Number(it.product?it.product.weightKg:it.pr.weightKg)||0)*it.quantity,0)*100)/100;
+  const hasLarge = items.some(it=>(it.product?it.product.packageSize:it.pr.packageSize)==='grande');
+  return { suggestedVehicle:(hasLarge||totalWeightKg>=10)?'car':'moto', totalWeightKg, hasLarge };
+}
 function shopCartItems(){
   const products = (A.shop && A.shop.products) || [];
   return Object.keys(A.shopCart||{}).map(id=>{
@@ -700,8 +705,8 @@ function captureShopFields(){
 }
 function shopOrderHtml(o){
   const pay = o.payment || {};
-  let h = `<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${o.fulfillment==='delivery'?'🛵 Entrega':'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
-  ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
+  let h = `<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${o.fulfillment==='delivery'?(o.deliveryVehicle==='car'?'🚗 Entrega de carro':o.deliveryVehicle==='moto'?'🛵 Entrega de moto':'🛵 Entrega'):'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
+  ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}${it.packageSize==='grande'?' 📦 grande':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
   <div class="kv"><span>Produtos</span><b>${BRL(o.subtotal)}</b></div>
   <div class="kv"><span>${o.fulfillment==='delivery'?(o.freeDelivery?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada no local'}</span><b>${o.deliveryFee>0?BRL(o.deliveryFee):'Grátis'}</b></div>
   ${o.fulfillment==='pickup'?`<p class="small muted">Retirar em: ${esc(o.pickupAddress||'')}</p>`:''}
@@ -741,7 +746,7 @@ function viewShop(){
     return `<div class="card">
     ${pr.photo ? `<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">` : ''}
     <h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
-    ${pr.description?`<p>${esc(pr.description)}</p>`:''}
+    ${pr.description?`<p>${esc(pr.description)}</p>`:''}${pr.packageSize==='grande'?'<p class="small">📦 <b>Pacote grande</b> — recomendamos entrega de <b>carro</b> (pode não caber na moto).</p>':''}
     <div class="price-big">${BRL(pr.price)}</div>
     <p class="small ${avail>0?'muted':'err'}">${avail>0?avail+' em estoque':'Esgotado no momento'}</p>
     <div class="row" style="align-items:center">
@@ -752,8 +757,11 @@ function viewShop(){
   }).join('');
   const items = shopCartItems();
   const subtotal = Math.round(items.reduce((a,it)=>a+it.lineTotal,0)*100)/100;
+  const sugg = cartSuggestion(items);
   const fee = A.shopFulfillment==='delivery'
-    ? (cfg.freeAbove>0 && subtotal>=cfg.freeAbove ? 0 : Number(cfg.deliveryFee||0)) : 0;
+    ? (A.shopDeliveryVehicle==='loja'
+      ? (cfg.freeAbove>0 && subtotal>=cfg.freeAbove ? 0 : Number(cfg.deliveryFee||0))
+      : (A.shopQuoteFee!=null ? A.shopQuoteFee : null)) : 0;
   const f = A.shopFields || {};
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🧺 Seu carrinho</h3>`;
@@ -763,12 +771,22 @@ function viewShop(){
     h += `<div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
     <div class="seg">
       ${cfg.pickupEnabled!==false?`<button class="${A.shopFulfillment==='pickup'?'on':''}" onclick="captureShopFields();A.shopFulfillment='pickup';render()">🏪 Retirar no local<br><span class="small">sem taxa</span></button>`:''}
-      ${cfg.deliveryEnabled!==false?`<button class="${A.shopFulfillment==='delivery'?'on':''}" onclick="captureShopFields();A.shopFulfillment='delivery';render()">🛵 Entrega<br><span class="small">${cfg.freeAbove>0&&subtotal>=cfg.freeAbove?'frete grátis':'+ '+BRL(cfg.deliveryFee||0)}</span></button>`:''}
+      ${cfg.deliveryEnabled!==false?`<button class="${A.shopFulfillment==='delivery'?'on':''}" onclick="captureShopFields();A.shopFulfillment='delivery';render()">🛵🚗 Entrega<br><span class="small">loja, moto ou carro</span></button>`:''}
     </div>`;
+    if (A.shopFulfillment==='delivery') {
+      h += sugg.suggestedVehicle==='car'
+        ? `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> recomendamos <b>entrega de carro</b> — fralda e pacote grande podem não caber na moto. Você escolhe abaixo.</div>`
+        : `<p class="small muted">Pacote pequeno/leve: moto costuma bastar e sai mais barato. Pacote grande/pesado, escolha carro.</p>`;
+      h += `<label>Quem entrega?</label><div class="seg">
+        <button class="${A.shopDeliveryVehicle==='loja'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='loja';A.shopQuoteFee=null;render()">🏪 Entrega da loja<br><span class="small">${cfg.freeAbove>0&&subtotal>=cfg.freeAbove?'frete grátis':'+ '+BRL(cfg.deliveryFee||0)}</span></button>
+        <button class="${A.shopDeliveryVehicle==='moto'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='moto';A.shopQuoteFee=null;render()">🛵 Motoqueiro<br><span class="small">pela distância</span></button>
+        <button class="${A.shopDeliveryVehicle==='car'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='car';A.shopQuoteFee=null;render()">🚗 Carro${sugg.suggestedVehicle==='car'?' ⭐':''}<br><span class="small">pacote grande</span></button>
+      </div>`;
+    }
     if (A.shopFulfillment==='pickup') {
       h += `<p class="small muted">Retirar em: <b>${esc(cfg.pickupAddress||'')}</b>. Avisamos aqui no app quando estiver pronto.</p>`;
     } else {
-      if (cfg.freeAbove>0 && subtotal<cfg.freeAbove) h += `<p class="small muted">Faltam ${BRL(cfg.freeAbove-subtotal)} em produtos para o frete sair grátis.</p>`;
+      if (A.shopDeliveryVehicle==='loja' && cfg.freeAbove>0 && subtotal<cfg.freeAbove) h += `<p class="small muted">Faltam ${BRL(cfg.freeAbove-subtotal)} em produtos para o frete da loja sair grátis. Moto/carro é pela distância, sem frete grátis.</p>`;
       h += `<label>Rua</label><input id="shop-street" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
       <div class="row"><div><label>Número</label><input id="shop-number" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
       <div><label>Bairro</label><input id="shop-neighborhood" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
@@ -776,13 +794,14 @@ function viewShop(){
       <div><label>Complemento</label><input id="shop-complement" value="${esc(f['shop-complement']||'')}"></div></div>`;
     }
     h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
-    <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada'}</span><b>${fee>0?BRL(fee):'Grátis'}</b></div>
-    <div class="kv"><span><b>Total a pagar</b></span><b>${BRL(subtotal+fee)}</b></div>
+    ${A.shopFulfillment==='delivery'&&A.shopDeliveryVehicle!=='loja'?`<button class="btn btn-blue" onclick="A.quoteShopDelivery()">Ver taxa de entrega (${A.shopDeliveryVehicle==='car'?'carro':'moto'})</button>`:''}
+    <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada'}</span><b>${fee==null?'calcular acima':fee>0?BRL(fee):'Grátis'}</b></div>
+    <div class="kv"><span><b>Total a pagar</b></span><b>${fee==null?BRL(subtotal)+' + entrega':BRL(subtotal+fee)}</b></div>
     <div class="seg">
       <button class="${A.shopMethod==='pix'?'on':''}" onclick="captureShopFields();A.shopMethod='pix';render()">Pix</button>
       <button class="${A.shopMethod==='card'?'on':''}" onclick="captureShopFields();A.shopMethod='card';render()">Cartão</button>
     </div>
-    <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar ${BRL(subtotal+fee)}</button>
+    <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar${fee!=null?' '+BRL(subtotal+fee):''}</button>
     <p class="small muted">O pedido só confirma depois do pagamento. Se o Pix ainda estiver aguardando aprovação do Asaas, você pode pagar com cartão.</p>`;
   }
   return h + `</div>`;
@@ -803,7 +822,7 @@ A.shopCheckout = async function(){
   const items = shopCartItems().map(it=>({productId:it.product.id, quantity:it.quantity}));
   if (!items.length) { A.err='Seu carrinho está vazio.'; render(); return; }
   const f = A.shopFields || {};
-  const body = { items, fulfillment: A.shopFulfillment, paymentMethod: A.shopMethod,
+  const body = { items, fulfillment: A.shopFulfillment, deliveryVehicle: A.shopDeliveryVehicle, paymentMethod: A.shopMethod,
     note: String(f['shop-note']||'').trim() };
   if (A.shopFulfillment==='delivery') {
     body.address = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
@@ -818,6 +837,21 @@ A.shopCheckout = async function(){
     A.msg = r.note || 'Pedido criado. Pague para confirmar.';
     if (r.order && r.order.paymentError) { A.err = r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
+  } catch(e){ A.err=e.message; render(); }
+};
+A.quoteShopDelivery = async function(){
+  captureShopFields();
+  const f = A.shopFields || {};
+  const dropoffAddress = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
+    neighborhood:String(f['shop-neighborhood']||'').trim(), city:String(f['shop-city']||'').trim() };
+  if (!dropoffAddress.street || !dropoffAddress.city) { A.err='Informe rua e cidade de entrega para calcular.'; render(); return; }
+  const cfg = (A.shop||{}).config || {};
+  try {
+    const r = await api('POST','/delivery/quote',{pickupAddress:{street:cfg.pickupAddress||'Prepara Téc',city:'Contagem'},
+      dropoffAddress, vehicleType:A.shopDeliveryVehicle});
+    A.shopQuoteFee = r.deliveryFee;
+    A.msg = 'Taxa de entrega ('+(A.shopDeliveryVehicle==='car'?'carro':'moto')+'): '+BRL(r.deliveryFee)+(r.distanceKm!=null?' · '+String(r.distanceKm).replace('.',',')+' km':' (estimativa)');
+    render();
   } catch(e){ A.err=e.message; render(); }
 };
 A.checkShopPayment = async function(id){
@@ -871,7 +905,7 @@ function deliveryPayHtml(o){
   return h;
 }
 function deliveryOrderHtml(o, viewerRole){
-  const kindLabel = o.kind==='pharmacy' ? '💊 Farmácia ' + esc(o.pharmacyName||'')
+  const kindLabel = o.kind==='pharmacy' ? '💊 Farmácia ' + esc(o.pharmacyName||'') + (o.fulfillment==='car'?' · 🚗 entrega de carro':o.fulfillment==='moto'?' · 🛵 entrega de moto':' · entrega da farmácia')
     : o.kind==='elderly_ride' ? '🚗 Carro para o idoso' + (o.roundTrip?' (ida e volta)':'') + (o.companion?' + acompanhante':'') + (o.wheelchair?' · cadeira de rodas':'')
     : o.kind==='caregiver_ride' ? (o.vehicleType==='car'?'🚗 Carro':'🛵 Moto') + ' — transporte do cuidador até o plantão'
     : o.kind==='shop' ? '🛒 Lojinha Prepara Téc' : '📦 Busca/entrega avulsa';
@@ -879,6 +913,7 @@ function deliveryOrderHtml(o, viewerRole){
   <span class="pill ${o.status==='delivered'?'green':o.status==='cancelled'||o.status==='expired_unpaid'?'red':'blue'}">${esc(o.statusLabel||o.status)}</span>
   <span class="small muted"> ${dt(o.createdAt)}${o.distanceKm!=null?' · '+String(o.distanceKm).replace('.',',')+' km':''}</span>`;
   if ((o.items||[]).length) h += o.items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
+  if (o.packageSize==='grande' || o.weightKg>=10) h += `<p class="small">📦 <b>Pacote grande/pesado</b>${o.weightKg?' · '+String(o.weightKg).replace('.',',')+' kg':''} — entrega de ${o.vehicleType==='car'?'carro':'moto'}.</p>`;
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
   if (o.productSubtotal>0) h += `<div class="kv"><span>Produtos</span><b>${BRL(o.productSubtotal)}</b></div>`;
   h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
@@ -888,7 +923,7 @@ function deliveryOrderHtml(o, viewerRole){
     <div class="kv"><span>Farmácia / motoqueiro</span><b>${BRL(o.pharmacyAmount||0)} / ${BRL(o.courierAmount||0)}</b></div>`;
   h += `<div class="kv"><span>Coleta</span><b>${esc(addrText(o.pickupAddress))}</b></div>
   <div class="kv"><span>Entrega</span><b>${esc(addrText(o.dropoffAddress))}</b></div>`;
-  if (o.courierName) h += `<div class="kv"><span>Motoqueiro</span><b>${esc(o.courierName)}${o.courierPlate?' · placa '+esc(o.courierPlate):''}</b></div>`;
+  if (o.courierName) h += `<div class="kv"><span>${o.vehicleType==='car'?'Motorista':'Motoqueiro'}</span><b>${esc(o.courierName)}${o.courierPlate?' · placa '+esc(o.courierPlate):''}</b></div>`;
   if (o.courierLat!=null && ['courier_accepted','collected'].includes(o.status)) {
     h += `<p class="small">📍 Motoqueiro no mapa: <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${o.courierLat}&mlon=${o.courierLng}#map=16/${o.courierLat}/${o.courierLng}">ver localização</a> <span class="muted">(${dt(o.courierLocAt)})</span></p>`;
   }
@@ -896,8 +931,8 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.deliveryPhoto) h += `<p class="small muted">Foto da entrega${o.receiverName?' — recebeu: '+esc(o.receiverName):''}</p><img class="preview" src="${esc(o.deliveryPhoto)}" alt="Foto da entrega">`;
   if (viewerRole==='family' || viewerRole==='caregiver') h += deliveryPayHtml(o);
   if (viewerRole==='pharmacy' && o.status==='paid_waiting_pharmacy') {
-    h += o.fulfillment==='moto'
-      ? `<button class="btn btn-green" onclick="A.pharmacyReady('${o.id}')">🧺 Separado — pronto para o motoqueiro coletar</button>`
+    h += ['moto','car'].includes(o.fulfillment)
+      ? `<button class="btn btn-green" onclick="A.pharmacyReady('${o.id}')">🧺 Separado — pronto para o ${o.fulfillment==='car'?'motorista':'motoqueiro'} coletar</button>`
       : `<button class="btn btn-green" onclick="A.pharmacyOwnOut('${o.id}')">🛵 Saiu para entrega (entrega própria)</button>`;
   }
   if (viewerRole==='pharmacy' && o.status==='out_for_delivery' && o.fulfillment==='pharmacy_own') {
@@ -949,7 +984,7 @@ function viewDeliveryFamily(){
     products.forEach(pr=>{
       const qty = Math.max(0, Math.round(Number((A.pharmCart||{})[pr.id])||0));
       const avail = pr.stockAvailable!=null?pr.stockAvailable:pr.stock;
-      h += `<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' — '+esc(pr.size):''}<br><span class="small muted">${avail>0?avail+' em estoque':'esgotado'}</span></span><b>${BRL(pr.price)}</b></div>
+      h += `<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' — '+esc(pr.size):''}${pr.packageSize==='grande'?' 📦 <b>pacote grande</b>':''}<br><span class="small muted">${avail>0?avail+' em estoque':'esgotado'}</span></span><b>${BRL(pr.price)}</b></div>
       <div class="row" style="align-items:center"><button class="btn btn-ghost" style="width:auto" ${qty<=0?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',-1)">−</button>
       <b style="text-align:center">${qty} no carrinho</b>
       <button class="btn btn-blue" style="width:auto" ${qty>=avail?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',1)">＋ Adicionar</button></div>`;
@@ -966,8 +1001,12 @@ function viewDeliveryFamily(){
     h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho da farmácia</h3>
     ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)}</span><b>${BRL(it.line)}</b></div>`).join('')}
     <div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
+    ${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'
+      ? '<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> recomendamos <b>entrega de carro</b> — pode não caber na moto. Você escolhe abaixo.</div>'
+      : '<p class="small muted">Pacote pequeno/leve: moto costuma bastar. Pacote grande/pesado, escolha carro.</p>'}
     <label>Como quer receber?</label><div class="seg">
       <button class="${A.pharmFulfillment==='moto'?'on':''}" onclick="A.pharmFulfillment='moto';render()">🛵 Motoqueiro CuidaGo</button>
+      <button class="${A.pharmFulfillment==='car'?'on':''}" onclick="A.pharmFulfillment='car';render()">🚗 Carro CuidaGo${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'?' ⭐':''}</button>
       <button class="${A.pharmFulfillment==='pharmacy_own'?'on':''}" onclick="A.pharmFulfillment='pharmacy_own';render()">🏪 Entrega da farmácia</button>
     </div>
     <h3>Endereço de entrega</h3>${deliveryAddressFields('pharm-drop', saved)}
@@ -979,7 +1018,7 @@ function viewDeliveryFamily(){
   }
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🚗 Carro para o idoso</h3>
-  <p class="small muted">Consulta, exame ou hospital — durante o plantão ou agendado. <b>Idoso só de carro, nunca de moto.</b> Preço a partir de ${BRL(cfg.carMinFee||10)}; você vê o valor antes de confirmar e paga Pix/cartão.</p>
+  <p class="small muted">Consulta, exame ou hospital — durante o plantão ou agendado. <b>Idoso só de carro, nunca de moto.</b> Preço a partir de ${BRL(cfg.carMinFee||8)}; você vê o valor antes de confirmar e paga Pix/cartão.</p>
   <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista">
   <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
   <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
@@ -995,12 +1034,22 @@ function viewDeliveryFamily(){
   </div>`;
   h += `<div class="card"><h3 style="margin-top:0">📦 Buscar / levar encomenda</h3>
   <p class="small muted">Ex.: buscar remédio numa farmácia, levar exame, buscar documento. Descreva e informe coleta e entrega.</p>
-  <label>O que o motoqueiro vai buscar/levar?</label><input id="errand-desc" placeholder="Ex.: buscar remédio já pago na farmácia X">
+  <label>O que vai buscar/levar?</label><input id="errand-desc" placeholder="Ex.: buscar remédio já pago na farmácia X">
+  <label>Tamanho do pacote</label><div class="seg">
+    <button class="${A.errandPackage!=='grande'?'on':''}" onclick="A.errandPackage='pequeno';render()">📦 Pequeno/leve</button>
+    <button class="${A.errandPackage==='grande'?'on':''}" onclick="A.errandPackage='grande';A.errandVehicle='car';render()">📦 Grande/pesado ⭐ carro</button>
+  </div>
+  <label>Peso aproximado (kg, opcional)</label><input id="errand-weight" type="number" min="0" step="0.1" placeholder="Ex.: 12">
+  ${A.errandPackage==='grande'?'<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> recomendamos <b>carro</b> — pode não caber na moto.</div>':''}
+  <label>Quem leva?</label><div class="seg">
+    <button class="${A.errandVehicle!=='car'?'on':''}" onclick="A.errandVehicle='moto';render()">🛵 Motoqueiro</button>
+    <button class="${A.errandVehicle==='car'?'on':''}" onclick="A.errandVehicle='car';render()">🚗 Carro</button>
+  </div>
   <h3>Coleta</h3>${deliveryAddressFields('errand-pickup', {})}
   <h3>Entrega</h3>${deliveryAddressFields('errand-drop', saved)}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-  <button class="btn btn-green" onclick="A.errandCheckout()">Chamar motoqueiro e pagar</button></div>`;
+  <button class="btn btn-green" onclick="A.errandCheckout()">Chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'} e pagar</button></div>`;
   return h;
 }
 A.pharmQty = function(pharmacyId, productId, delta){
@@ -1031,7 +1080,9 @@ A.errandCheckout = async function(){
   const dropoffAddress = readAddressFields('errand-drop');
   if (!description) { A.err='Descreva o que o motoqueiro vai buscar/levar.'; render(); return; }
   try {
-    const r = await api('POST','/delivery/checkout',{kind:'errand', description, pickupAddress, dropoffAddress, paymentMethod:A.deliveryMethod});
+    const weightKg = Number((document.getElementById('errand-weight')||{}).value||0);
+    const r = await api('POST','/delivery/checkout',{kind:'errand', description, pickupAddress, dropoffAddress,
+      vehicleType:A.errandVehicle||'moto', packageSize:A.errandPackage||'pequeno', weightKg, paymentMethod:A.deliveryMethod});
     await reloadDelivery(); A.msg=r.note; if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
@@ -1219,6 +1270,8 @@ function viewPharmacy(){
     h+=`<form class="card" onsubmit="return A.addPharmacyProduct(event)"><h3 style="margin-top:0">➕ Cadastrar produto</h3>
     <label>Nome</label><input name="name" required placeholder="Ex.: Fralda geriátrica">
     <label>Tamanho/apresentação</label><input name="size" placeholder="Ex.: G, pacote com 30">
+    <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno">Pequeno/leve (moto)</option><option value="grande">Grande/pesado (carro ⭐)</option></select></div>
+    <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="0"></div></div>
     <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" required></div>
     <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" required></div></div>
     <label>Descrição</label><input name="description" placeholder="Opcional">
@@ -1231,6 +1284,8 @@ function viewPharmacy(){
       <div class="kv"><span>Estoque</span><b>${pr.stock} (${pr.stockAvailable} disponível)</b></div>
       <span class="pill ${pr.active?'green':'red'}">${pr.active?'ativo':'desativado'}</span>
       <form onsubmit="return A.updatePharmacyProduct(event,'${pr.id}')">
+      <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno" ${pr.packageSize!=='grande'?'selected':''}>Pequeno/leve (moto)</option><option value="grande" ${pr.packageSize==='grande'?'selected':''}>Grande/pesado (carro ⭐)</option></select></div>
+      <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="${pr.weightKg||0}"></div></div>
       <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" value="${pr.price}"></div>
       <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" value="${pr.stock}"></div></div>
       <button class="btn btn-blue btn-sm" type="submit">Salvar preço/estoque</button></form>
@@ -1245,14 +1300,14 @@ function viewPharmacy(){
 }
 A.addPharmacyProduct = async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),price:Number(f.get('price')),stock:Number(f.get('stock')),description:f.get('description')});
+  try { await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),price:Number(f.get('price')),stock:Number(f.get('stock')),description:f.get('description')});
     await reloadDelivery(); A.msg='Produto cadastrado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
 };
 A.updatePharmacyProduct = async function(ev,id){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products/'+id+'/update',{price:Number(f.get('price')),stock:Number(f.get('stock'))});
+  try { await api('POST','/pharmacy/products/'+id+'/update',{price:Number(f.get('price')),stock:Number(f.get('stock')),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0)});
     await reloadDelivery(); A.msg='Produto atualizado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
@@ -3111,6 +3166,9 @@ function managerExtrasHtml(){
     <div class="row"><div><label>Tamanho / apresentação</label><input name="size" placeholder="Ex.: G — pacote com 30"></div>
     <div><label>Preço (R$)</label><input name="price" type="number" step="0.01" min="0.01" required placeholder="49,90"></div>
     <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" value="0" required></div></div>
+    <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno">Pequeno/leve (moto)</option><option value="grande">Grande/pesado (carro ⭐)</option></select></div>
+    <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="0"></div></div>
+    <p class="small muted">Fralda pacote grande/pesado: marque <b>grande</b> — o app recomenda entrega de carro para o cliente.</p>
     <label>Foto (link https, opcional)</label><input name="photo" placeholder="https://.../foto.jpg">
     <label>Descrição</label><textarea name="description" placeholder="Marca, quantidade, observação…"></textarea>
     <button class="btn btn-green" type="submit">Cadastrar produto na minha lojinha</button></form>
@@ -3137,7 +3195,7 @@ function managerExtrasHtml(){
   h += `<form class="card" onsubmit="return A.saveDeliveryConfig(event)"><h3 style="margin-top:0">🛵 CuidaGo Entrega — motoqueiro e farmácias</h3>
     <p class="small muted">Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b> — você aprova em <b>Pessoas</b>. Farmácia parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
     <div class="row"><div><label>Comissão se a FARMÁCIA entrega (%)</label><input name="commissionOwnDeliveryPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionOwnDeliveryPct!=null?delCfg.commissionOwnDeliveryPct:10}"></div>
-    <div><label>Comissão se o MOTOQUEIRO CuidaGo entrega (%)</label><input name="commissionMotoPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionMotoPct!=null?delCfg.commissionMotoPct:18}"></div></div>
+    <div><label>Comissão do produto se o CuidaGo entrega — moto ou carro (%)</label><input name="commissionMotoPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionMotoPct!=null?delCfg.commissionMotoPct:18}"></div></div>
     <h3>Preço da corrida (encomenda e transporte do cuidador)</h3>
     <div class="row"><div><label>Mínimo (R$)</label><input name="minFee" type="number" step="0.01" min="0" value="${delCfg.minFee!=null?delCfg.minFee:6}"></div>
     <div><label>Base (R$)</label><input name="baseFee" type="number" step="0.01" min="0" value="${delCfg.baseFee!=null?delCfg.baseFee:2}"></div>
@@ -3147,10 +3205,11 @@ function managerExtrasHtml(){
     <div><label>Raio p/ motoqueiro ver corrida (km)</label><input name="acceptRadiusKm" type="number" min="1" max="200" value="${delCfg.acceptRadiusKm||25}"></div></div>
     <p class="small muted">Exemplos com os valores de hoje (tempo estimado a ${delCfg.avgSpeedKmh||30} km/h):</p>
     ${delEx.map(e=>`<div class="kv"><span>Corrida de ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motoqueiro ${BRL(e.courier)}</b></div>`).join('')}
-    <h3>Preço do carro (idoso e cuidador)</h3>
-    <div class="row"><div><label>Mínimo carro (R$)</label><input name="carMinFee" type="number" step="0.01" min="0" value="${delCfg.carMinFee!=null?delCfg.carMinFee:10}"></div>
+    <h3>Preço do carro — faixa Uber/99Pop (idoso, cuidador e entrega de pacote grande)</h3>
+    <p class="small muted">Padrão pronto: mínimo R$ 8 + base R$ 3 + R$ 1,60/km + R$ 0,25/min, sua comissão 20% e motorista 80%. Uber/99 não têm tabela fixa pública e a comissão deles varia (cerca de 15% a 35%); ajuste aqui quando quiser.</p>
+    <div class="row"><div><label>Mínimo carro (R$)</label><input name="carMinFee" type="number" step="0.01" min="0" value="${delCfg.carMinFee!=null?delCfg.carMinFee:8}"></div>
     <div><label>Base carro (R$)</label><input name="carBaseFee" type="number" step="0.01" min="0" value="${delCfg.carBaseFee!=null?delCfg.carBaseFee:3}"></div>
-    <div><label>Por km carro (R$)</label><input name="carPerKm" type="number" step="0.01" min="0" value="${delCfg.carPerKm!=null?delCfg.carPerKm:1.8}"></div></div>
+    <div><label>Por km carro (R$)</label><input name="carPerKm" type="number" step="0.01" min="0" value="${delCfg.carPerKm!=null?delCfg.carPerKm:1.6}"></div></div>
     <div class="row"><div><label>Por minuto carro (R$)</label><input name="carPerMinute" type="number" step="0.01" min="0" value="${delCfg.carPerMinute!=null?delCfg.carPerMinute:0.25}"></div>
     <div><label>Sua comissão do carro (%)</label><input name="carPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.carPlatformPct!=null?delCfg.carPlatformPct:20}"></div></div>
     <p class="small muted">Exemplos de carro:</p>
@@ -3253,6 +3312,7 @@ A.saveShopConfig = async function(ev){ ev.preventDefault(); const f=new FormData
   catch(e){ A.err=e.message; render(); } return false; };
 A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
   try { await api('POST','/manager/shop/products',{name:f.get('name'),size:f.get('size')||'',
+    packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),
     price:Number(f.get('price')),stock:Number(f.get('stock')||0),
     photo:f.get('photo')||'',description:f.get('description')||''});
     await reloadFinances(); A.msg='Produto seu cadastrado — lojinha aberta para o cliente.'; render(); }
