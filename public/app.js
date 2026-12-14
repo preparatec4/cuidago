@@ -163,13 +163,13 @@ function setTabbar(){
   if (!A.user) { bar.classList.add('hidden'); bar.innerHTML=''; $('#btn-logout').classList.add('hidden'); $('#top-role').classList.add('hidden'); return; }
   $('#btn-logout').classList.remove('hidden');
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
-  roleEl.textContent = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',pharmacy:'Farmácia',manager:'Gestora'})[A.user.role] || 'Gestora';
+  roleEl.textContent = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[A.user.role] || 'Gestora';
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
     ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Moto','🛵'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
-    : A.user.role === 'courier'
-    ? [['home','Corridas','🛵'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    : A.user.role === 'courier' || A.user.role === 'driver'
+    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : [['monitoring','Monitorar','◎'],['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
@@ -197,7 +197,7 @@ function render(){
   if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
   if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily();
   else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
-  else if (A.user.role === 'courier') app.innerHTML = viewCourier();
+  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = viewCourier();
   else if (A.user.role === 'pharmacy') app.innerHTML = viewPharmacy();
   else app.innerHTML = viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
@@ -229,6 +229,7 @@ function viewRole(){
     <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou família</h2><p>Peça um(a) cuidador(a) para casa ou hospital.</p></button>
     <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
     <button class="role-card" onclick="A.goRole('courier')"><h2>🛵 Sou motoqueiro</h2><p>Entregue encomendas e transporte cuidadores até o plantão. Qualquer cidade.</p></button>
+    <button class="role-card" onclick="A.goRole('driver')"><h2>🚗 Sou motorista</h2><p>Transporte idosos e cuidadores de carro. Qualquer cidade.</p></button>
     <button class="role-card" onclick="A.goRole('pharmacy')"><h2>💊 Sou farmácia</h2><p>Venda pelo app com entrega própria ou motoqueiro CuidaGo.</p></button>
     <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Monitoramento no mapa, preços, finanças, anúncios, alertas e pessoas.</p></button>
   </div>`;
@@ -237,7 +238,7 @@ function viewRole(){
 /* ---------- auth ---------- */
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
-  const title = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',pharmacy:'Farmácia',manager:'Gestora'})[role] || 'Gestora';
+  const title = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[role] || 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
@@ -324,6 +325,12 @@ function viewAuth(){
       <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
       <label>Foto da moto</label><input name="motoPhoto" type="file" accept="image/*">
       <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Só encomendas e transporte do cuidador — nunca transportar idoso/pessoa doente de moto.</p>`
+      : role==='driver' ? `
+      <label>Número da CNH</label><input name="cnh" required placeholder="CNH categoria B ou superior">
+      <label>Veículo (modelo/cor)</label><input name="vehicle" required placeholder="Ex.: Onix prata">
+      <label>Placa do carro</label><input name="plate" required placeholder="ABC1D23">
+      <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
+      <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Você transporta idosos e cuidadores até o plantão.</p>`
       : role==='pharmacy' ? `
       <label>Nome da farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
@@ -385,6 +392,8 @@ A.submitRegister = async function(ev){
       body.cnh = f.get('cnh'); body.plate = f.get('plate'); body.city = f.get('city');
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
+    } else if (A.authRole === 'driver') {
+      body.cnh = f.get('cnh'); body.vehicle = f.get('vehicle'); body.plate = f.get('plate'); body.city = f.get('city');
     } else if (A.authRole === 'pharmacy') {
       body.pharmacyName = f.get('pharmacyName'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
       body.pharmacyAddress = { street:f.get('phStreet'), number:f.get('phNumber'), neighborhood:f.get('phNeighborhood'), city:f.get('phCity') };
@@ -397,6 +406,7 @@ A.submitRegister = async function(ev){
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado e seu atestado de bons antecedentes estão em conferência pela Gestora.';
     if (A.authRole==='courier') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas.';
+    if (A.authRole==='driver') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas de carro.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
@@ -490,7 +500,7 @@ async function loadCommon(){
     try { A.shop = await api('GET','/shop'); } catch(e){}
     try { A.delivery = await api('GET','/delivery'); } catch(e){}
   }
-  if (A.user && ['courier','pharmacy'].includes(A.user.role)) {
+  if (A.user && ['courier','driver','pharmacy'].includes(A.user.role)) {
     try { A.delivery = await api('GET','/delivery'); } catch(e){}
     try { A.wallet = await api('GET','/wallet'); } catch(e){}
     try { A.inbox = await api('GET','/messages'); } catch(e){}
@@ -551,8 +561,8 @@ async function pollOnce(){
       if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(); } catch(e){} }
       if (!isEditing() && A.screen==='app' && A.tab==='delivery') { try { await reloadDelivery(); render(); } catch(e){} }
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
-    } else if (['courier','pharmacy'].includes(A.user.role)) {
-      if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); if (A.user.role==='courier') shareCourierLocation(); render(); } catch(e){} }
+    } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
+      if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(); } catch(e){} }
     } else if (A.user.role === 'manager') {
       const monitoring = await api('GET','/manager/monitoring');
       const signature = monitoringSignature(monitoring);
@@ -862,7 +872,8 @@ function deliveryPayHtml(o){
 }
 function deliveryOrderHtml(o, viewerRole){
   const kindLabel = o.kind==='pharmacy' ? '💊 Farmácia ' + esc(o.pharmacyName||'')
-    : o.kind==='caregiver_ride' ? '🛵 Transporte do cuidador até o plantão'
+    : o.kind==='elderly_ride' ? '🚗 Carro para o idoso' + (o.roundTrip?' (ida e volta)':'') + (o.companion?' + acompanhante':'') + (o.wheelchair?' · cadeira de rodas':'')
+    : o.kind==='caregiver_ride' ? (o.vehicleType==='car'?'🚗 Carro':'🛵 Moto') + ' — transporte do cuidador até o plantão'
     : o.kind==='shop' ? '🛒 Lojinha Prepara Téc' : '📦 Busca/entrega avulsa';
   let h = `<div class="card"><div class="kv"><span><b>${kindLabel}</b></span><b>${BRL(o.total)}</b></div>
   <span class="pill ${o.status==='delivered'?'green':o.status==='cancelled'||o.status==='expired_unpaid'?'red':'blue'}">${esc(o.statusLabel||o.status)}</span>
@@ -870,7 +881,7 @@ function deliveryOrderHtml(o, viewerRole){
   if ((o.items||[]).length) h += o.items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
   if (o.productSubtotal>0) h += `<div class="kv"><span>Produtos</span><b>${BRL(o.productSubtotal)}</b></div>`;
-  h += `<div class="kv"><span>${o.kind==='caregiver_ride'?'Corrida do motoqueiro':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
+  h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
   if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua farmácia recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>`;
   if (viewerRole==='manager') h += `<div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
@@ -899,13 +910,13 @@ function deliveryOrderHtml(o, viewerRole){
     <p class="small muted">Endereço exato de coleta e entrega aparece depois que você aceitar.</p>`;
   }
   if (viewerRole==='courier' && o.status==='courier_accepted') {
-    if (o.kind!=='caregiver_ride') h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
-    h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':'📦 Coletei a encomenda'}</button>`;
+    if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
+    h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':'📦 Coletei a encomenda'}</button>`;
   }
   if (viewerRole==='courier' && o.status==='collected') {
-    if (o.kind!=='caregiver_ride') h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
+    if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
     <label>Nome de quem recebeu</label><input id="del-receiver-${o.id}" placeholder="Nome de quem recebeu">`;
-    h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':'✅ Entreguei'}</button>`;
+    h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':o.kind==='elderly_ride'?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
   }
   return h + `</div>`;
 }
@@ -967,6 +978,21 @@ function viewDeliveryFamily(){
     <button class="btn btn-green" onclick="A.pharmacyCheckout()">Fechar pedido e pagar</button></div>`;
   }
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
+  h += `<div class="card"><h3 style="margin-top:0">🚗 Carro para o idoso</h3>
+  <p class="small muted">Consulta, exame ou hospital — durante o plantão ou agendado. <b>Idoso só de carro, nunca de moto.</b> Preço a partir de ${BRL(cfg.carMinFee||10)}; você vê o valor antes de confirmar e paga Pix/cartão.</p>
+  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista">
+  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
+  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
+  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', {})}
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-round" style="width:auto;margin-right:8px">Ida e volta</label>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
+  <button class="btn btn-blue" onclick="A.quoteElderly()">Ver valor estimado</button>
+  ${A.elderlyQuote?`<div class="price-big">${BRL(A.elderlyQuote.deliveryFee)}</div>
+  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
+  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  <button class="btn btn-green" onclick="A.callElderlyCar()">Chamar carro por ${BRL(A.elderlyQuote.deliveryFee)}</button>`:''}
+  </div>`;
   h += `<div class="card"><h3 style="margin-top:0">📦 Buscar / levar encomenda</h3>
   <p class="small muted">Ex.: buscar remédio numa farmácia, levar exame, buscar documento. Descreva e informe coleta e entrega.</p>
   <label>O que o motoqueiro vai buscar/levar?</label><input id="errand-desc" placeholder="Ex.: buscar remédio já pago na farmácia X">
@@ -1010,6 +1036,24 @@ A.errandCheckout = async function(){
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
 };
+A.quoteElderly = async function(){
+  const pickupAddress=readAddressFields('elderly-pickup'), dropoffAddress=readAddressFields('elderly-drop');
+  const roundTrip=document.getElementById('elderly-round').checked;
+  try { A.elderlyQuote=await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:'car',roundTrip});
+    A.elderlyForm={pickupAddress,dropoffAddress,roundTrip,
+      companion:document.getElementById('elderly-companion').checked,
+      wheelchair:document.getElementById('elderly-wheel').checked,
+      description:document.getElementById('elderly-desc').value,
+      scheduledAt:document.getElementById('elderly-when').value||null};
+    render(); } catch(e){ A.err=e.message; render(); }
+};
+A.callElderlyCar = async function(){
+  try { const r=await api('POST','/delivery/checkout',{kind:'elderly_ride',vehicleType:'car',
+      ...(A.elderlyForm||{}),paymentMethod:A.deliveryMethod});
+    A.elderlyQuote=null; await reloadDelivery(); A.msg=r.note;
+    if (r.order.paymentError){A.err=r.order.paymentError;A.msg='';}
+    render(); window.scrollTo(0,0); } catch(e){ A.err=e.message; render(); }
+};
 A.checkDeliveryPayment = async function(id){
   try { const r=await api('POST','/delivery/orders/'+id+'/payment-check',{}); await reloadDelivery();
     A.msg = r.order.payment && r.order.payment.status==='paid' ? '✅ Pagamento confirmado!' : 'Ainda não apareceu como pago. Espere um pouquinho e confira de novo.';
@@ -1033,6 +1077,10 @@ function caregiverRideHtml(o){
   else if (o.status==='accepted') {
     const q = A.rideQuote[o.id];
     h += `<p><b>Deseja chamar o motoqueiro do CuidaGo para te transportar até a residência?</b></p>
+    <div class="seg">
+      <button class="${(A.rideVehicle||'moto')==='moto'?'on':''}" onclick="A.rideVehicle='moto';delete A.rideQuote['${o.id}'];render()">🛵 Moto</button>
+      <button class="${A.rideVehicle==='car'?'on':''}" onclick="A.rideVehicle='car';delete A.rideQuote['${o.id}'];render()">🚗 Carro</button>
+    </div>
     <p class="small muted">Você paga a corrida (Pix, cartão ou crédito da carteira). Se não quiser, é só ignorar — nada acontece.</p>
     <h3>Onde você está?</h3>
     <p class="small muted">O motoqueiro te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque. O destino é o endereço do plantão que a família pediu — você não precisa digitar.</p>
@@ -1047,7 +1095,7 @@ function caregiverRideHtml(o){
       <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button>
       <button class="${A.deliveryMethod==='wallet'?'on':''}" onclick="A.deliveryMethod='wallet';render()">Crédito da carteira (${BRL((A.wallet||{}).available||0)})</button>
     </div>
-    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Chamar motoqueiro por ${BRL(q.deliveryFee)}</button>`;
+    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Chamar ${A.rideVehicle==='car'?'carro':'motoqueiro'} por ${BRL(q.deliveryFee)}</button>`;
   } else h += `<p class="small muted">O motoqueiro pode ser chamado depois que você aceitar o plantão.</p>`;
   return h + `</div>`;
 }
@@ -1074,13 +1122,13 @@ A.quoteRide = async function(shiftOrderId){
   const dropoffAddress = o && o.place==='hospital'
     ? { street:(o.hospital&&o.hospital.name)||'Hospital', city:'Contagem', lat:o.lat, lng:o.lng }
     : { ...((o&&o.address)||{}), lat:o&&o.lat, lng:o&&o.lng };
-  try { A.rideQuote[shiftOrderId] = await api('POST','/delivery/quote',{pickupAddress, dropoffAddress}); A.ridePickup = A.ridePickup||{}; A.ridePickup[shiftOrderId]=pickupAddress; render(); }
+  try { A.rideQuote[shiftOrderId] = await api('POST','/delivery/quote',{pickupAddress, dropoffAddress, vehicleType:A.rideVehicle||'moto'}); A.ridePickup = A.ridePickup||{}; A.ridePickup[shiftOrderId]=pickupAddress; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.callRide = async function(shiftOrderId){
   const pickupAddress = (A.ridePickup||{})[shiftOrderId] || readAddressFields('ride-pickup-'+shiftOrderId);
   try {
-    const r = await api('POST','/delivery/checkout',{kind:'caregiver_ride', shiftOrderId, pickupAddress, paymentMethod:A.deliveryMethod});
+    const r = await api('POST','/delivery/checkout',{kind:'caregiver_ride', vehicleType:A.rideVehicle||'moto', shiftOrderId, pickupAddress, paymentMethod:A.deliveryMethod});
     await reloadDelivery(); try { A.wallet = await api('GET','/wallet'); } catch(e){}
     A.msg=r.note; if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
@@ -1099,9 +1147,10 @@ function viewDeliveryCaregiver(){
 }
 function viewCourier(){
   const d = A.delivery || { available:[], myOrders:[], approvalStatus:'pending', online:false };
-  if (A.tab==='wallet') return viewWalletGeneric('Motoqueiro');
-  if (A.tab==='account') return viewAccountGeneric('Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`);
-  let h = `<h1>🛵 Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}`;
+  const isDriver=A.user.role==='driver';
+  if (A.tab==='wallet') return viewWalletGeneric(isDriver?'Motorista':'Motoqueiro');
+  if (A.tab==='account') return viewAccountGeneric(isDriver?'Motorista':'Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`);
+  let h = `<h1>${isDriver?'🚗':'🛵'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}`;
   if ((d.approvalStatus||A.user.approvalStatus)!=='approved') {
     return h + `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro de motoqueiro está <b>aguardando aprovação da Gestora</b>. Depois de aprovado, você fica online e recebe corridas em qualquer cidade.</div>`;
   }
@@ -1125,7 +1174,7 @@ A.setCourierOnline = async function(on){
   catch(e){ A.err=e.message; render(); }
 };
 function shareCourierLocation(force){
-  if (!A.user || A.user.role!=='courier') return;
+  if (!A.user || !['courier','driver'].includes(A.user.role)) return;
   const d=A.delivery||{}; const active=(d.myOrders||[]).some(o=>['courier_accepted','collected'].includes(o.status));
   if (!d.online && !active) return;
   const now=Date.now(); if (!force && now-(A.lastCourierLocAt||0)<12000) return;
@@ -3098,6 +3147,14 @@ function managerExtrasHtml(){
     <div><label>Raio p/ motoqueiro ver corrida (km)</label><input name="acceptRadiusKm" type="number" min="1" max="200" value="${delCfg.acceptRadiusKm||25}"></div></div>
     <p class="small muted">Exemplos com os valores de hoje (tempo estimado a ${delCfg.avgSpeedKmh||30} km/h):</p>
     ${delEx.map(e=>`<div class="kv"><span>Corrida de ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motoqueiro ${BRL(e.courier)}</b></div>`).join('')}
+    <h3>Preço do carro (idoso e cuidador)</h3>
+    <div class="row"><div><label>Mínimo carro (R$)</label><input name="carMinFee" type="number" step="0.01" min="0" value="${delCfg.carMinFee!=null?delCfg.carMinFee:10}"></div>
+    <div><label>Base carro (R$)</label><input name="carBaseFee" type="number" step="0.01" min="0" value="${delCfg.carBaseFee!=null?delCfg.carBaseFee:3}"></div>
+    <div><label>Por km carro (R$)</label><input name="carPerKm" type="number" step="0.01" min="0" value="${delCfg.carPerKm!=null?delCfg.carPerKm:1.8}"></div></div>
+    <div class="row"><div><label>Por minuto carro (R$)</label><input name="carPerMinute" type="number" step="0.01" min="0" value="${delCfg.carPerMinute!=null?delCfg.carPerMinute:0.25}"></div>
+    <div><label>Sua comissão do carro (%)</label><input name="carPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.carPlatformPct!=null?delCfg.carPlatformPct:20}"></div></div>
+    <p class="small muted">Exemplos de carro:</p>
+    ${(fin.carExamples||[]).map(e=>`<div class="kv"><span>Carro ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motorista ${BRL(e.courier)}</b></div>`).join('')}
     <p class="small muted">Comissões de entrega registradas: <b>${BRL(fin.deliveryCommissionTotal||0)}</b>. Repasse que falhar fica em “Repasses pendentes” no topo de Finanças.</p>
     <button class="btn btn-blue" type="submit">Salvar entrega e comissões</button></form>`;
   h += `<h2>🛵 Pedidos de entrega</h2>`;
@@ -3130,7 +3187,8 @@ A.saveDeliveryConfig = async function(ev){
   try { await api('PUT','/settings',{delivery:{commissionOwnDeliveryPct:n('commissionOwnDeliveryPct'),
     commissionMotoPct:n('commissionMotoPct'), errandPlatformPct:n('errandPlatformPct'),
     baseFee:n('baseFee'), perKm:n('perKm'), perMinute:n('perMinute'), minFee:n('minFee'),
-    acceptRadiusKm:n('acceptRadiusKm')}});
+    acceptRadiusKm:n('acceptRadiusKm'), carBaseFee:n('carBaseFee'), carPerKm:n('carPerKm'),
+    carPerMinute:n('carPerMinute'), carMinFee:n('carMinFee'), carPlatformPct:n('carPlatformPct')}});
     A.settings = await api('GET','/settings'); await reloadFinances();
     A.msg='Entrega e comissões salvas. Confira os exemplos de 3, 5 e 10 km.'; render(); }
   catch(e){ A.err=e.message; render(); }
@@ -3326,9 +3384,9 @@ function viewManagerPeople(){
     <button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div></div>`;
   });
-  const couriers = people.filter(u=>u.role==='courier');
+  const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
-  h += `<h2>🛵 Motoqueiros (${couriers.length})</h2>
+  h += `<h2>🛵 Motoqueiros e 🚗 motoristas (${couriers.length})</h2>
   <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui. Aprove para ele ficar online e receber corridas.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
   couriers.forEach(u=>{
@@ -3338,7 +3396,7 @@ function viewManagerPeople(){
     ${u.online?'<span class="pill green">online</span>':''}
     ${u.motoPhoto?`<img class="preview" src="${esc(u.motoPhoto)}" alt="Moto de ${esc(u.name||'')}">`:''}
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar motoqueiro</button>`:''}
+    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div></div>`;
   });
