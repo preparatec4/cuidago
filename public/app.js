@@ -900,8 +900,28 @@ function deliveryPayHtml(o){
       <button class="btn btn-ghost" onclick="A.retryDeliveryPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
     h += `<button class="btn btn-ghost" onclick="A.cancelDelivery('${o.id}')">Cancelar</button>`;
   } else if (pay.status==='paid' && ['paid_waiting_pharmacy','waiting_courier'].includes(o.status)) {
-    h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>
-    <button class="btn btn-ghost btn-sm" onclick="A.cancelDelivery('${o.id}')">Cancelar antes da coleta (estorno total)</button>`;
+    h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
+    if (o.status==='waiting_courier' && !o.courierId) {
+      const who = o.vehicleType==='car' ? 'motorista' : 'motoqueiro';
+      h += `<div class="card" style="border:2px solid #f59e0b"><h3 style="margin-top:0">🤖 CuidaGo automático</h3>
+      <p class="small">Estamos chamando ${who} (busca em raio de <b>${o.searchRadiusKm||25} km</b>, ampliando sozinha). ${o.courierAcceptAlertAt?'Ainda ninguém aceitou — escolha o que fazer, sem depender da Gestora:':'Se demorar, você poderá:'}</p>
+      <button class="btn btn-blue btn-sm" onclick="A.deliveryWaitMore('${o.id}')">⏳ Aguardar mais (ampliar busca)</button>
+      <label>Aumentar entrega p/ atrair ${who} — bônus 100% dele (R$)</label>
+      <div class="row"><input id="bonus-${o.id}" type="number" min="1" max="500" step="1" value="5" style="margin:0">
+      <button class="btn btn-green btn-sm" style="width:auto;margin:0" onclick="A.deliveryIncrease('${o.id}')">💰 Aumentar entrega</button></div>
+      ${o.vehicleType==='moto'?`<button class="btn btn-ghost btn-sm" onclick="A.deliverySwitchCar('${o.id}')">🚗 Trocar moto por carro</button>`:''}
+      ${['pharmacy','shop'].includes(o.kind)?`<button class="btn btn-ghost btn-sm" onclick="A.deliveryPickupInstead('${o.id}')">🏪 Retirar no local (estorna a entrega)</button>`:''}
+      <button class="btn btn-red btn-sm" onclick="A.cancelDelivery('${o.id}')">Cancelar com estorno total</button></div>`;
+      if (o.extraPayment && o.extraPayment.status==='pending') {
+        h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Valor extra de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento.
+        ${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}
+        ${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}
+        ${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento extra</a>`:''}
+        <button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei o extra — conferir</button></div>`;
+      }
+    } else {
+      h += `<button class="btn btn-ghost btn-sm" onclick="A.cancelDelivery('${o.id}')">Cancelar antes da coleta (estorno total)</button>`;
+    }
   }
   return h;
 }
@@ -916,6 +936,12 @@ function deliveryOrderHtml(o, viewerRole){
   if ((o.items||[]).length) h += o.items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
   if (o.packageSize==='grande' || o.weightKg>=10) h += `<p class="small">📦 <b>Pacote grande/pesado</b>${o.weightKg?' · '+String(o.weightKg).replace('.',',')+' kg':''} — entrega de ${o.vehicleType==='car'?'carro':'moto'}.</p>`;
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
+  if (o.kind==='pharmacy' && ['moto','car'].includes(o.fulfillment) && ['waiting_courier','courier_accepted'].includes(o.status)) {
+    h += o.pharmacyPreparing
+      ? `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🧺 <b>Farmácia separando</b> há ${o.preparingMinutes||0} min · ${o.courierId ? (o.vehicleType==='car'?'motorista':'motoqueiro')+' já aceitou e está a caminho — coleta só quando a farmácia marcar pronto.' : (o.vehicleType==='car'?'motorista':'motoqueiro')+' já foi acionado ao mesmo tempo.'}</div>`
+      : `<div class="cert-banner ok">🧺 <b>Farmácia marcou pronto</b> para coleta.</div>`;
+  }
+  if (o.courierAcceptAlertAt && o.status==='waiting_courier' && !o.courierId) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⏳ Nenhum ${o.vehicleType==='car'?'motorista':'motoqueiro'} aceitou ainda. Pedido continua pago e aberto; Gestora já foi avisada.</div>`;
   if (o.productSubtotal>0) h += `<div class="kv"><span>Produtos</span><b>${BRL(o.productSubtotal)}</b></div>`;
   h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
@@ -931,12 +957,12 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.pickupPhoto) h += `<p class="small muted">Foto da coleta:</p><img class="preview" src="${esc(o.pickupPhoto)}" alt="Foto da coleta">`;
   if (o.deliveryPhoto) h += `<p class="small muted">Foto da entrega${o.receiverName?' — recebeu: '+esc(o.receiverName):''}</p><img class="preview" src="${esc(o.deliveryPhoto)}" alt="Foto da entrega">`;
   if (viewerRole==='family' || viewerRole==='caregiver') h += deliveryPayHtml(o);
-  if (viewerRole==='pharmacy' && o.status==='paid_waiting_pharmacy') {
+  if (viewerRole==='pharmacy' && (o.status==='paid_waiting_pharmacy' || (o.pharmacyPreparing && ['waiting_courier','courier_accepted'].includes(o.status)))) {
     h += ['moto','car'].includes(o.fulfillment)
       ? `<button class="btn btn-green" onclick="A.pharmacyReady('${o.id}')">🧺 Separado — pronto para o ${o.fulfillment==='car'?'motorista':'motoqueiro'} coletar</button>`
       : `<button class="btn btn-green" onclick="A.pharmacyOwnOut('${o.id}')">🛵 Saiu para entrega (entrega própria)</button>`;
   }
-  if (viewerRole==='pharmacy' && o.status==='out_for_delivery' && o.fulfillment==='pharmacy_own') {
+  if (viewerRole==='pharmacy' && (o.status==='ready_pickup' || (o.status==='out_for_delivery' && o.fulfillment==='pharmacy_own'))) {
     h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
     <label>Nome de quem recebeu</label><input id="del-receiver-${o.id}" placeholder="Nome de quem recebeu">
     <button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">✅ Confirmar entrega</button>`;
@@ -946,8 +972,11 @@ function deliveryOrderHtml(o, viewerRole){
     <p class="small muted">Endereço exato de coleta e entrega aparece depois que você aceitar.</p>`;
   }
   if (viewerRole==='courier' && o.status==='courier_accepted') {
-    if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
-    h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':'📦 Coletei a encomenda'}</button>`;
+    if (o.pharmacyPreparing) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Aguardando a farmácia separar</b> (há ${o.preparingMinutes||0} min). Você já foi acionado em paralelo; a coleta libera quando ela marcar pronto.</div>`;
+    else {
+      if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
+      h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':'📦 Coletei a encomenda'}</button>`;
+    }
   }
   if (viewerRole==='courier' && o.status==='collected') {
     if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
@@ -1115,6 +1144,27 @@ A.retryDeliveryPayment = async function(id, method){
   try { const r=await api('POST','/delivery/orders/'+id+'/payment-retry',{method}); await reloadDelivery();
     if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; } else A.msg='Nova cobrança gerada.';
     render(); } catch(e){ A.err=e.message; render(); }
+};
+A.deliveryWaitMore = async function(id){
+  try { const r=await api('POST','/delivery/orders/'+id+'/wait-more',{}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.deliveryIncrease = async function(id){
+  const el=document.getElementById('bonus-'+id); const amount=Number(el&&el.value);
+  if (!(amount>=1)) { A.err='Informe o bônus (mínimo R$ 1).'; render(); return; }
+  if (!confirm('Aumentar a entrega em '+BRL(amount)+'? O bônus vai 100% para o motoqueiro/motorista e você paga agora por Pix.')) return;
+  try { const r=await api('POST','/delivery/orders/'+id+'/increase-delivery',{amount,method:'pix'}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.deliverySwitchCar = async function(id){
+  if (!confirm('Trocar moto por carro? Se houver diferença de preço, ela aparece para você pagar.')) return;
+  try { const r=await api('POST','/delivery/orders/'+id+'/switch-car',{method:'pix'}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.deliveryPickupInstead = async function(id){
+  if (!confirm('Retirar no local? A taxa de entrega é estornada e o motoqueiro não é mais chamado.')) return;
+  try { const r=await api('POST','/delivery/orders/'+id+'/pickup-instead',{}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
 };
 A.cancelDelivery = async function(id){
   if (!confirm('Cancelar este pedido de entrega? Antes da coleta, o estorno é total.')) return;
@@ -3262,7 +3312,12 @@ function managerExtrasHtml(){
     <div><label>Por km (R$)</label><input name="perKm" type="number" step="0.01" min="0" value="${delCfg.perKm!=null?delCfg.perKm:1.1}"></div></div>
     <div class="row"><div><label>Por minuto estimado (R$)</label><input name="perMinute" type="number" step="0.01" min="0" value="${delCfg.perMinute!=null?delCfg.perMinute:0.15}"></div>
     <div><label>Sua comissão da corrida (%)</label><input name="errandPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.errandPlatformPct!=null?delCfg.errandPlatformPct:20}"></div>
-    <div><label>Raio p/ motoqueiro ver corrida (km)</label><input name="acceptRadiusKm" type="number" min="1" max="200" value="${delCfg.acceptRadiusKm||25}"></div></div>
+    <div><label>Raio p/ motoqueiro ver corrida (km)</label><input name="acceptRadiusKm" type="number" min="1" max="200" value="${delCfg.acceptRadiusKm||25}"></div>
+    <div><label>Alertar se ninguém aceitar em (minutos)</label><input name="courierAcceptAlertMinutes" type="number" min="1" max="180" value="${delCfg.courierAcceptAlertMinutes||10}"></div></div>
+    <div class="row"><div><label>Ampliar raio a cada (minutos)</label><input name="courierRadiusExpandMinutes" type="number" min="1" max="120" value="${delCfg.courierRadiusExpandMinutes||5}"></div>
+    <div><label>Ampliar quanto (km)</label><input name="courierRadiusExpandKm" type="number" min="1" max="100" value="${delCfg.courierRadiusExpandKm||10}"></div>
+    <div><label>Raio máximo da busca (km)</label><input name="courierMaxRadiusKm" type="number" min="5" max="500" value="${delCfg.courierMaxRadiusKm||100}"></div></div>
+    <p class="small muted">Compra na farmácia: ao pagar, a farmácia separa <b>e o motoqueiro/motorista é acionado ao mesmo tempo</b>. Se ninguém aceitar no prazo acima, você, a farmácia e a família são avisados — o pedido pago <b>não cancela</b>. Entrega própria da farmácia não aciona moto.</p>
     <p class="small muted">Exemplos com os valores de hoje (tempo estimado a ${delCfg.avgSpeedKmh||30} km/h):</p>
     ${delEx.map(e=>`<div class="kv"><span>Corrida de ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motoqueiro ${BRL(e.courier)}</b></div>`).join('')}
     <h3>Preço do carro — faixa Uber/99Pop (idoso, cuidador e entrega de pacote grande)</h3>
@@ -3306,7 +3361,7 @@ A.saveDeliveryConfig = async function(ev){
   try { await api('PUT','/settings',{delivery:{commissionOwnDeliveryPct:n('commissionOwnDeliveryPct'),
     commissionMotoPct:n('commissionMotoPct'), errandPlatformPct:n('errandPlatformPct'),
     baseFee:n('baseFee'), perKm:n('perKm'), perMinute:n('perMinute'), minFee:n('minFee'),
-    acceptRadiusKm:n('acceptRadiusKm'), carBaseFee:n('carBaseFee'), carPerKm:n('carPerKm'),
+    acceptRadiusKm:n('acceptRadiusKm'), courierAcceptAlertMinutes:n('courierAcceptAlertMinutes'), courierRadiusExpandMinutes:n('courierRadiusExpandMinutes'), courierRadiusExpandKm:n('courierRadiusExpandKm'), courierMaxRadiusKm:n('courierMaxRadiusKm'), carBaseFee:n('carBaseFee'), carPerKm:n('carPerKm'),
     carPerMinute:n('carPerMinute'), carMinFee:n('carMinFee'), carPlatformPct:n('carPlatformPct')}});
     A.settings = await api('GET','/settings'); await reloadFinances();
     A.msg='Entrega e comissões salvas. Confira os exemplos de 3, 5 e 10 km.'; render(); }
@@ -3464,17 +3519,62 @@ A.sendAlert = async function(ev){
   return false;
 };
 function managerPersonFormHtml(role){
-  const isCg = role === 'caregiver';
+  const labels={caregiver:'cuidador(a)',family:'cliente',courier:'motoqueiro',driver:'motorista',pharmacy:'empresa / farmácia'};
+  const label=labels[role]||role;
+  let extra='';
+  if (role==='caregiver') extra='<label>Anos de experiência (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">';
+  if (role==='courier'||role==='driver') extra=`<div class="row"><div><label>CNH</label><input name="cnh" placeholder="Número da CNH"></div>
+    <div><label>Placa</label><input name="plate" placeholder="ABC1D23"></div>
+    <div><label>Cidade onde atende</label><input name="city" placeholder="Qualquer cidade"></div></div>
+    ${role==='driver'?'<label>Veículo</label><input name="vehicle" placeholder="Ex.: Onix prata">':''}`;
+  if (role==='pharmacy') extra=`<label>Nome da empresa / farmácia</label><input name="pharmacyName" required placeholder="Ex.: Farmácia Saúde">
+    <div class="row"><div><label>CNPJ</label><input name="cnpj" placeholder="Somente números"></div>
+    <div><label>Responsável</label><input name="responsible" placeholder="Nome do responsável"></div></div>
+    <label>Rua</label><input name="phStreet" required placeholder="Rua da empresa">
+    <div class="row"><div><label>Número</label><input name="phNumber"></div>
+    <div><label>Bairro</label><input name="phNeighborhood"></div>
+    <div><label>Cidade</label><input name="phCity" required placeholder="Cidade"></div></div>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="ownDelivery" checked style="width:auto;margin-right:8px">Empresa também entrega por conta própria</label>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" checked style="width:auto;margin-right:8px">Aceita entrega CuidaGo (moto/carro acionado ao pagar)</label>`;
   return `<form class="card" onsubmit="return A.addManagerPerson(event,'${role}')">
-  <h3 style="margin-top:0">${isCg ? '➕ Adicionar cuidador(a) manualmente' : '➕ Adicionar cliente manualmente'}</h3>
-  <p class="small muted">Para quem não consegue se cadastrar sozinho. Defina uma senha provisória e passe para a pessoa entrar com o e-mail dela.${isCg ? ' Sem certificado/atestado ainda, ela entra marcada como pendente de documento.' : ''}</p>
-  <label>Nome completo</label><input name="name" required placeholder="Nome da pessoa">
+  <h3 style="margin-top:0">➕ Adicionar ${label} manualmente</h3>
+  <p class="small muted">Você cadastra e já fica <b>aprovado(a)</b> por você. Defina uma senha provisória e passe para a pessoa/empresa entrar com o e-mail dela.${role==='caregiver'?' Sem certificado/atestado ainda, entra marcada como pendente de documento.':''}</p>
+  <label>${role==='pharmacy'?'Nome do responsável / contato':'Nome completo'}</label><input name="name" required placeholder="Nome">
   <label>E-mail (login no app)</label><input name="email" type="email" required placeholder="pessoa@email.com">
   <label>Telefone / WhatsApp</label><input name="phone" required placeholder="(31) 99999-9999">
   <label>CPF (opcional)</label><input name="cpf" placeholder="Somente números">
-  ${isCg ? '<label>Anos de experiência (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">' : ''}
+  ${extra}
   <label>Senha provisória (mínimo 6 caracteres)</label><input name="password" required minlength="6" placeholder="Senha para passar para a pessoa">
-  <button class="btn btn-green" type="submit">${isCg ? 'Adicionar cuidador(a)' : 'Adicionar cliente'}</button></form>`;
+  <button class="btn btn-green" type="submit">Adicionar ${label}</button></form>`;
+}
+function managerEditPersonHtml(u){
+  const ph=u.pharmacy||{};
+  const addr=ph.address||{};
+  return `<details style="margin-top:8px"><summary class="small"><b>✏️ Editar / desativar</b></summary>
+  <form onsubmit="return A.editManagerPerson(event,'${u.id}')" style="margin-top:8px">
+  <label>Nome</label><input name="name" value="${esc(u.name||'')}">
+  <label>E-mail de login</label><input name="email" type="email" value="${esc(u.email||'')}">
+  <label>Telefone</label><input name="phone" value="${esc(u.phone||'')}">
+  <label>CPF</label><input name="cpf" value="${esc(u.cpf||'')}">
+  ${['courier','driver'].includes(u.role)?`<div class="row"><div><label>CNH</label><input name="cnh" value="${esc(u.cnh||'')}"></div>
+  <div><label>Placa</label><input name="plate" value="${esc(u.plate||'')}"></div>
+  <div><label>Cidade</label><input name="city" value="${esc(u.city||'')}"></div></div>
+  ${u.role==='driver'?`<label>Veículo</label><input name="vehicle" value="${esc(u.vehicle||'')}">`:''}`:''}
+  ${u.role==='pharmacy'?`<label>Nome da empresa</label><input name="pharmacyName" value="${esc(ph.name||u.name||'')}">
+  <div class="row"><div><label>CNPJ</label><input name="cnpj" value="${esc(ph.cnpj||u.cnpj||'')}"></div>
+  <div><label>Responsável</label><input name="responsible" value="${esc(ph.responsible||'')}"></div></div>
+  <label>Rua</label><input name="phStreet" value="${esc(addr.street||'')}">
+  <div class="row"><div><label>Número</label><input name="phNumber" value="${esc(addr.number||'')}"></div>
+  <div><label>Bairro</label><input name="phNeighborhood" value="${esc(addr.neighborhood||'')}"></div>
+  <div><label>Cidade</label><input name="phCity" value="${esc(addr.city||'')}"></div></div>
+  <label style="display:block;margin:8px 0"><input type="checkbox" name="ownDelivery" ${ph.ownDelivery!==false?'checked':''} style="width:auto;margin-right:8px">Entrega própria da empresa</label>
+  <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" ${ph.motoDelivery!==false?'checked':''} style="width:auto;margin-right:8px">Entrega CuidaGo (moto/carro)</label>`:''}
+  <label>Nova senha provisória (opcional)</label><input name="password" minlength="6" placeholder="Deixe vazio para manter">
+  <button class="btn btn-blue btn-sm" type="submit">Salvar edição</button>
+  ${u.disabledAt
+    ? `<button type="button" class="btn btn-green btn-sm" onclick="A.toggleManagerPerson('${u.id}',false)">Reativar</button>`
+    : `<button type="button" class="btn btn-ghost btn-sm" onclick="A.toggleManagerPerson('${u.id}',true)">Desativar (sem excluir)</button>`}
+  </form></details>`;
 }
 function viewManagerPeople(){
   const people = A.manager.people || [];
@@ -3502,10 +3602,11 @@ function viewManagerPeople(){
     ${hasBg?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     <button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
-    </div></div>`;
+    </div>${u.disabledAt?'<span class="pill red">desativado(a)</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
+  h += managerPersonFormHtml('courier'); h += managerPersonFormHtml('driver');
   h += `<h2>🛵 Motoqueiros e 🚗 motoristas (${couriers.length})</h2>
   <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui. Aprove para ele ficar online e receber corridas.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
@@ -3518,9 +3619,10 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
-    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div></div>`;
+    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
-  h += `<h2>💊 Farmácias parceiras (${pharmacyUsers.length})</h2>
+  h += managerPersonFormHtml('pharmacy');
+  h += `<h2>💊 Empresas / farmácias parceiras (${pharmacyUsers.length})</h2>
   <p class="small muted">Aprove para a farmácia cadastrar produtos e vender. Comissão você define em Finanças.</p>`;
   if (!pharmacyUsers.length) h += `<div class="empty">Nenhuma farmácia cadastrada ainda.</div>`;
   pharmacyUsers.forEach(u=>{
@@ -3530,7 +3632,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
-    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','farmácia')">Excluir</button></div></div>`;
+    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('family');
   h += `<h2>Clientes / Famílias (${families.length})</h2>`;
@@ -3538,7 +3640,7 @@ function viewManagerPeople(){
   families.forEach(u=>{
     h += `<div class="card"><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div>
-    <div style="margin-top:8px"><button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div></div>`;
+    <div style="margin-top:8px"><button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
@@ -3553,14 +3655,39 @@ A.addManagerPerson = async function(ev, role){
   const f = new FormData(ev.target);
   const body = { role, name:f.get('name'), email:f.get('email'), phone:f.get('phone'), cpf:f.get('cpf')||'', password:f.get('password') };
   if (role==='caregiver' && f.get('experienceYears')!=='') body.experienceYears = Number(f.get('experienceYears'));
+  if (role==='courier'||role==='driver') { body.cnh=f.get('cnh')||''; body.plate=f.get('plate')||''; body.city=f.get('city')||''; body.vehicle=f.get('vehicle')||''; }
+  if (role==='pharmacy') { body.pharmacyName=f.get('pharmacyName'); body.cnpj=f.get('cnpj')||''; body.responsible=f.get('responsible')||'';
+    body.ownDelivery=!!f.get('ownDelivery'); body.motoDelivery=!!f.get('motoDelivery');
+    body.pharmacyAddress={street:f.get('phStreet'),number:f.get('phNumber'),neighborhood:f.get('phNeighborhood'),city:f.get('phCity')}; }
   try {
     const created = await api('POST','/manager/people', body);
     A.manager.people = await api('GET','/manager/people');
-    A.msg = (role==='caregiver' ? 'Cuidador(a) adicionado(a): ' : 'Cliente adicionado: ') + (created.name||'') + '. Passe para a pessoa o e-mail e a senha provisória que você definiu para ela entrar.';
+    A.msg = 'Adicionado(a) e já aprovado(a): ' + (created.name||'') + '. Passe o e-mail e a senha provisória que você definiu para entrar.';
     A.err='';
   } catch(e){ A.err=e.message; A.msg=''; }
   render();
   return false;
+};
+A.editManagerPerson = async function(ev, userId){
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const body = { name:f.get('name'), email:f.get('email'), phone:f.get('phone'), cpf:f.get('cpf')||'' };
+  if (f.get('password')) body.password = f.get('password');
+  ['cnh','plate','city','vehicle','pharmacyName','cnpj','responsible'].forEach(k=>{ if (f.get(k)!=null) body[k]=f.get(k); });
+  if (f.get('phStreet')!=null) { body.ownDelivery=!!f.get('ownDelivery'); body.motoDelivery=!!f.get('motoDelivery');
+    body.pharmacyAddress={street:f.get('phStreet'),number:f.get('phNumber'),neighborhood:f.get('phNeighborhood'),city:f.get('phCity')}; }
+  try { await api('PATCH','/manager/people/'+userId, body);
+    A.manager.people = await api('GET','/manager/people'); A.msg='Cadastro atualizado.'; A.err='';
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render(); return false;
+};
+A.toggleManagerPerson = async function(userId, disabled){
+  if (!confirm(disabled ? 'Desativar esta conta? A pessoa/empresa perde o acesso, mas nada é apagado.' : 'Reativar esta conta?')) return;
+  try { await api('PATCH','/manager/people/'+userId,{disabled});
+    A.manager.people = await api('GET','/manager/people');
+    A.msg = disabled ? 'Conta desativada (sem excluir).' : 'Conta reativada e aprovada.'; A.err='';
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
 };
 A.deleteManagerPerson = async function(userId, name, kind){
   if (!confirm('Excluir ' + kind + ' ' + name + ' do aplicativo?\n\nA pessoa perde o acesso e sai das listas. Pedidos e financeiro antigos ficam guardados.')) return;

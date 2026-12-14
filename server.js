@@ -1604,7 +1604,7 @@ function markShopOrderPaid(order, via) {
         paymentError: null, pixUnavailable: false, stockDecremented: true,
         courierId: null, courierLat: null, courierLng: null, courierLocAt: null,
         pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null,
-        history: [{ status: 'waiting_courier', at: Date.now(), note: 'Pedido da lojinha pago; aguardando ' + (order.deliveryVehicle === 'car' ? 'motorista' : 'motoqueiro') + '.' }],
+        courierDispatchAt: Date.now(), searchRadiusKm: dcfg.acceptRadiusKm, lastRadiusExpandAt: Date.now(), history: [{ status: 'waiting_courier', at: Date.now(), note: 'Pedido da lojinha pago; aguardando ' + (order.deliveryVehicle === 'car' ? 'motorista' : 'motoqueiro') + '.' }],
         createdAt: Date.now(), paidAt: Date.now() };
       db.deliveryOrders.push(ride);
       order.deliveryOrderId = ride.id;
@@ -1663,6 +1663,10 @@ function deliveryConfig() {
     carPerMinute: money(c.carPerMinute, 0.25), carMinFee: money(c.carMinFee, 8),
     carPlatformPct: pct(c.carPlatformPct, 20),
     acceptRadiusKm: Math.min(200, Math.max(1, Number(c.acceptRadiusKm) || 25)),
+    courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(c.courierAcceptAlertMinutes) || 10)),
+    courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(c.courierRadiusExpandMinutes) || 5)),
+    courierRadiusExpandKm: Math.min(100, Math.max(1, Number(c.courierRadiusExpandKm) || 10)),
+    courierMaxRadiusKm: Math.min(500, Math.max(5, Number(c.courierMaxRadiusKm) || 100)),
   };
 }
 function cleanAddress(a) {
@@ -1761,16 +1765,23 @@ function pharmacyStockAvailable(pr) {
 const DELIVERY_STATUS_LABEL = {
   awaiting_payment: 'Aguardando pagamento',
   paid_waiting_pharmacy: 'Pago — farmácia separando',
-  waiting_courier: 'Aguardando motoqueiro',
+  waiting_courier: 'Aguardando motoqueiro/motorista',
   courier_accepted: 'Motoqueiro a caminho da coleta',
   collected: 'Coletado — a caminho da entrega',
   out_for_delivery: 'Saiu para entrega',
-  delivered: 'Entregue', cancelled: 'Cancelado',
+  delivered: 'Entregue', cancelled: 'Cancelado', ready_pickup: 'Pronto para retirar no local',
   expired_unpaid: 'Expirado sem pagamento',
 };
 function deliveryOrderView(o, viewer) {
   if (!o) return null;
   const out = { ...o, statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status };
+  if (o.kind === 'pharmacy' && ['moto','car'].includes(o.fulfillment)) {
+    out.pharmacyPrepStatus = o.pharmacyPrepStatus || (o.status === 'paid_waiting_pharmacy' ? 'preparing' : 'ready');
+    out.pharmacyPreparing = out.pharmacyPrepStatus === 'preparing';
+    out.preparingMinutes = o.paidAt ? Math.max(0, Math.floor((Date.now() - o.paidAt) / 60000)) : 0;
+    if (out.pharmacyPreparing && o.courierId) out.statusLabel = 'Farmácia separando — ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' a caminho';
+    else if (out.pharmacyPreparing) out.statusLabel = 'Farmácia separando + chamando ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro');
+  }
   const fam = findUserById(o.familyId);
   const courier = o.courierId ? findUserById(o.courierId) : null;
   const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
@@ -1817,6 +1828,47 @@ function deliveryNotify(order, userIds, text, title) {
 function managerIds() { return db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id); }
 function expireDeliveryOrders() {
   let changed = false;
+  // Nenhum motoqueiro/motorista aceitou no prazo: alerta Gestora, farmácia
+  // e família, SEM cancelar o pedido pago (Bruno 2026-12-14).
+  const alertMin = deliveryConfig().courierAcceptAlertMinutes;
+  const dc = deliveryConfig();
+  for (const o of (db.deliveryOrders || [])) {
+    // Busca amplia o raio automaticamente enquanto aguarda aceite.
+    if (o.status === 'waiting_courier' && !o.courierId && o.courierDispatchAt) {
+      if (!o.searchRadiusKm) o.searchRadiusKm = dc.acceptRadiusKm;
+      const lastExpand = o.lastRadiusExpandAt || o.courierDispatchAt;
+      if (Date.now() - lastExpand >= dc.courierRadiusExpandMinutes * 60000
+          && o.searchRadiusKm < dc.courierMaxRadiusKm) {
+        o.searchRadiusKm = Math.min(dc.courierMaxRadiusKm, o.searchRadiusKm + dc.courierRadiusExpandKm);
+        o.lastRadiusExpandAt = Date.now();
+        o.history = o.history || [];
+        o.history.push({ status: o.status, at: Date.now(), note: 'Busca ampliada automaticamente para raio de ' + o.searchRadiusKm + ' km.' });
+        pushDeliveryToCouriers(o);
+        changed = true;
+      }
+    }
+    if (o.status === 'waiting_courier' && !o.courierId && o.payment && o.payment.status === 'paid'
+        && !o.courierAcceptAlertAt && o.courierDispatchAt
+        && Date.now() >= (o.nextCourierAlertAt || (o.courierDispatchAt + alertMin * 60000))) {
+      o.courierAcceptAlertAt = Date.now();
+      o.history = o.history || [];
+      o.history.push({ status: o.status, at: Date.now(), note: 'Nenhum ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' aceitou em ' + alertMin + ' min. Gestora, farmácia e família alertadas; pedido continua pago e aberto.' });
+      const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
+      const who = o.vehicleType === 'car' ? 'motorista' : 'motoqueiro';
+      // Chat automático do pedido (Bruno): opções sem depender da Gestora.
+      o.familyOptionsAt = Date.now();
+      db.messages.push({ id: nextId('m'), orderId: null, deliveryOrderId: o.id, toUserId: o.familyId,
+        fromUserId: 'manager', fromRole: 'manager', kind: 'delivery_auto_options',
+        text: '🤖 CuidaGo automático: ainda nenhum ' + who + ' aceitou seu pedido. Escolha no pedido: 1) Aguardar mais (busca continua ampliando o raio) · 2) Cancelar com estorno total · 3) Aumentar o valor da entrega para atrair ' + who + (o.vehicleType === 'moto' ? ' · 4) Trocar moto por carro' : '') + (['pharmacy','shop'].includes(o.kind) ? ' · 5) Retirar no local' : '') + '.',
+        data: { options: ['wait_more','cancel_refund','increase_delivery', ...(o.vehicleType === 'moto' ? ['switch_car'] : []), ...(['pharmacy','shop'].includes(o.kind) ? ['pickup_instead'] : [])] },
+        createdAt: Date.now() });
+      deliveryNotify(o, [o.familyId], '⏳ Ainda nenhum ' + who + ' aceitou. Abra o app e escolha: aguardar mais, cancelar com estorno total, aumentar o valor da entrega para atrair ' + who + (o.vehicleType === 'moto' ? ', trocar para carro' : '') + (['pharmacy','shop'].includes(o.kind) ? ' ou retirar no local' : '') + '. A busca continua ampliando o raio.', 'CuidaGo Entrega — escolha o que fazer');
+      if (ph) deliveryNotify(o, [ph.ownerUserId], '⏳ Nenhum ' + who + ' aceitou ainda o pedido pago. Continue separando/marque pronto; a Gestora foi avisada.', 'CuidaGo Entrega');
+      deliveryNotify(o, managerIds(), '⚠️ Entrega paga sem ' + who + ' há ' + alertMin + ' min. Pedido continua aberto; chame alguém ou acompanhe em Finanças.', 'CuidaGo Entrega sem aceite');
+      pushDeliveryToCouriers(o);
+      changed = true;
+    }
+  }
   for (const o of (db.deliveryOrders || [])) {
     if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
         && !(o.payment && o.payment.status === 'paid')) {
@@ -1866,17 +1918,28 @@ function markDeliveryOrderPaid(order, via) {
     order.stockDecremented = true;
   }
   if (['awaiting_payment', 'expired_unpaid'].includes(order.status)) {
-    order.status = order.kind === 'pharmacy' ? 'paid_waiting_pharmacy' : 'waiting_courier';
-    order.history = order.history || [];
-    order.history.push({ status: order.status, at: Date.now(), note: 'Pagamento confirmado (' + (via || '') + ').' });
     const ph = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
+    const cuidaGoDelivers = order.kind === 'pharmacy' && ['moto','car'].includes(order.fulfillment);
+    // Farmácia + motoqueiro EM PARALELO (Bruno 2026-12-14): ao pagar, a
+    // farmácia separa E o motoqueiro/motorista já é acionado para ir buscar.
+    // Entrega própria da farmácia NÃO aciona moto.
+    order.status = order.kind === 'pharmacy' && !cuidaGoDelivers ? 'paid_waiting_pharmacy' : 'waiting_courier';
+    if (order.kind === 'pharmacy') {
+      order.pharmacyPrepStatus = 'preparing';
+      order.pharmacyReadyAt = null;
+    }
+    if (order.status === 'waiting_courier') { order.courierDispatchAt = Date.now(); order.searchRadiusKm = deliveryConfig().acceptRadiusKm; order.lastRadiusExpandAt = Date.now(); }
+    order.history = order.history || [];
+    order.history.push({ status: order.status, at: Date.now(), note: 'Pagamento confirmado (' + (via || '') + ').' + (cuidaGoDelivers ? ' Farmácia separando e ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' acionado ao mesmo tempo.' : '') });
     deliveryNotify(order, [order.familyId],
-      '✅ Pagamento confirmado! ' + (order.kind === 'pharmacy'
-        ? 'A farmácia já recebeu seu pedido e vai separar.'
-        : 'Sua encomenda foi liberada para os motoqueiros perto da coleta.'),
+      '✅ Pagamento confirmado! ' + (cuidaGoDelivers
+        ? 'A farmácia já está separando e o ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' já foi acionado para ir buscar.'
+        : order.kind === 'pharmacy'
+          ? 'A farmácia já recebeu seu pedido, vai separar e entregar.'
+          : 'Sua encomenda foi liberada para os motoqueiros perto da coleta.'),
       '🛵 CuidaGo Entrega pago');
     if (ph) deliveryNotify(order, [ph.ownerUserId],
-      '🛵 Novo pedido pago na sua farmácia: ' + (order.items || []).map(i => i.quantity + 'x ' + i.name).join(', ') + '. Separe e marque pronto.',
+      '🛵 Novo pedido pago na sua farmácia: ' + (order.items || []).map(i => i.quantity + 'x ' + i.name).join(', ') + '. Separe e marque pronto.' + (cuidaGoDelivers ? ' O ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' já foi acionado em paralelo.' : ''),
       'Novo pedido na farmácia');
     deliveryNotify(order, managerIds(), '🛵 Pedido de entrega pago (' + DELIVERY_STATUS_LABEL[order.status] + ').', 'CuidaGo Entrega');
     if (order.status === 'waiting_courier') pushDeliveryToCouriers(order);
@@ -1885,8 +1948,11 @@ function markDeliveryOrderPaid(order, via) {
   return false;
 }
 function pushDeliveryToCouriers(order) {
-  const ids = db.users.filter(x => x.role === (order.vehicleType === 'car' ? 'driver' : 'courier') && !x.deletedAt && x.online
-    && x.approvalStatus === 'approved').map(x => x.id);
+  const radius = order.searchRadiusKm || deliveryConfig().acceptRadiusKm;
+  const ids = db.users.filter(x => x.role === (order.vehicleType === 'car' ? 'driver' : 'courier') && !x.deletedAt && !x.disabledAt && x.online
+    && x.approvalStatus === 'approved'
+    && !(x.lastLocation && order.pickupAddress && order.pickupAddress.lat != null
+      && haversineKm(x.lastLocation.lat, x.lastLocation.lng, order.pickupAddress.lat, order.pickupAddress.lng) > radius)).map(x => x.id);
   if (ids.length) sendPushToUsers(ids, { title: '🛵 Nova corrida CuidaGo',
     body: 'Coleta em ' + ((order.pickupAddress && (order.pickupAddress.neighborhood || order.pickupAddress.city)) || 'perto de você') + ' — abra o app para aceitar.',
     tag: 'delivery-courier-' + order.id, url: '/', kind: 'delivery', deliveryOrderId: order.id },
@@ -1908,6 +1974,58 @@ async function refreshDeliveryPaymentStatus(order, force) {
     if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
   } catch (e) { order.payment.checkError = e.message; }
   return false;
+}
+function recordFamilyChoice(order, choice, detail) {
+  order.familyChoiceLog = order.familyChoiceLog || [];
+  order.familyChoiceLog.push({ choice, detail: detail || null, at: Date.now() });
+  order.history = order.history || [];
+  order.history.push({ status: order.status, at: Date.now(), note: 'Família escolheu no chat automático: ' + choice + (detail ? ' (' + detail + ')' : '') + '.' });
+  db.messages.push({ id: nextId('m'), orderId: null, deliveryOrderId: order.id, toUserId: order.familyId,
+    fromUserId: 'manager', fromRole: 'manager', kind: 'delivery_auto_options',
+    text: '🤖 CuidaGo automático: sua escolha foi registrada — ' + choice + (detail ? ' (' + detail + ')' : '') + '.',
+    createdAt: Date.now() });
+}
+async function createDeliveryExtraCharge(order, user, amount, method, purpose) {
+  // Cobrança extra (bônus p/ atrair motoqueiro / diferença moto->carro).
+  // Só aplica no pedido depois de paga; simulado aplica na hora no check.
+  const customer = await ensureFamilyCustomer(user);
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const charge = await asaasRequest('POST', '/payments', {
+    customer, billingType: method === 'card' ? 'CREDIT_CARD' : 'PIX',
+    value: round2(amount), dueDate: due,
+    description: 'CuidaGo Entrega — ' + purpose,
+    externalReference: 'delivery-extra:' + order.id,
+  });
+  const extra = { chargeId: charge.id, amount: round2(amount), method, purpose,
+    status: 'pending', invoiceUrl: charge.invoiceUrl || null, pixPayload: null, pixQrImage: null,
+    createdAt: Date.now(), paidAt: null };
+  if (method === 'pix') {
+    try { const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
+      extra.pixPayload = qr.payload || null; extra.pixQrImage = qr.encodedImage || null; } catch {}
+  }
+  return extra;
+}
+function applyDeliveryExtra(order, extra) {
+  if (!extra || extra.appliedAt) return false;
+  extra.appliedAt = Date.now(); extra.status = 'paid'; extra.paidAt = extra.paidAt || Date.now();
+  order.total = round2(order.total + extra.amount);
+  order.deliveryFee = round2(order.deliveryFee + extra.amount);
+  if (extra.purpose === 'bonus') {
+    order.bonusAmount = round2((order.bonusAmount || 0) + extra.amount);
+    order.courierAmount = round2((order.courierAmount || 0) + extra.amount); // bônus 100% do motoqueiro
+  } else if (extra.purpose === 'switch_car') {
+    const cfg = deliveryConfig();
+    const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
+    order.platformAmount = platform;
+    order.courierAmount = round2(order.deliveryFee - platform + (order.bonusAmount || 0));
+  }
+  order.courierAcceptAlertAt = null;
+  order.nextCourierAlertAt = Date.now() + deliveryConfig().courierAcceptAlertMinutes * 60000;
+  order.searchRadiusKm = Math.min(deliveryConfig().courierMaxRadiusKm,
+    (order.searchRadiusKm || deliveryConfig().acceptRadiusKm) + deliveryConfig().courierRadiusExpandKm);
+  order.lastRadiusExpandAt = Date.now();
+  pushDeliveryToCouriers(order);
+  return true;
 }
 async function settleDeliveryOrder(order) {
   // Repasses na entrega concluída; falha fica pendente visível em Finanças.
@@ -2132,6 +2250,7 @@ async function handleApi(req, res, pathname, body) {
     if (!u || !password || hashPassword(password, u.salt) !== u.passwordHash) {
       return sendErr(res, 401, 'e-mail ou senha inválidos');
     }
+    if (u.disabledAt) return sendErr(res, 403, 'Sua conta foi desativada pela Gestora. Fale com a Prepara Téc.');
     refreshCertStatus(u);
     const token = newToken();
     db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
@@ -2479,6 +2598,10 @@ async function handleApi(req, res, pathname, body) {
         carBaseFee: money(d.carBaseFee, cur.carBaseFee), carPerKm: money(d.carPerKm, cur.carPerKm),
         carPerMinute: money(d.carPerMinute, cur.carPerMinute), carMinFee: money(d.carMinFee, cur.carMinFee),
         carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true,
+        courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(d.courierAcceptAlertMinutes) || cur.courierAcceptAlertMinutes)),
+        courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(d.courierRadiusExpandMinutes) || cur.courierRadiusExpandMinutes)),
+        courierRadiusExpandKm: Math.min(100, Math.max(1, Number(d.courierRadiusExpandKm) || cur.courierRadiusExpandKm)),
+        courierMaxRadiusKm: Math.min(500, Math.max(5, Number(d.courierMaxRadiusKm) || cur.courierMaxRadiusKm)),
       };
     }
     await saveDb();
@@ -3337,7 +3460,9 @@ async function handleApi(req, res, pathname, body) {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
       if (u.approvalStatus === 'approved' && u.online) {
         const wantVehicle = u.role === 'driver' ? 'car' : 'moto';
-        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && (o.vehicleType || 'moto') === wantVehicle);
+        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && (o.vehicleType || 'moto') === wantVehicle
+          && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
+            && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
         // Perto primeiro quando há GPS; sem limitar cidade.
         const loc = u.lastLocation;
         available.sort((a, b) => {
@@ -3494,6 +3619,7 @@ async function handleApi(req, res, pathname, body) {
       paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
       payment: null, paymentError: null, pixUnavailable: false, stockDecremented: false,
       courierId: null, courierLat: null, courierLng: null, courierLocAt: null,
+      pharmacyPrepStatus: null, pharmacyReadyAt: null, courierDispatchAt: null, courierAcceptAlertAt: null,
       pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null,
       history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
       createdAt: Date.now(), paidAt: null };
@@ -3526,7 +3652,7 @@ async function handleApi(req, res, pathname, body) {
         ? 'Pago com crédito da carteira. Motoqueiros perto da coleta já foram avisados.'
         : 'Pague para liberar. Só depois do pagamento a farmácia/motoqueiro recebe o pedido.') });
   }
-  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location))?$/);
+  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead))?$/);
   if (mDelivery && method === 'POST') {
     const u = needAuth(); if (!u) return;
     const order = (db.deliveryOrders || []).find(o => o.id === mDelivery[1]);
@@ -3537,10 +3663,22 @@ async function handleApi(req, res, pathname, body) {
     const isCourier = order.courierId === u.id;
     const isPharmacy = !!(myPharmacy && order.pharmacyId === myPharmacy.id);
     if (expireDeliveryOrders()) await saveDb();
-    if (action === 'payment-check' || action === 'payment-retry' || action === 'cancel') {
+    if (['payment-check','payment-retry','cancel','wait-more','increase-delivery','switch-car','pickup-instead'].includes(action)) {
       if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
     }
     if (action === 'payment-check') {
+      if (order.extraPayment && order.extraPayment.status === 'pending') {
+        if (!pagamentoReal()) applyDeliveryExtra(order, order.extraPayment);
+        else {
+          try {
+            const pay = await asaasRequest('GET', '/payments/' + order.extraPayment.chargeId);
+            if (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status)) applyDeliveryExtra(order, order.extraPayment);
+          } catch (e) { order.extraPayment.checkError = e.message; }
+        }
+        await saveDb();
+        return sendJson(res, 200, { order: deliveryOrderView(order, u),
+          note: order.extraPayment.appliedAt ? 'Valor extra pago e aplicado. Busca ampliada e motoqueiros avisados de novo.' : 'Valor extra ainda não confirmado. Se acabou de pagar, confira de novo.' });
+      }
       if (!pagamentoReal() && order.status === 'awaiting_payment') markDeliveryOrderPaid(order, 'simulado');
       else await refreshDeliveryPaymentStatus(order, true);
       await saveDb();
@@ -3599,6 +3737,7 @@ async function handleApi(req, res, pathname, body) {
         }
         order.stockDecremented = false;
       }
+      recordFamilyChoice(order, 'cancelar com estorno total');
       order.status = 'cancelled';
       if (order.payment && wasPaid) order.payment.status = 'refunded';
       order.history.push({ status: 'cancelled', at: Date.now(), note: wasPaid ? 'Cancelado antes da coleta com estorno total.' : 'Cancelado sem pagamento.' });
@@ -3610,14 +3749,19 @@ async function handleApi(req, res, pathname, body) {
     }
     if (action === 'ready' || action === 'own-out') {
       if (!isPharmacy && u.role !== 'manager') return sendErr(res, 403, 'Só a farmácia do pedido marca pronto.');
-      if (order.status !== 'paid_waiting_pharmacy') return sendErr(res, 409, 'Este pedido não está aguardando separação.');
       if (action === 'ready') {
         if (!['moto','car'].includes(order.fulfillment)) return sendErr(res, 409, 'Entrega própria: use “saiu para entrega”.');
-        order.status = 'waiting_courier';
+        if (!['paid_waiting_pharmacy','waiting_courier','courier_accepted'].includes(order.status)
+            || order.pharmacyPrepStatus === 'ready') return sendErr(res, 409, 'Este pedido não está aguardando separação.');
+        order.pharmacyPrepStatus = 'ready';
+        order.pharmacyReadyAt = Date.now();
+        if (!order.courierId) order.status = 'waiting_courier';
+        if (!order.courierDispatchAt) order.courierDispatchAt = Date.now();
         order.history.push({ status: order.status, at: Date.now(), note: 'Farmácia marcou pronto para coleta.' });
-        deliveryNotify(order, [order.familyId], '🧺 A farmácia separou seu pedido. Aguardando ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' coletar.');
-        pushDeliveryToCouriers(order);
+        deliveryNotify(order, [order.familyId, order.courierId], '🧺 A farmácia separou seu pedido e marcou pronto. ' + (order.courierId ? 'O ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' já pode coletar.' : 'Aguardando ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' coletar.'));
+        if (!order.courierId) pushDeliveryToCouriers(order);
       } else {
+        if (order.status !== 'paid_waiting_pharmacy') return sendErr(res, 409, 'Este pedido não está aguardando separação.');
         if (order.fulfillment !== 'pharmacy_own') return sendErr(res, 409, 'Este pedido é de motoqueiro CuidaGo.');
         order.status = 'out_for_delivery';
         order.history.push({ status: order.status, at: Date.now(), note: 'Farmácia saiu para entrega própria.' });
@@ -3625,6 +3769,107 @@ async function handleApi(req, res, pathname, body) {
       }
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
+    }
+
+    // Opções automáticas da família quando ninguém aceita (chat do pedido).
+    if (['wait-more','increase-delivery','switch-car','pickup-instead'].includes(action)) {
+      if (order.status !== 'waiting_courier' || order.courierId) {
+        return sendErr(res, 409, 'Esta opção só vale enquanto nenhum motoqueiro/motorista aceitou.');
+      }
+      const cfg = deliveryConfig();
+      if (action === 'wait-more') {
+        recordFamilyChoice(order, 'aguardar mais');
+        order.courierAcceptAlertAt = null;
+        order.nextCourierAlertAt = Date.now() + cfg.courierAcceptAlertMinutes * 60000;
+        order.searchRadiusKm = Math.min(cfg.courierMaxRadiusKm,
+          (order.searchRadiusKm || cfg.acceptRadiusKm) + cfg.courierRadiusExpandKm);
+        order.lastRadiusExpandAt = Date.now();
+        pushDeliveryToCouriers(order);
+        await saveDb();
+        return sendJson(res, 200, { order: deliveryOrderView(order, u),
+          note: 'Combinado: vamos aguardar mais e ampliar a busca para raio de ' + order.searchRadiusKm + ' km.' });
+      }
+      if (action === 'increase-delivery') {
+        const amount = round2(Number(body && body.amount));
+        if (!(amount >= 1 && amount <= 500)) return sendErr(res, 400, 'Informe o bônus entre R$ 1 e R$ 500. Ele vai 100% para o motoqueiro/motorista.');
+        const method = body && body.method === 'card' ? 'card' : 'pix';
+        recordFamilyChoice(order, 'aumentar entrega', 'bônus R$ ' + amount.toFixed(2).replace('.', ','));
+        if (!pagamentoReal()) {
+          order.extraPayment = { chargeId: null, amount, method, purpose: 'bonus', status: 'pending', createdAt: Date.now() };
+          applyDeliveryExtra(order, order.extraPayment);
+          await saveDb();
+          return sendJson(res, 200, { order: deliveryOrderView(order, u),
+            note: 'Bônus de R$ ' + amount.toFixed(2).replace('.', ',') + ' aplicado (100% do motoqueiro). Busca ampliada e avisados de novo.' });
+        }
+        try {
+          order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'bônus para atrair motoqueiro');
+        } catch (e) {
+          if (isPixUnavailable(e.message)) return sendErr(res, 409, PIX_AGUARDANDO_MSG + ' Para o bônus, pague com cartão.');
+          return sendErr(res, 502, 'Cobrança do bônus não gerada: ' + e.message);
+        }
+        await saveDb();
+        return sendJson(res, 200, { order: deliveryOrderView(order, u),
+          note: 'Pague o bônus de R$ ' + amount.toFixed(2).replace('.', ',') + ' e toque em “Já paguei — conferir”. Só depois ele entra na corrida.' });
+      }
+      if (action === 'switch-car') {
+        if (order.vehicleType === 'car') return sendErr(res, 409, 'Este pedido já é de carro.');
+        if (order.kind === 'elderly_ride') return sendErr(res, 409, 'Idoso já vai de carro.');
+        const newFee = deliveryFeeFor(order.distanceKm, 'car');
+        const diff = round2(newFee - (order.deliveryFee - (order.bonusAmount || 0)));
+        recordFamilyChoice(order, 'trocar moto por carro', diff > 0 ? 'diferença R$ ' + diff.toFixed(2).replace('.', ',') : 'sem diferença');
+        order.vehicleType = 'car';
+        if (order.kind === 'pharmacy') order.fulfillment = 'car';
+        order.courierAcceptAlertAt = null;
+        order.nextCourierAlertAt = Date.now() + cfg.courierAcceptAlertMinutes * 60000;
+        order.searchRadiusKm = Math.min(cfg.courierMaxRadiusKm,
+          (order.searchRadiusKm || cfg.acceptRadiusKm) + cfg.courierRadiusExpandKm);
+        order.lastRadiusExpandAt = Date.now();
+        if (diff > 0) {
+          const method = body && body.method === 'card' ? 'card' : 'pix';
+          if (!pagamentoReal()) {
+            order.extraPayment = { chargeId: null, amount: diff, method, purpose: 'switch_car', status: 'pending', createdAt: Date.now() };
+            applyDeliveryExtra(order, order.extraPayment);
+          } else {
+            try { order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, diff, method, 'diferença moto para carro'); }
+            catch (e) {
+              if (isPixUnavailable(e.message)) return sendErr(res, 409, PIX_AGUARDANDO_MSG + ' Para a diferença, pague com cartão.');
+              return sendErr(res, 502, 'Cobrança da diferença não gerada: ' + e.message);
+            }
+            await saveDb();
+            return sendJson(res, 200, { order: deliveryOrderView(order, u),
+              note: 'Trocado para carro. Pague a diferença de R$ ' + diff.toFixed(2).replace('.', ',') + ' e confira; motoristas já foram avisados.' });
+          }
+        } else {
+          const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
+          order.platformAmount = platform;
+          order.courierAmount = round2(order.deliveryFee - platform + (order.bonusAmount || 0));
+        }
+        pushDeliveryToCouriers(order);
+        await saveDb();
+        return sendJson(res, 200, { order: deliveryOrderView(order, u),
+          note: 'Trocado para carro. Motoristas perto da coleta já foram avisados.' });
+      }
+      if (action === 'pickup-instead') {
+        if (!['pharmacy','shop'].includes(order.kind)) return sendErr(res, 409, 'Retirar no local só vale para farmácia ou lojinha.');
+        recordFamilyChoice(order, 'retirar no local');
+        const refundFee = round2(order.deliveryFee || 0);
+        if (refundFee > 0 && pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
+          try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund',
+            { value: refundFee, description: 'CuidaGo Entrega: família retira no local, estorno da entrega' }); }
+          catch (e) { return sendErr(res, 502, 'Estorno da entrega não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+        }
+        order.total = round2(order.total - refundFee);
+        order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
+        order.fulfillment = 'pickup';
+        order.status = 'ready_pickup';
+        order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Entrega estornada: R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
+        const ph2 = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
+        if (ph2) deliveryNotify(order, [ph2.ownerUserId], '🏪 A família vai retirar o pedido na farmácia. Termine de separar e entregue no balcão com nome de quem retirou.');
+        deliveryNotify(order, managerIds(), '🏪 Família trocou entrega por retirada no local. Entrega estornada.');
+        await saveDb();
+        return sendJson(res, 200, { order: deliveryOrderView(order, u),
+          note: 'Combinado: retire no local. A entrega de R$ ' + refundFee.toFixed(2).replace('.', ',') + ' foi estornada.' });
+      }
     }
     if (action === 'accept') {
       const wantRole = order.vehicleType === 'car' ? 'driver' : 'courier';
@@ -3638,7 +3883,7 @@ async function handleApi(req, res, pathname, body) {
       order.status = 'courier_accepted';
       order.acceptedAt = Date.now();
       order.history.push({ status: order.status, at: Date.now(), note: 'Motoqueiro aceitou.' });
-      deliveryNotify(order, [order.familyId], '🛵 Motoqueiro aceitou e está a caminho da coleta. Placa: ' + (u.plate || '—') + '.');
+      deliveryNotify(order, [order.familyId], '🛵 ' + (order.vehicleType === 'car' ? 'Motorista' : 'Motoqueiro') + ' aceitou e está a caminho da coleta. Placa: ' + (u.plate || '—') + '.' + (order.pharmacyPrepStatus === 'preparing' ? ' A farmácia ainda está separando; ele aguarda o pronto para coletar.' : ''));
       if (order.pharmacyId) {
         const ph = (db.pharmacies || []).find(x => x.id === order.pharmacyId);
         if (ph) deliveryNotify(order, [ph.ownerUserId], '🛵 Motoqueiro a caminho para coletar o pedido. Placa: ' + (u.plate || '—') + '.');
@@ -3658,6 +3903,9 @@ async function handleApi(req, res, pathname, body) {
     if (action === 'collect') {
       if (!isCourier) return sendErr(res, 403, 'Só o motoqueiro da corrida confirma a coleta.');
       if (order.status !== 'courier_accepted') return sendErr(res, 409, 'Coleta só depois de aceitar a corrida.');
+      if (order.kind === 'pharmacy' && ['moto','car'].includes(order.fulfillment) && order.pharmacyPrepStatus !== 'ready') {
+        return sendErr(res, 409, 'A farmácia ainda está separando o pedido. Aguarde ela marcar pronto para coletar.', { pharmacyPreparing: true });
+      }
       const photo = body && body.photo;
       if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
         return sendErr(res, 400, 'Tire a foto da coleta (encomenda na sua mão) para confirmar.');
@@ -3673,9 +3921,9 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
     }
     if (action === 'deliver') {
-      const ownDelivery = order.fulfillment === 'pharmacy_own' && isPharmacy;
+      const ownDelivery = (order.fulfillment === 'pharmacy_own' || order.status === 'ready_pickup') && isPharmacy;
       if (!isCourier && !ownDelivery && u.role !== 'manager') return sendErr(res, 403, 'Só quem entrega confirma a entrega.');
-      if (!['collected','out_for_delivery'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
+      if (!['collected','out_for_delivery','ready_pickup'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
       const photo = body && body.photo;
       const receiverName = String((body && body.receiverName) || '').trim().slice(0, 120);
       if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
@@ -4543,15 +4791,19 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();
-    return sendJson(res, 200, db.users.filter(x => !x.deletedAt).map(x => sanitizeUser(x, true)));
+    return sendJson(res, 200, db.users.filter(x => !x.deletedAt).map(x => {
+      const out = sanitizeUser(x, true);
+      if (x.role === 'pharmacy') { const ph = pharmacyOf(x); if (ph) out.pharmacy = pharmacyView(ph, u); }
+      return out;
+    }));
   }
   // Gestora adiciona cuidador(a) ou cliente manualmente (Bruno 2026-12-14):
   // para quem não consegue se cadastrar sozinho. Senha provisória definida
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role, name, email, phone, cpf, password, experienceYears, cnh, plate, city, cnpj, pharmacyName, pharmacyAddress, responsible } = body || {};
-    if (!['family', 'caregiver', 'courier', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
+    const { role, name, email, phone, cpf, password, experienceYears, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery } = body || {};
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
     if (!name || !String(name).trim()) return sendErr(res, 400, 'Informe o nome da pessoa.');
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe um e-mail válido para a pessoa entrar no app.');
@@ -4573,10 +4825,11 @@ async function handleApi(req, res, pathname, body) {
       prime: { active: false, trialEndsAt: null, method: null },
       online: false, createdAt: Date.now(),
       createdManuallyByManager: true,
-      approvalStatus: ['courier','pharmacy'].includes(role) ? 'approved' : 'approved',
-      cnh: role === 'courier' ? String(cnh || '').slice(0, 40) : null,
-      plate: role === 'courier' ? String(plate || '').toUpperCase().slice(0, 12) : null,
-      city: role === 'courier' ? String(city || '').slice(0, 100) : null,
+      approvalStatus: 'approved', disabledAt: null,
+      cnh: ['courier','driver'].includes(role) ? String(cnh || '').slice(0, 40) : null,
+      plate: ['courier','driver'].includes(role) ? String(plate || '').toUpperCase().slice(0, 12) : null,
+      city: ['courier','driver'].includes(role) ? String(city || '').slice(0, 100) : null,
+      vehicle: role === 'driver' ? String(vehicle || '').slice(0, 120) : null,
       motoPhoto: null,
       cnpj: role === 'pharmacy' ? String(cnpj || '').slice(0, 30) : null,
     };
@@ -4587,13 +4840,75 @@ async function handleApi(req, res, pathname, body) {
       const ph = { id: nextId('pharm'), ownerUserId: user.id, name: String(pharmacyName || name).trim().slice(0, 160),
         cnpj: String(cnpj || '').slice(0, 30), email: cleanEmail, phone: String(phone).trim(),
         responsible: String(responsible || name).slice(0, 160), address: addr, status: 'approved',
-        ownDelivery: true, motoDelivery: true, createdAt: Date.now() };
+        ownDelivery: ownDelivery !== false, motoDelivery: motoDelivery !== false, createdAt: Date.now(), createdManuallyByManager: true };
       db.pharmacies.push(ph);
       user.pharmacyId = ph.id;
     }
     if (['caregiver','courier','driver','pharmacy'].includes(role)) await ensureCaregiverSubaccount(user);
     await saveDb();
     return sendJson(res, 201, sanitizeUser(user, true));
+  }
+  // Gestora edita / desativa / reativa pessoa ou empresa (Bruno 2026-12-14).
+  if ((method === 'PATCH' || method === 'PUT') && pathname.startsWith('/api/manager/people/')) {
+    const u = needRole(['manager']); if (!u) return;
+    const target = findUserById(pathname.split('/').pop());
+    if (!target || target.deletedAt) return sendErr(res, 404, 'Pessoa não encontrada.');
+    if (target.role === 'manager') return sendErr(res, 403, 'A conta da Gestora não é editada por aqui.');
+    const b = body || {};
+    if (b.name != null && String(b.name).trim()) target.name = String(b.name).trim().slice(0, 160);
+    if (b.phone != null) target.phone = String(b.phone).trim().slice(0, 40);
+    if (b.cpf != null) target.cpf = String(b.cpf).trim().slice(0, 30);
+    if (b.email != null && String(b.email).trim()) {
+      const cleanEmail = String(b.email).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe um e-mail válido.');
+      const other = findUserByEmail(cleanEmail);
+      if (other && other.id !== target.id) return sendErr(res, 409, 'Esse e-mail já está cadastrado em outra conta.');
+      target.email = cleanEmail;
+    }
+    if (b.password) {
+      if (String(b.password).length < 6) return sendErr(res, 400, 'Senha provisória com pelo menos 6 caracteres.');
+      target.salt = crypto.randomBytes(16).toString('hex');
+      target.passwordHash = hashPassword(String(b.password), target.salt);
+      db.sessions = db.sessions.filter(x => x.userId !== target.id);
+    }
+    if (['courier','driver'].includes(target.role)) {
+      if (b.cnh != null) target.cnh = String(b.cnh).slice(0, 40);
+      if (b.plate != null) target.plate = String(b.plate).toUpperCase().slice(0, 12);
+      if (b.city != null) target.city = String(b.city).slice(0, 100);
+      if (b.vehicle != null) target.vehicle = String(b.vehicle).slice(0, 120);
+    }
+    if (target.role === 'caregiver' && b.experienceYears != null && b.experienceYears !== '') target.experienceYears = Number(b.experienceYears);
+    if (b.disabled != null) {
+      target.disabledAt = b.disabled ? Date.now() : null;
+      if (b.disabled) {
+        target.online = false;
+        db.sessions = db.sessions.filter(x => x.userId !== target.id);
+        db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== target.id);
+      }
+      if (['courier','driver','pharmacy'].includes(target.role)) {
+        target.approvalStatus = b.disabled ? 'disabled' : 'approved';
+      }
+    }
+    if (target.role === 'pharmacy') {
+      const ph = pharmacyOf(target);
+      if (ph) {
+        if (b.pharmacyName != null && String(b.pharmacyName).trim()) ph.name = String(b.pharmacyName).trim().slice(0, 160);
+        if (b.cnpj != null) { ph.cnpj = String(b.cnpj).slice(0, 30); target.cnpj = ph.cnpj; }
+        if (b.responsible != null) ph.responsible = String(b.responsible).slice(0, 160);
+        if (b.phone != null) ph.phone = target.phone;
+        if (b.email != null) ph.email = target.email;
+        if (b.ownDelivery != null) ph.ownDelivery = !!b.ownDelivery;
+        if (b.motoDelivery != null) ph.motoDelivery = !!b.motoDelivery;
+        if (b.pharmacyAddress) {
+          const addr = await ensureAddressGeo(cleanAddress(b.pharmacyAddress));
+          if (addr) ph.address = addr;
+        }
+        if (b.disabled != null) ph.status = b.disabled ? 'disabled' : 'approved';
+      }
+    }
+    target.updatedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, sanitizeUser(target, true));
   }
   // Gestora exclui cuidador(a) ou cliente. Exclusão lógica: login e listas
   // somem, mas pedidos/financeiro históricos ficam guardados.
@@ -4619,6 +4934,7 @@ async function handleApi(req, res, pathname, body) {
     }
     target.deletedAt = Date.now();
     target.online = false;
+    if (target.role === 'pharmacy') { const ph = pharmacyOf(target); if (ph) { ph.deletedAt = Date.now(); ph.status = 'deleted'; } }
     target.lastLocation = null;
     target.deletedEmail = target.email;
     target.email = 'excluido+' + target.id + '@cuidago.local';
