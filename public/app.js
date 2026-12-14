@@ -1519,7 +1519,7 @@ A.replySupport = async function(id){
 function viewFamilyHome(){
   const act = activeOrders();
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
-  <button class="btn btn-red btn-hero" onclick="A.goTab('order')">＋ Pedir cuidador<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital</span></button>
+  <button class="btn btn-red btn-hero" onclick="A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente no próximo plantão.</div>`;
