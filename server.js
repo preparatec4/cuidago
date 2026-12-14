@@ -689,7 +689,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
     rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
   }
   if (!includeBackgroundCheck) delete rest.lastLocation;
-  rest.termsNeedsAcceptance = rest.role !== 'manager' && rest.termsVersion !== TERMS_VERSION;
+  rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
 }
@@ -2229,14 +2229,7 @@ async function handleApi(req, res, pathname, body) {
     return u;
   };
 
-  // Novo aceite obrigatório quando a versão dos termos muda (Gestora fora).
-  const termsFreePaths = ['/api/terms','/api/auth/login','/api/auth/register','/api/auth/forgot','/api/auth/reset','/api/auth/accept-terms','/api/me','/api/manager/status','/api/manager/setup','/api/manager/login','/api/manager/recover','/api/settings','/api/ads','/api/webhooks/asaas'];
-  if (!termsFreePaths.includes(pathname)) {
-    const tu = authUser(req);
-    if (tu && tu.role !== 'manager' && tu.termsVersion !== TERMS_VERSION) {
-      return sendErr(res, 403, 'Os Termos de Uso foram atualizados. Leia e aceite a nova versão para continuar usando o CuidaGo.', { code: 'TERMS_UPDATE_REQUIRED', termsVersion: TERMS_VERSION });
-    }
-  }
+  // Aceite dos termos SOMENTE no cadastro (Bruno 14/12): sem bloqueio de novo aceite p/ contas existentes.
   if (method === 'POST' && pathname === '/api/auth/accept-terms') {
     const u = needAuth(); if (!u) return;
     if (!body || body.termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso.');
@@ -4906,7 +4899,8 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('u'), role, name: String(name).trim(), email: cleanEmail,
       phone: String(phone).trim(), cpf: cpf ? String(cpf).trim() : '',
       passwordHash: hashPassword(String(password), salt), salt,
-      photo: null, termsAcceptedAt: null, termsVersion: null,
+      photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
+      termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
       certPhoto: null, backgroundCheck: null, lastLocation: null,
       // Entra automático; sem documento ainda fica marcado como pendente

@@ -193,7 +193,6 @@ function render(){
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
   if (A.screen === 'role') { app.innerHTML = sosOverlay + viewRole(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + viewAuth(); return; }
-  if (A.screen === 'terms') { app.innerHTML = viewTermsAccept(); return; }
   if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail(); wireOrderTimers(); return; }
   if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat(); return; }
   if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
@@ -364,35 +363,12 @@ function termsSummary(role){
 async function loadTerms(role){
   try { const d = await api('GET','/terms?role='+encodeURIComponent(role||'family')); A.termsText=d.text; A.termsVersion=d.version; A.termsRole=d.role; } catch(e){}
 }
-function viewTermsAccept(){
-  const role = A.user ? A.user.role : 'family';
-  return `<h1>Termos de Uso atualizados</h1>${banner()}
-  <p class="muted">Os termos do CuidaGo mudaram (versão ${esc(A.termsVersion||'')}). Para continuar usando o app, leia e aceite a nova versão. Seu aceite fica registrado com data.</p>
-  <div class="card"><details open><summary style="cursor:pointer;color:#1e50c8;font-weight:600">Ler os termos</summary>
-  <div class="terms-box" style="margin-top:8px;white-space:pre-wrap">${esc(A.termsText||'Carregando termos…')}</div></details>
-  <form onsubmit="return A.submitAcceptTerms(event)">
-  <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>${termsSummary(role==='courier'||role==='driver'?'transport':role)}</span></label>
-  <button class="btn btn-green" type="submit">Aceito os novos termos — continuar</button></form></div>
-  <button class="btn btn-ghost" onclick="A.logout()">Sair sem aceitar</button>`;
-}
-A.submitAcceptTerms = async function(ev){
-  ev.preventDefault(); A.err='';
-  const f = new FormData(ev.target);
-  if(!f.get('termsAccepted')){ A.err='Marque que você aceita os Termos de Uso.'; render(); return false; }
-  try {
-    const data = await api('POST','/auth/accept-terms',{termsAccepted:true, termsVersion:A.termsVersion});
-    A.user = data.user; A.screen='app'; A.tab = A.user.role==='manager'?'monitoring':'home'; A.msg='Termos aceitos. Bom uso do CuidaGo!';
-    await loadCommon(); startPolling(); render();
-  } catch(e){ A.err=e.message; await loadTerms(A.user?A.user.role:'family'); render(); }
-  return false;
-};
 A.setAuthMode = function(m){ A.authMode=m; if(m==='register'){ A.termsText=''; loadTerms(A.authRole).then(()=>render()); } A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
 A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); window.scrollTo(0,0); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); window.scrollTo(0,0); };
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
   A.err=''; A.msg='';
-  if (A.user.termsNeedsAcceptance) { A.screen='terms'; await loadTerms(A.user.role); render(); return; }
   A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
   await loadCommon();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
@@ -3880,8 +3856,7 @@ A.render = render; // exposed for debugging / automated checks
   if (A.token) {
     try {
       const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
-      if (A.user.termsNeedsAcceptance) { A.screen='terms'; await loadTerms(A.user.role); }
-      else { A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; await loadCommon(); startPolling(); initPush().then(()=>render()); }
+      A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; await loadCommon(); startPolling(); initPush().then(()=>render());
     } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
   }
   await initPush();
