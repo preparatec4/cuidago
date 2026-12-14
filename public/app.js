@@ -193,6 +193,7 @@ function render(){
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
   if (A.screen === 'role') { app.innerHTML = sosOverlay + viewRole(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + viewAuth(); return; }
+  if (A.screen === 'terms') { app.innerHTML = viewTermsAccept(); return; }
   if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail(); wireOrderTimers(); return; }
   if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat(); return; }
   if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
@@ -227,11 +228,10 @@ function viewRole(){
   return `<h1>Bem-vindo(a) ao CuidaGo</h1>
   <p class="muted">Cuidador de idosos quando você precisa. Escolha como você vai entrar:</p>
   <div class="role-grid">
-    <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou família</h2><p>Peça um(a) cuidador(a) para casa ou hospital.</p></button>
+    <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou cliente / família</h2><p>Peça cuidador para casa ou hospital, compre na loja/farmácia e chame carro para o idoso.</p></button>
     <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
-    <button class="role-card" onclick="A.goRole('courier')"><h2>🛵 Sou motoqueiro</h2><p>Entregue encomendas e transporte cuidadores até o plantão. Qualquer cidade.</p></button>
-    <button class="role-card" onclick="A.goRole('driver')"><h2>🚗 Sou motorista</h2><p>Transporte idosos e cuidadores de carro. Qualquer cidade.</p></button>
-    <button class="role-card" onclick="A.goRole('pharmacy')"><h2>💊 Sou farmácia</h2><p>Venda pelo app com entrega própria ou motoqueiro CuidaGo.</p></button>
+    <button class="role-card" onclick="A.goRole('transport')"><h2>🛵🚗 Sou motorista / motoqueiro</h2><p>Um cadastro só: selecione carro, moto ou os dois. Entregas e transporte em qualquer cidade.</p></button>
+    <button class="role-card" onclick="A.goRole('pharmacy')"><h2>💊 Sou loja / farmácia</h2><p>Venda pelo app com entrega própria ou motoqueiro/motorista CuidaGo.</p></button>
     <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Monitoramento no mapa, preços, finanças, anúncios, alertas e pessoas.</p></button>
   </div>`;
 }
@@ -239,7 +239,7 @@ function viewRole(){
 /* ---------- auth ---------- */
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
-  const title = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[role] || 'Gestora';
+  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
@@ -320,46 +320,80 @@ function viewAuth(){
       <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. Sem ele o cadastro não é concluído. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>.</p>
       <span></span>`
-      : role==='courier' ? `
-      <label>Número da CNH</label><input name="cnh" required placeholder="CNH categoria A">
-      <label>Placa da moto</label><input name="plate" required placeholder="ABC1D23">
+      : role==='transport' ? `
+      <label>Você vai trabalhar com o quê? <span class="pill red">selecione</span></label>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="vehicleMoto" style="width:auto"> <span>🛵 Moto — entregas e transporte do cuidador</span></label>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="vehicleCar" style="width:auto"> <span>🚗 Carro — idoso, cuidador e pacote grande</span></label>
+      <p class="small muted">Pode selecionar os dois, se tiver os documentos dos dois veículos.</p>
+      <label>Número da CNH</label><input name="cnh" required placeholder="CNH da categoria do seu veículo">
       <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
-      <label>Foto da moto</label><input name="motoPhoto" type="file" accept="image/*">
-      <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Só encomendas e transporte do cuidador — nunca transportar idoso/pessoa doente de moto.</p>`
-      : role==='driver' ? `
-      <label>Número da CNH</label><input name="cnh" required placeholder="CNH categoria B ou superior">
-      <label>Veículo (modelo/cor)</label><input name="vehicle" required placeholder="Ex.: Onix prata">
-      <label>Placa do carro</label><input name="plate" required placeholder="ABC1D23">
-      <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
-      <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Você transporta idosos e cuidadores até o plantão.</p>`
+      <label>Placa da moto (se selecionou moto)</label><input name="motoPlate" placeholder="ABC1D23">
+      <label>Foto da moto (se selecionou moto)</label><input name="motoPhoto" type="file" accept="image/*">
+      <label>Veículo do carro — modelo/cor (se selecionou carro)</label><input name="vehicle" placeholder="Ex.: Onix prata">
+      <label>Placa do carro (se selecionou carro)</label><input name="carPlate" placeholder="ABC1D23">
+      <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
-      <label>Nome da farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
+      <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
       <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
-      <label>Rua da farmácia</label><input name="phStreet" required placeholder="Rua">
+      <label>Rua da loja / farmácia</label><input name="phStreet" required placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="phNumber"></div><div><label>Bairro</label><input name="phNeighborhood"></div></div>
       <label>Cidade</label><input name="phCity" required placeholder="Cidade">
-      <p class="small muted">Sua farmácia passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
+      <p class="small muted">Sua loja/farmácia passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
       : `
       <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*" required>
       <p class="small muted">Envie uma foto legível do seu documento com foto.</p>`}
-      <div class="card"><h3>Termos de Uso do CuidaGo</h3>
+      <div class="card"><h3>Termos de Uso do CuidaGo ${A.termsVersion?'· versão '+esc(A.termsVersion):''}</h3>
       <details><summary style="cursor:pointer;color:#1e50c8;font-weight:600">Ler os termos</summary>
-      <div class="terms-box" id="terms-box" style="margin-top:8px">${esc(A.termsText||'Carregando termos…')}</div></details>
-      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediadora da conexão, que a responsabilidade pelo cuidado prestado é do cuidador e que a responsabilidade pelas condições e atos da família contratante é da família.</span></label></div>
+      <div class="terms-box" id="terms-box" style="margin-top:8px;white-space:pre-wrap">${esc(A.termsText||'Carregando termos…')}</div></details>
+      <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>${termsSummary(role)}</span></label></div>
       <button class="btn btn-blue" type="submit">Criar conta</button>
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Já tenho conta — Entrar</button>`;
   }
   return h;
 }
-A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
+function termsSummary(role){
+  const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
+  if(role==='transport') return base+'Respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
+  if(role==='pharmacy') return base+'Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
+  if(role==='caregiver') return base+'Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
+  return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
+}
+async function loadTerms(role){
+  try { const d = await api('GET','/terms?role='+encodeURIComponent(role||'family')); A.termsText=d.text; A.termsVersion=d.version; A.termsRole=d.role; } catch(e){}
+}
+function viewTermsAccept(){
+  const role = A.user ? A.user.role : 'family';
+  return `<h1>Termos de Uso atualizados</h1>${banner()}
+  <p class="muted">Os termos do CuidaGo mudaram (versão ${esc(A.termsVersion||'')}). Para continuar usando o app, leia e aceite a nova versão. Seu aceite fica registrado com data.</p>
+  <div class="card"><details open><summary style="cursor:pointer;color:#1e50c8;font-weight:600">Ler os termos</summary>
+  <div class="terms-box" style="margin-top:8px;white-space:pre-wrap">${esc(A.termsText||'Carregando termos…')}</div></details>
+  <form onsubmit="return A.submitAcceptTerms(event)">
+  <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px"><input type="checkbox" name="termsAccepted" required style="width:auto;margin-top:3px"> <span>${termsSummary(role==='courier'||role==='driver'?'transport':role)}</span></label>
+  <button class="btn btn-green" type="submit">Aceito os novos termos — continuar</button></form></div>
+  <button class="btn btn-ghost" onclick="A.logout()">Sair sem aceitar</button>`;
+}
+A.submitAcceptTerms = async function(ev){
+  ev.preventDefault(); A.err='';
+  const f = new FormData(ev.target);
+  if(!f.get('termsAccepted')){ A.err='Marque que você aceita os Termos de Uso.'; render(); return false; }
+  try {
+    const data = await api('POST','/auth/accept-terms',{termsAccepted:true, termsVersion:A.termsVersion});
+    A.user = data.user; A.screen='app'; A.tab = A.user.role==='manager'?'monitoring':'home'; A.msg='Termos aceitos. Bom uso do CuidaGo!';
+    await loadCommon(); startPolling(); render();
+  } catch(e){ A.err=e.message; await loadTerms(A.user?A.user.role:'family'); render(); }
+  return false;
+};
+A.setAuthMode = function(m){ A.authMode=m; if(m==='register'){ A.termsText=''; loadTerms(A.authRole).then(()=>render()); } A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
 A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); window.scrollTo(0,0); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); window.scrollTo(0,0); };
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
-  A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; A.err=''; A.msg='';
+  A.err=''; A.msg='';
+  if (A.user.termsNeedsAcceptance) { A.screen='terms'; await loadTerms(A.user.role); render(); return; }
+  A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
   await loadCommon();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
   render();
@@ -374,7 +408,7 @@ A.submitLogin = async function(ev){
 A.submitRegister = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
   const f = new FormData(ev.target);
-  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), termsAccepted: !!f.get('termsAccepted') };
+  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
   try {
     const face = f.get('photo');
     if (!face || !face.size) throw new Error('A foto do rosto é obrigatória para concluir o cadastro.');
@@ -389,12 +423,15 @@ A.submitRegister = async function(ev){
       body.backgroundCheck = await documentFileToDataURL(backgroundCheck);
       body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
       body.experienceYears = Number(f.get('experienceYears'));
-    } else if (A.authRole === 'courier') {
-      body.cnh = f.get('cnh'); body.plate = f.get('plate'); body.city = f.get('city');
+    } else if (A.authRole === 'transport') {
+      body.vehicleTypes = [...(f.get('vehicleMoto')?['moto']:[]), ...(f.get('vehicleCar')?['car']:[])];
+      if (!body.vehicleTypes.length) throw new Error('Selecione moto, carro ou os dois.');
+      body.cnh = f.get('cnh'); body.city = f.get('city');
+      body.motoPlate = f.get('motoPlate'); body.carPlate = f.get('carPlate'); body.vehicle = f.get('vehicle');
+      if (body.vehicleTypes.includes('moto') && !String(body.motoPlate||'').trim()) throw new Error('Informe a placa da moto.');
+      if (body.vehicleTypes.includes('car') && (!String(body.carPlate||'').trim() || !String(body.vehicle||'').trim())) throw new Error('Informe o veículo (modelo/cor) e a placa do carro.');
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
-    } else if (A.authRole === 'driver') {
-      body.cnh = f.get('cnh'); body.vehicle = f.get('vehicle'); body.plate = f.get('plate'); body.city = f.get('city');
     } else if (A.authRole === 'pharmacy') {
       body.pharmacyName = f.get('pharmacyName'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
       body.pharmacyAddress = { street:f.get('phStreet'), number:f.get('phNumber'), neighborhood:f.get('phNeighborhood'), city:f.get('phCity') };
@@ -406,8 +443,7 @@ A.submitRegister = async function(ev){
     const data = await api('POST','/auth/register', body);
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado e seu atestado de bons antecedentes estão em conferência pela Gestora.';
-    if (A.authRole==='courier') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas.';
-    if (A.authRole==='driver') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas de carro.';
+    if (A.authRole==='transport') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
@@ -1254,7 +1290,7 @@ function viewCourier(){
   if (A.tab==='account') return viewAccountGeneric(isDriver?'Motorista':'Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`);
   let h = `<h1>${isDriver?'🚗':'🛵'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}`;
   if ((d.approvalStatus||A.user.approvalStatus)!=='approved') {
-    return h + `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro de motoqueiro está <b>aguardando aprovação da Gestora</b>. Depois de aprovado, você fica online e recebe corridas em qualquer cidade.</div>`;
+    return h + `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro de motorista/motoqueiro está <b>aguardando aprovação da Gestora</b>. Depois de aprovado, você fica online e recebe corridas em qualquer cidade.</div>`;
   }
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber corridas</h3>
   <p class="muted small">${d.online?'Você está ONLINE.':'Você está OFFLINE — ative para receber corridas.'}</p></div>
@@ -3519,14 +3555,19 @@ A.sendAlert = async function(ev){
   return false;
 };
 function managerPersonFormHtml(role){
-  const labels={caregiver:'cuidador(a)',family:'cliente',courier:'motoqueiro',driver:'motorista',pharmacy:'empresa / farmácia'};
+  const labels={caregiver:'cuidador(a)',family:'cliente / família',transport:'motorista / motoqueiro',pharmacy:'loja / farmácia'};
   const label=labels[role]||role;
   let extra='';
   if (role==='caregiver') extra='<label>Anos de experiência (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">';
-  if (role==='courier'||role==='driver') extra=`<div class="row"><div><label>CNH</label><input name="cnh" placeholder="Número da CNH"></div>
-    <div><label>Placa</label><input name="plate" placeholder="ABC1D23"></div>
+  if (role==='transport') extra=`<label>Veículo: selecione moto, carro ou os dois</label>
+    <label style="display:block"><input type="checkbox" name="vehicleMoto" style="width:auto"> 🛵 Moto</label>
+    <label style="display:block"><input type="checkbox" name="vehicleCar" style="width:auto"> 🚗 Carro</label>
+    <div class="row"><div><label>CNH</label><input name="cnh" placeholder="Número da CNH"></div>
     <div><label>Cidade onde atende</label><input name="city" placeholder="Qualquer cidade"></div></div>
-    ${role==='driver'?'<label>Veículo</label><input name="vehicle" placeholder="Ex.: Onix prata">':''}`;
+    <div class="row"><div><label>Placa da moto</label><input name="motoPlate" placeholder="ABC1D23"></div>
+    <div><label>Placa do carro</label><input name="carPlate" placeholder="ABC1D23"></div></div>
+    <label>Veículo do carro (modelo/cor)</label><input name="vehicle" placeholder="Ex.: Onix prata">
+    <p class="small muted">No primeiro acesso, a pessoa lê e aceita os Termos do motorista/motoqueiro.</p>`;
   if (role==='pharmacy') extra=`<label>Nome da empresa / farmácia</label><input name="pharmacyName" required placeholder="Ex.: Farmácia Saúde">
     <div class="row"><div><label>CNPJ</label><input name="cnpj" placeholder="Somente números"></div>
     <div><label>Responsável</label><input name="responsible" placeholder="Nome do responsável"></div></div>
@@ -3606,7 +3647,7 @@ function viewManagerPeople(){
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
-  h += managerPersonFormHtml('courier'); h += managerPersonFormHtml('driver');
+  h += managerPersonFormHtml('transport');
   h += `<h2>🛵 Motoqueiros e 🚗 motoristas (${couriers.length})</h2>
   <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui. Aprove para ele ficar online e receber corridas.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
@@ -3655,7 +3696,7 @@ A.addManagerPerson = async function(ev, role){
   const f = new FormData(ev.target);
   const body = { role, name:f.get('name'), email:f.get('email'), phone:f.get('phone'), cpf:f.get('cpf')||'', password:f.get('password') };
   if (role==='caregiver' && f.get('experienceYears')!=='') body.experienceYears = Number(f.get('experienceYears'));
-  if (role==='courier'||role==='driver') { body.cnh=f.get('cnh')||''; body.plate=f.get('plate')||''; body.city=f.get('city')||''; body.vehicle=f.get('vehicle')||''; }
+  if (role==='transport') { body.vehicleTypes=[...(f.get('vehicleMoto')?['moto']:[]),...(f.get('vehicleCar')?['car']:[])]; body.cnh=f.get('cnh')||''; body.motoPlate=f.get('motoPlate')||''; body.carPlate=f.get('carPlate')||''; body.city=f.get('city')||''; body.vehicle=f.get('vehicle')||''; }
   if (role==='pharmacy') { body.pharmacyName=f.get('pharmacyName'); body.cnpj=f.get('cnpj')||''; body.responsible=f.get('responsible')||'';
     body.ownDelivery=!!f.get('ownDelivery'); body.motoDelivery=!!f.get('motoDelivery');
     body.pharmacyAddress={street:f.get('phStreet'),number:f.get('phNumber'),neighborhood:f.get('phNeighborhood'),city:f.get('phCity')}; }
@@ -3839,9 +3880,8 @@ A.render = render; // exposed for debugging / automated checks
   if (A.token) {
     try {
       const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
-      A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
-      await loadCommon();
-      startPolling(); initPush().then(()=>render());
+      if (A.user.termsNeedsAcceptance) { A.screen='terms'; await loadTerms(A.user.role); }
+      else { A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; await loadCommon(); startPolling(); initPush().then(()=>render()); }
     } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
   }
   await initPush();

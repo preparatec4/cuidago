@@ -689,6 +689,8 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
     rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
   }
   if (!includeBackgroundCheck) delete rest.lastLocation;
+  rest.termsNeedsAcceptance = rest.role !== 'manager' && rest.termsVersion !== TERMS_VERSION;
+  rest.currentTermsVersion = TERMS_VERSION;
   return rest;
 }
 
@@ -825,8 +827,59 @@ function computePrice(settings, place, duration, level, shift) {
   if (!lvl) return null;
   return settings.home[lvl][key];
 }
-const TERMS_VERSION = '2026-12-13';
-const TERMS_TEXT = 'Termos de Uso do CuidaGo. A Prepara Téc, por meio do CuidaGo, atua como intermediadora da conexão entre famílias e cuidadores de idosos, disponibilizando a plataforma de pedidos, comunicação e registro. O CuidaGo não presta diretamente o serviço de cuidado e não é empregador do cuidador. A responsabilidade pela execução do cuidado em casa ou no hospital, incluindo conduta, técnica, pontualidade, sigilo, respeito ao idoso e aos bens da residência, é do cuidador contratado. A responsabilidade pelas informações prestadas, condições oferecidas no local, segurança do ambiente e atos da família contratante é da família. Furto, dano material, mal-estar do idoso, erro de cuidado ou qualquer prejuízo decorrente da relação direta entre família e cuidador são de responsabilidade das partes envolvidas, sem prejuízo da apuração pelas autoridades competentes, não cabendo à empresa intermediadora responder por atos que não praticou. Cada usuário declara que seus dados e documentos são verdadeiros, que manterá conduta respeitosa, que não compartilhará telefone para burlar a plataforma e que em emergência com risco de vida ligará 192 (SAMU). O uso da plataforma implica ciência de que valores, disponibilidade e avaliações são registrados no aplicativo e de que pagamentos e saques dependem do provedor financeiro conectado.';
+const TERMS_VERSION = '2026-12-14';
+const TERMS_COMMON = [
+  'TERMOS DE USO DO CUIDAGO — versão 14/12/2026.',
+  '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
+  '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
+  '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
+  '4. Pagamento, cancelamento e estorno: o preço aparece antes de confirmar e o pagamento é feito antes da liberação, por Pix ou cartão quando disponíveis. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento.',
+  '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
+  '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. A Gestora pode aprovar, recusar, suspender ou excluir cadastros que descumpram estes termos, sem apagar o histórico financeiro já registrado.',
+].join('\n');
+const TERMS_BY_ROLE = {
+  family: TERMS_COMMON + '\n' + [
+    'TERMOS DO CLIENTE/FAMÍLIA:',
+    '7. Você responde pelas informações do pedido (endereço, estado do idoso, remédios, alergias, cadeira de rodas, acompanhante) e pelas condições seguras do local. O cuidado em si é prestado pelo cuidador que aceita o plantão; a família deve conferir identidade, acompanhar os relatórios e comunicar qualquer problema pelo app/suporte.',
+    '8. Idoso só viaja de CARRO, nunca de moto. Informe se ele usa cadeira de rodas, se precisa de ajuda para embarcar e se vai acompanhante/cuidador junto. Se escolher transporte de carro ou entrega de moto/carro, vale a cláusula 3: é serviço escolhido por você, conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro, sem excluir seus direitos legais.',
+    '9. Na compra em loja/farmácia, quem responde pelo produto (qualidade, validade, embalagem, nota e informações) é a loja. Depois que o condutor coleta, a guarda da mercadoria é dele até a entrega com foto e nome de quem recebeu. Confira na entrega e avise pelo app se algo vier errado, quebrado ou faltando.',
+  ].join('\n'),
+  caregiver: TERMS_COMMON + '\n' + [
+    'TERMOS DO CUIDADOR:',
+    '7. Você responde pelo cuidado prestado: conduta, técnica, pontualidade, sigilo, respeito ao idoso, à família e aos bens da residência/hospital, e pelos seus documentos (certificado e atestado de bons antecedentes verdadeiros e atualizados). O CuidaGo não é seu empregador; você aceita os plantões que quiser.',
+    '8. Transporte até o plantão é opcional e escolhido por você: ao aceitar um plantão, você pode chamar moto ou carro do CuidaGo, com preço mostrado antes, ou ir por conta própria. Se chamar, vale a cláusula 3: quem conduz é o motorista/motoqueiro; acidente de trânsito é responsabilidade do condutor/terceiros/seguro, e a empresa não se responsabiliza por conduzir veículo que ela não conduz — sem excluir direitos previstos em lei.',
+    '9. Não compartilhe telefone da família nem combine plantão por fora para burlar a comissão. Em emergência, ligue 192 (SAMU), acione o SOS do app e avise a família.',
+  ].join('\n'),
+  transport: TERMS_COMMON + '\n' + [
+    'TERMOS DO MOTORISTA/MOTOQUEIRO:',
+    '7. Você é autônomo e responde pela sua condução: CNH válida na categoria do veículo, documentos do veículo em dia, manutenção, combustível, multas, infrações e obediência às leis de trânsito. Seu cadastro passa pela aprovação da Gestora e você só recebe corrida do veículo que cadastrou (moto, carro ou ambos).',
+    '8. Acidente, dano a passageiro, a terceiros ou ao veículo, causado pela sua condução, é responsabilidade sua e do seu seguro, conforme a lei. A Prepara Téc/CuidaGo não conduz seu veículo e não responde por ato de trânsito que não praticou, sem excluir direitos legais das vítimas nem responsabilidade da plataforma por falha própria dela.',
+    '9. Mercadoria sob sua guarda: do momento da coleta (com foto) até a entrega (foto + nome de quem recebeu), você responde por extravio, queda, quebra, dano, troca ou entrega para a pessoa errada, e deve ressarcir o prejuízo comprovado. Confira a embalagem na coleta e recuse item proibido, vazando, sem embalagem ou diferente do pedido, avisando pelo app.',
+    '10. Nunca transporte idoso/pessoa doente de moto — idoso só de carro. Não compartilhe telefone nem combine corrida por fora para burlar a comissão. Mantenha GPS ligado durante a corrida e trate passageiro, família e loja com respeito.',
+  ].join('\n'),
+  pharmacy: TERMS_COMMON + '\n' + [
+    'TERMOS DA LOJA/FARMÁCIA PARCEIRA:',
+    '7. Sua loja responde pelo produto que vende: qualidade, procedência, validade, conservação, embalagem segura, preço, estoque, informações do anúncio e nota/documento fiscal quando exigido. Remédio só com as exigências legais (receita quando obrigatória).',
+    '8. Entrega ao condutor: ao entregar o pedido ao motorista/motoqueiro, confira se é o condutor certo do pedido (nome/placa/código mostrado no app) e só libere para ele, registrando a coleta. A loja fica ciente de que, depois da coleta registrada, a guarda da mercadoria passa ao condutor até a entrega; antes da coleta, e se entregar para a pessoa errada, a responsabilidade é da loja.',
+    '9. Se a loja fizer entrega própria, ela responde pela sua própria entrega e pelo seu entregador. Comissão do CuidaGo, prazos e repasses são os mostrados na Gestora/financeiro; não combine venda por fora com cliente vindo do app para burlar a comissão.',
+  ].join('\n'),
+};
+function termsForRole(role) {
+  const key = ['courier','driver','transport'].includes(role) ? 'transport' : (TERMS_BY_ROLE[role] ? role : 'family');
+  return { version: TERMS_VERSION, role: key, text: TERMS_BY_ROLE[key] };
+}
+function vehicleTypesOf(u) {
+  if (!u) return [];
+  if (Array.isArray(u.vehicleTypes) && u.vehicleTypes.length) return u.vehicleTypes.filter(v => ['moto','car'].includes(v));
+  if (u.role === 'courier') return ['moto'];
+  if (u.role === 'driver') return ['car'];
+  return [];
+}
+function canDrive(u, vehicleType) { return vehicleTypesOf(u).includes(vehicleType); }
+function plateFor(u, vehicleType) {
+  return (u && u.plates && u.plates[vehicleType]) || (u && u.plate) || '—';
+}
+const TERMS_TEXT = TERMS_BY_ROLE.family;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371;
@@ -1949,7 +2002,7 @@ function markDeliveryOrderPaid(order, via) {
 }
 function pushDeliveryToCouriers(order) {
   const radius = order.searchRadiusKm || deliveryConfig().acceptRadiusKm;
-  const ids = db.users.filter(x => x.role === (order.vehicleType === 'car' ? 'driver' : 'courier') && !x.deletedAt && !x.disabledAt && x.online
+  const ids = db.users.filter(x => canDrive(x, order.vehicleType || 'moto') && !x.deletedAt && !x.disabledAt && x.online
     && x.approvalStatus === 'approved'
     && !(x.lastLocation && order.pickupAddress && order.pickupAddress.lat != null
       && haversineKm(x.lastLocation.lat, x.lastLocation.lng, order.pickupAddress.lat, order.pickupAddress.lng) > radius)).map(x => x.id);
@@ -2176,19 +2229,47 @@ async function handleApi(req, res, pathname, body) {
     return u;
   };
 
+  // Novo aceite obrigatório quando a versão dos termos muda (Gestora fora).
+  const termsFreePaths = ['/api/terms','/api/auth/login','/api/auth/register','/api/auth/forgot','/api/auth/reset','/api/auth/accept-terms','/api/me','/api/manager/status','/api/manager/setup','/api/manager/login','/api/manager/recover','/api/settings','/api/ads','/api/webhooks/asaas'];
+  if (!termsFreePaths.includes(pathname)) {
+    const tu = authUser(req);
+    if (tu && tu.role !== 'manager' && tu.termsVersion !== TERMS_VERSION) {
+      return sendErr(res, 403, 'Os Termos de Uso foram atualizados. Leia e aceite a nova versão para continuar usando o CuidaGo.', { code: 'TERMS_UPDATE_REQUIRED', termsVersion: TERMS_VERSION });
+    }
+  }
+  if (method === 'POST' && pathname === '/api/auth/accept-terms') {
+    const u = needAuth(); if (!u) return;
+    if (!body || body.termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso.');
+    if (body.termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'A versão dos termos mudou. Recarregue e aceite a versão atual.', { termsVersion: TERMS_VERSION });
+    u.termsAcceptedAt = Date.now(); u.termsVersion = TERMS_VERSION;
+    u.termsHistory = [...(u.termsHistory || []), { version: TERMS_VERSION, at: u.termsAcceptedAt, role: u.role }];
+    await saveDb();
+    return sendJson(res, 200, { ok: true, user: sanitizeUser(u, true) });
+  }
+
   // ---- Auth ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery } = body || {};
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'role inválido');
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate } = body || {};
+    let role = rawRole;
+    let vehicleTypes = Array.isArray(rawVehicleTypes) ? [...new Set(rawVehicleTypes.filter(v => ['moto','car'].includes(v)))] : [];
+    if (role === 'courier') vehicleTypes = ['moto'];
+    if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
+    if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, motorista/motoqueiro ou loja/farmácia.');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
+    if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
     if (!photo) return sendErr(res, 400, 'A foto do rosto é obrigatória para concluir o cadastro.');
     if (role === 'caregiver' && !certPhoto) {
       return sendErr(res, 400, 'Envie a foto do seu certificado para concluir o cadastro.');
     }
-    if (role === 'courier' && (!cpf || !cnh || !plate || !city)) return sendErr(res, 400, 'Motoqueiro: informe CPF, CNH, placa da moto e cidade onde você atende.');
-    if (role === 'driver' && (!cpf || !cnh || !plate || !vehicle || !city)) return sendErr(res, 400, 'Motorista: informe CPF, CNH, veículo, placa e cidade onde você atende.');
+    if (['courier','driver'].includes(role)) {
+      if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.');
+      if (!cpf || !cnh || !city) return sendErr(res, 400, 'Motorista/motoqueiro: informe CPF, CNH e cidade onde você atende.');
+      if (vehicleTypes.includes('moto') && !(motoPlate || (role === 'courier' ? plate : ''))) return sendErr(res, 400, 'Informe a placa da moto.');
+      if (vehicleTypes.includes('car') && (!(carPlate || plate) || !vehicle)) return sendErr(res, 400, 'Informe o veículo (modelo/cor) e a placa do carro.');
+    }
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
     const parsedBackgroundCheck = role === 'caregiver' ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
     if (role === 'caregiver' && !parsedBackgroundCheck) {
@@ -2213,10 +2294,16 @@ async function handleApi(req, res, pathname, body) {
       // Motoqueiro/farmácia: Gestora aprova antes de trabalhar/vender.
       approvalStatus: ['courier','driver','pharmacy'].includes(role) ? 'pending' : 'approved',
       cnh: ['courier','driver'].includes(role) ? String(cnh).slice(0, 40) : null,
-      plate: ['courier','driver'].includes(role) ? String(plate).toUpperCase().slice(0, 12) : null,
+      vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
+      plates: ['courier','driver'].includes(role) ? {
+        moto: vehicleTypes.includes('moto') ? String(motoPlate || plate || '').toUpperCase().slice(0, 12) : null,
+        car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0, 12) : null,
+      } : null,
+      plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
       city: ['courier','driver'].includes(role) ? String(city).slice(0, 100) : null,
-      vehicle: role === 'driver' ? String(vehicle).slice(0, 120) : null,
-      motoPhoto: role === 'courier' && validPhotoDataUrl(motoPhoto) ? motoPhoto : null,
+      vehicle: vehicleTypes.includes('car') ? String(vehicle).slice(0, 120) : null,
+      motoPhoto: vehicleTypes.includes('moto') && validPhotoDataUrl(motoPhoto) ? motoPhoto : null,
+      termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role }],
       cnpj: role === 'pharmacy' ? String(cnpj).slice(0, 30) : null,
     };
     if (role === 'family' && docPhoto) {
@@ -2293,7 +2380,8 @@ async function handleApi(req, res, pathname, body) {
   }
 
   if (method === 'GET' && pathname === '/api/terms') {
-    return sendJson(res, 200, { version: TERMS_VERSION, text: TERMS_TEXT });
+    const q = new URL(req.url, 'http://localhost').searchParams.get('role');
+    return sendJson(res, 200, termsForRole(q || 'family'));
   }
   // ---- Webhook Asaas (confirmação de pagamento) ----------------------------
   if (method === 'POST' && pathname === '/api/webhooks/asaas') {
@@ -3459,8 +3547,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'courier' || u.role === 'driver') {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
       if (u.approvalStatus === 'approved' && u.online) {
-        const wantVehicle = u.role === 'driver' ? 'car' : 'moto';
-        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && (o.vehicleType || 'moto') === wantVehicle
+        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && canDrive(u, o.vehicleType || 'moto')
           && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
             && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
         // Perto primeiro quando há GPS; sem limitar cidade.
@@ -3872,8 +3959,7 @@ async function handleApi(req, res, pathname, body) {
       }
     }
     if (action === 'accept') {
-      const wantRole = order.vehicleType === 'car' ? 'driver' : 'courier';
-      if (u.role !== wantRole) return sendErr(res, 403, order.vehicleType === 'car' ? 'Corrida de carro é só para motorista aprovado. Idoso nunca vai de moto.' : 'Só motoqueiro aceita corrida de moto/encomenda.');
+      if (!canDrive(u, order.vehicleType || 'moto')) return sendErr(res, 403, order.vehicleType === 'car' ? 'Corrida de carro é só para quem cadastrou carro e foi aprovado. Idoso nunca vai de moto.' : 'Corrida de moto é só para quem cadastrou moto e foi aprovado.');
       if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro ainda aguarda aprovação da Gestora.');
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
@@ -4802,7 +4888,12 @@ async function handleApi(req, res, pathname, body) {
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role, name, email, phone, cpf, password, experienceYears, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate } = body || {};
+    let role = rawRole;
+    let vehicleTypes = Array.isArray(rawVT) ? [...new Set(rawVT.filter(v => ['moto','car'].includes(v)))] : [];
+    if (role === 'courier') vehicleTypes = ['moto'];
+    if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
+    if (role === 'transport') { if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.'); role = vehicleTypes.includes('car') ? 'driver' : 'courier'; }
     if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
     if (!name || !String(name).trim()) return sendErr(res, 400, 'Informe o nome da pessoa.');
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -4827,9 +4918,11 @@ async function handleApi(req, res, pathname, body) {
       createdManuallyByManager: true,
       approvalStatus: 'approved', disabledAt: null,
       cnh: ['courier','driver'].includes(role) ? String(cnh || '').slice(0, 40) : null,
-      plate: ['courier','driver'].includes(role) ? String(plate || '').toUpperCase().slice(0, 12) : null,
+      vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
+      plates: ['courier','driver'].includes(role) ? { moto: vehicleTypes.includes('moto') ? String(motoPlate || plate || '').toUpperCase().slice(0,12) : null, car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0,12) : null } : null,
+      plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
       city: ['courier','driver'].includes(role) ? String(city || '').slice(0, 100) : null,
-      vehicle: role === 'driver' ? String(vehicle || '').slice(0, 120) : null,
+      vehicle: vehicleTypes.includes('car') ? String(vehicle || '').slice(0, 120) : null,
       motoPhoto: null,
       cnpj: role === 'pharmacy' ? String(cnpj || '').slice(0, 30) : null,
     };
