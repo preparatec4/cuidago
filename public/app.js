@@ -620,7 +620,7 @@ function familyExtrasHtml(){
   h += `<div class="card"><h3>👀 Acompanhar plantão de um familiar</h3>
     <p class="small muted">Recebeu um código de outro filho/familiar? Digite aqui para ver localização, relatório e sinais vitais (sem cancelar nem pagar).</p>
     <div class="row"><input id="share-code" placeholder="ACOMP-XXXXXX" style="margin:0"><button class="btn btn-blue" style="width:auto;margin:0" onclick="A.claimShare()">Acompanhar</button></div></div>`;
-  h += `<div class="card"><h3>🎉 Indique e ganhe</h3>
+  if (x.referral && x.referral.enabled) h += `<div class="card"><h3>🎉 Indique e ganhe</h3>
     <p class="small">Seu código: <b style="font-size:18px">${esc(x.referralCode||'')}</b><br>
     <span class="muted">Quem você indicar ganha desconto no primeiro plantão e, quando ela concluir, você ganha crédito no app.</span></p>
     <button class="btn btn-ghost btn-sm" onclick="A.copyText('${esc(x.referralCode||'')}')">Copiar código</button></div>`;
@@ -2248,11 +2248,11 @@ function managerExtrasHtml(){
     <p class="small muted">A família paga R$ 0 e o cuidador recebe normal — sai do bolso da Prepara Téc e fica registrado aqui em Finanças.</p>
     ${(fin.vouchers||[]).slice(0,10).map(v=>`<div class="kv"><span>${esc(v.familyName||'')} · ${esc(v.source)} · ${esc(v.status)} · vence ${dt(v.expiresAt)}</span>
     ${v.status==='available'?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.revokeVoucher('${v.id}')">Cancelar voucher</button>`:''}</div>`).join('')}</form>`;
-  h += `<form class="card" onsubmit="return A.saveGrowthSettings(event)"><h3 style="margin-top:0">🎁 Fidelidade, indicação e seguro</h3>
-    <label style="display:block;margin:8px 0"><input type="checkbox" name="loyaltyEnabled" ${loy.enabled?'checked':''} style="width:auto;margin-right:8px">Fidelidade automática ligada</label>
+  h += `<form class="card" onsubmit="return A.saveGrowthSettings(event)"><h3 style="margin-top:0">🎁 Promoções automáticas — você decide</h3><p class="small muted">Nada aqui entra sozinho. Fica <b>desativado</b> até você marcar e salvar. Cupom e voucher que você dá na mão continuam valendo.</p>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="loyaltyEnabled" ${loy.enabled?'checked':''} style="width:auto;margin-right:8px">${loy.enabled?'✅ Fidelidade automática ATIVADA — desmarque e salve para desativar':'Fidelidade automática DESATIVADA — marque e salve para ativar (a cada N plantões, 1 voucher grátis)'}</label>
     <div class="row"><div><label>A cada quantos plantões ganha 1 grátis</label><input name="everyN" type="number" min="2" value="${loy.everyN||10}"></div>
     <div><label>Validade do voucher (dias)</label><input name="voucherValidityDays" type="number" min="1" value="${loy.voucherValidityDays||90}"></div></div>
-    <label style="display:block;margin:8px 0"><input type="checkbox" name="referralEnabled" ${ref.enabled?'checked':''} style="width:auto;margin-right:8px">Indicação ligada</label>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="referralEnabled" ${ref.enabled?'checked':''} style="width:auto;margin-right:8px">${ref.enabled?'✅ Indicação automática ATIVADA — desmarque e salve para desativar':'Indicação automática DESATIVADA — marque e salve para ativar (desconto do indicado + crédito de quem indicou)'}</label>
     <div class="row"><div><label>Desconto do indicado (%)</label><input name="discountPct" type="number" step="0.01" value="${ref.discountPct!=null?ref.discountPct:10}"></div>
     <div><label>Crédito de quem indicou (R$)</label><input name="creditAmount" type="number" step="0.01" value="${ref.creditAmount!=null?ref.creditAmount:30}"></div></div>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="insuranceEnabled" ${ins.enabled?'checked':''} style="width:auto;margin-right:8px">Mostrar texto de cobertura/seguro (só ligue se tiver cobertura de verdade)</label>
@@ -2300,7 +2300,7 @@ A.saveGrowthSettings = async function(ev){ ev.preventDefault(); const f=new Form
     loyalty:{enabled:!!f.get('loyaltyEnabled'),everyN:Number(f.get('everyN')||10),voucherValidityDays:Number(f.get('voucherValidityDays')||90)},
     referral:{enabled:!!f.get('referralEnabled'),discountPct:Number(f.get('discountPct')||0),discountAmount:0,creditAmount:Number(f.get('creditAmount')||0)},
     insurance:{enabled:!!f.get('insuranceEnabled'),text:f.get('insuranceText')||''}});
-    await reloadFinances(); A.msg='Fidelidade, indicação e seguro salvos.'; render(); }
+    await reloadFinances(); A.msg='Promoções automáticas salvas do jeito que você deixou.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
 A.managerReplySupport = async function(id){
   const text=(($('#mgr-sup-'+id)||{}).value||'').trim(); if(!text) return;

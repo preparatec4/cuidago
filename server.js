@@ -435,8 +435,8 @@ function seedData() {
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
       primePrice: 19.99,
       primeTrialDays: 5,
-      loyalty: { enabled: true, everyN: 10, voucherValidityDays: 90 },
-      referral: { enabled: true, discountPct: 10, discountAmount: 0, creditAmount: 30 },
+      loyalty: { enabled: false, activatedByManager: false, everyN: 10, voucherValidityDays: 90 }, // promocao automatica DESLIGADA ate a Gestora ativar
+      referral: { enabled: false, activatedByManager: false, discountPct: 10, discountAmount: 0, creditAmount: 30 },
       insurance: { enabled: false, text: '' },
     },
     ads: [
@@ -475,8 +475,13 @@ function normalizeDb(parsed) {
   for (const lvl of ['independente','semi','dependente']) out.settings.home[lvl] = mig(out.settings.home[lvl], seed.settings.home[lvl]);
   out.settings.hospital = mig(out.settings.hospital, seed.settings.hospital);
   if (typeof out.settings.cancelFeePct !== 'number') out.settings.cancelFeePct = 20;
-  out.settings.loyalty = { enabled: true, everyN: 10, voucherValidityDays: 90, ...(out.settings.loyalty || {}) };
-  out.settings.referral = { enabled: true, discountPct: 10, discountAmount: 0, creditAmount: 30, ...(out.settings.referral || {}) };
+  out.settings.loyalty = { enabled: false, activatedByManager: false, everyN: 10, voucherValidityDays: 90, ...(out.settings.loyalty || {}) };
+  out.settings.referral = { enabled: false, activatedByManager: false, discountPct: 10, discountAmount: 0, creditAmount: 30, ...(out.settings.referral || {}) };
+  // Promocao automatica NUNCA entra sozinha (ordem do Bruno 2026-12-14):
+  // config antiga salva com enabled:true, sem ativacao explicita pelo botao
+  // da Gestora, e forcada para DESLIGADA.
+  if (out.settings.loyalty.activatedByManager !== true) out.settings.loyalty.enabled = false;
+  if (out.settings.referral.activatedByManager !== true) out.settings.referral.enabled = false;
   out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
   for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests']) if (!Array.isArray(out[k])) out[k] = [];
   return out;
@@ -1544,8 +1549,9 @@ async function handleApi(req, res, pathname, body) {
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = s.primePrice;
     if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = s.primeTrialDays;
-    if (s.loyalty && typeof s.loyalty === 'object') db.settings.loyalty = { ...db.settings.loyalty, ...s.loyalty };
-    if (s.referral && typeof s.referral === 'object') db.settings.referral = { ...db.settings.referral, ...s.referral };
+    // So a Gestora chega aqui: salvar com enabled:true e a ativacao explicita.
+    if (s.loyalty && typeof s.loyalty === 'object') db.settings.loyalty = { ...db.settings.loyalty, ...s.loyalty, enabled: !!s.loyalty.enabled, activatedByManager: !!s.loyalty.enabled };
+    if (s.referral && typeof s.referral === 'object') db.settings.referral = { ...db.settings.referral, ...s.referral, enabled: !!s.referral.enabled, activatedByManager: !!s.referral.enabled };
     if (s.insurance && typeof s.insurance === 'object') db.settings.insurance = { enabled: !!s.insurance.enabled, text: String(s.insurance.text || '').slice(0, 500) };
     await saveDb();
     return sendJson(res, 200, db.settings);
