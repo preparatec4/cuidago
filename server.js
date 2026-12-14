@@ -587,11 +587,32 @@ function noteManagerRecoveryFailure(key) {
   managerRecoveryAttempts.set(key, rec);
 }
 
-function sanitizeUser(u) {
+function sanitizeUser(u, includeBackgroundCheck = false) {
   if (!u) return null;
   const { passwordHash, salt, ...rest } = u;
   if (rest.asaas) { const { apiKey, ...asaasRest } = rest.asaas; rest.asaas = asaasRest; }
+  // O atestado é documento sensível: o arquivo só vai para o próprio
+  // cuidador e para a Gestora. Nas demais respostas vão só os metadados.
+  if (rest.backgroundCheck && !includeBackgroundCheck) {
+    const { dataUrl, ...meta } = rest.backgroundCheck;
+    rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
+  }
   return rest;
+}
+
+function parseBackgroundCheck(dataUrl, name) {
+  if (typeof dataUrl !== 'string') return null;
+  if (dataUrl.length > 14 * 1024 * 1024) return null;
+  const m = dataUrl.match(/^data:(image\/(?:jpeg|png|webp|heic|heif)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) return null;
+  const mime = m[1];
+  const fallbackName = mime === 'application/pdf' ? 'atestado-bons-antecedentes.pdf' : 'atestado-bons-antecedentes.jpg';
+  return {
+    dataUrl,
+    mime,
+    name: String(name || fallbackName).slice(0, 160),
+    uploadedAt: Date.now(),
+  };
 }
 
 // A renewal deadline that passed without a new certificate blocks the caregiver.
@@ -984,7 +1005,7 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Auth ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, docPhoto, photo, termsAccepted } = body || {};
+    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted } = body || {};
     if (!['family', 'caregiver'].includes(role)) return sendErr(res, 400, 'role inválido');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
@@ -992,6 +1013,10 @@ async function handleApi(req, res, pathname, body) {
     if (!photo) return sendErr(res, 400, 'A foto do rosto é obrigatória para concluir o cadastro.');
     if (role === 'caregiver' && !certPhoto) {
       return sendErr(res, 400, 'Envie a foto do seu certificado para concluir o cadastro.');
+    }
+    const parsedBackgroundCheck = role === 'caregiver' ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
+    if (role === 'caregiver' && !parsedBackgroundCheck) {
+      return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro. O PDF pode ter até 10 MB.');
     }
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
@@ -1001,6 +1026,7 @@ async function handleApi(req, res, pathname, body) {
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' ? certPhoto : null,
+      backgroundCheck: parsedBackgroundCheck,
       certReview: role === 'caregiver' ? 'pending' : null,
       renewalDeadline: null,
       documents: [],
@@ -1016,7 +1042,7 @@ async function handleApi(req, res, pathname, body) {
     const token = newToken();
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
     await saveDb();
-    return sendJson(res, 201, { token, user: sanitizeUser(user) });
+    return sendJson(res, 201, { token, user: sanitizeUser(user, true) });
   }
 
   if (method === 'POST' && pathname === '/api/auth/login') {
@@ -1029,7 +1055,7 @@ async function handleApi(req, res, pathname, body) {
     const token = newToken();
     db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
     await saveDb();
-    return sendJson(res, 200, { token, user: sanitizeUser(u) });
+    return sendJson(res, 200, { token, user: sanitizeUser(u, true) });
   }
 
   if (method === 'POST' && pathname === '/api/auth/forgot') {
@@ -1106,7 +1132,7 @@ async function handleApi(req, res, pathname, body) {
     const user = {
       id: nextId('u'), role: 'manager', name: name || 'Gestora', email, phone: '',
       cpf: '', passwordHash: hashPassword(password, salt), salt, photo: null,
-      experienceYears: null, certPhoto: null, certReview: null, renewalDeadline: null,
+      experienceYears: null, certPhoto: null, backgroundCheck: null, certReview: null, renewalDeadline: null,
       documents: [], prime: { active: false, trialEndsAt: null, method: null },
       online: false, createdAt: Date.now(),
     };
@@ -1194,7 +1220,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needAuth(); if (!u) return;
     // No save here: certReview blocking is derived on every read, and saving
     // on every /me would keep the free database awake.
-    return sendJson(res, 200, { user: sanitizeUser(u) });
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   // ---- Web Push: inscricao do aparelho (por usuario logado) ----------------
   if (method === 'GET' && pathname === '/api/push/key') {
@@ -1236,7 +1262,7 @@ async function handleApi(req, res, pathname, body) {
     if (!body || !body.photo) return sendErr(res, 400, 'foto obrigatória');
     u.photo = body.photo;
     await saveDb();
-    return sendJson(res, 200, { user: sanitizeUser(u) });
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/documents') {
     const u = needAuth(); if (!u) return;
@@ -1244,7 +1270,7 @@ async function handleApi(req, res, pathname, body) {
     if (!dataUrl) return sendErr(res, 400, 'arquivo obrigatório');
     u.documents.push({ type: type || 'documento', dataUrl, name: name || 'documento' });
     await saveDb();
-    return sendJson(res, 200, { user: sanitizeUser(u) });
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/certificate') {
     const u = needAuth(); if (!u) return;
@@ -1254,7 +1280,16 @@ async function handleApi(req, res, pathname, body) {
     u.certReview = 'pending';
     u.renewalDeadline = null;
     await saveDb();
-    return sendJson(res, 200, { user: sanitizeUser(u) });
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
+  }
+  if (method === 'POST' && pathname === '/api/me/background-check') {
+    const u = needAuth(); if (!u) return;
+    if (u.role !== 'caregiver') return sendErr(res, 403, 'somente cuidador(a)');
+    const parsed = parseBackgroundCheck(body && body.dataUrl, body && body.name);
+    if (!parsed) return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes. O PDF pode ter até 10 MB.');
+    u.backgroundCheck = parsed;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
 
   // ---- Settings / ads / alerts (public reads) ------------------------------
@@ -1329,6 +1364,7 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, {
       certReview: u.certReview, renewalDeadline: u.renewalDeadline,
+      hasBackgroundCheck: !!(u.backgroundCheck && u.backgroundCheck.dataUrl),
       daysLeft: daysLeft(u), online: u.online, blocked: isBlocked(u),
     });
   }
@@ -1960,7 +1996,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();
-    return sendJson(res, 200, db.users.map(sanitizeUser));
+    return sendJson(res, 200, db.users.map(u => sanitizeUser(u, true)));
   }
   if (method === 'POST' && pathname.startsWith('/api/manager/cert-review/')) {
     const u = needRole(['manager']); if (!u) return;
@@ -1979,7 +2015,7 @@ async function handleApi(req, res, pathname, body) {
       db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager', text: alert.message, kind: 'system', createdAt: Date.now() });
     } else return sendErr(res, 400, 'decisão inválida (ok ou renewal)');
     await saveDb();
-    return sendJson(res, 200, sanitizeUser(target));
+    return sendJson(res, 200, sanitizeUser(target, true));
   }
   if (method === 'GET' && pathname === '/api/manager/orders') {
     const u = needRole(['manager']); if (!u) return;

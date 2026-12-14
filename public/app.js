@@ -74,6 +74,47 @@ function fileToDataURL(file){
     } catch (e) { fallback(); }
   });
 }
+function readFileDataURL(file){
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('Não foi possível ler o arquivo escolhido. Tente de novo.'));
+    r.readAsDataURL(file);
+  });
+}
+async function documentFileToDataURL(file){
+  if (!file || !file.size) throw new Error('Escolha o arquivo do atestado de bons antecedentes.');
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+  if (isPdf) {
+    if (file.size > 10 * 1024 * 1024) throw new Error('O PDF do atestado é muito grande. Envie um PDF de até 10 MB ou uma foto legível.');
+    return readFileDataURL(file);
+  }
+  if ((file.type || '').startsWith('image/')) return fileToDataURL(file);
+  throw new Error('Envie o atestado de bons antecedentes em foto ou PDF.');
+}
+function openDataUrlFile(dataUrl, name){
+  try {
+    const m = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) throw new Error('arquivo inválido');
+    const bin = atob(m[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([bytes], { type: m[1] }));
+    const a = document.createElement('a');
+    a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    a.download = name || 'atestado-bons-antecedentes';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { A.err = 'Não foi possível abrir o atestado neste aparelho.'; render(); }
+}
+function backgroundCheckPreviewHtml(bg, openCall){
+  if (!bg || !bg.dataUrl) return '<p class="muted"><b>Sem atestado de bons antecedentes enviado.</b></p>';
+  const isImage = String(bg.mime || bg.dataUrl).startsWith('image/') || String(bg.dataUrl).startsWith('data:image/');
+  return `${isImage ? `<img class="preview" src="${esc(bg.dataUrl)}" alt="Atestado de bons antecedentes">` : ''}
+  <div class="kv"><span>Arquivo</span><b>${esc(bg.name || (isImage ? 'foto do atestado' : 'atestado.pdf'))}</b></div>
+  ${bg.uploadedAt ? `<div class="kv"><span>Enviado em</span><b>${dt(bg.uploadedAt)}</b></div>` : ''}
+  <button type="button" class="btn btn-ghost btn-sm" onclick="${openCall}">Abrir atestado</button>`;
+}
 function moneyNote(){
   const ps = A.payStatus;
   if (!ps) return ''; // status ainda nao conferido: nao afirma nada
@@ -257,6 +298,9 @@ function viewAuth(){
       <label>Foto do certificado de cuidador(a) <span class="pill red">obrigatória</span></label>
       <input name="certPhoto" type="file" accept="image/*" required>
       <p class="small muted">Envie uma foto legível do seu certificado. Sem ela o cadastro não é concluído. Não pedimos data de validade do certificado.</p>
+      <label>Atestado de bons antecedentes <span class="pill red">obrigatório</span></label>
+      <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. Sem ele o cadastro não é concluído. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>.</p>
       <span></span>`
       : `
       <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
@@ -302,6 +346,10 @@ A.submitRegister = async function(ev){
       const cert = f.get('certPhoto');
       if (!cert || !cert.size) throw new Error('Envie a foto do seu certificado para concluir o cadastro.');
       body.certPhoto = await fileToDataURL(cert);
+      const backgroundCheck = f.get('backgroundCheck');
+      if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
+      body.backgroundCheck = await documentFileToDataURL(backgroundCheck);
+      body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
       body.experienceYears = Number(f.get('experienceYears'));
     } else {
       const doc = f.get('docPhoto');
@@ -310,7 +358,7 @@ A.submitRegister = async function(ev){
     }
     const data = await api('POST','/auth/register', body);
     await afterLogin(data);
-    if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado está em conferência pela Gestora.';
+    if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado e seu atestado de bons antecedentes estão em conferência pela Gestora.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
     // preenchido nem as fotos escolhidas.
@@ -872,13 +920,15 @@ A.saveCard = function(){
 function certBannerHtml(){
   const c = A.certInfo; if (!c) return '';
   const st = c.certReview || (A.user && A.user.certReview);
-  if (st === 'approved') return `<div class="cert-banner ok">✅ Certificado aprovado pela Gestora.</div>`;
-  if (st === 'blocked') return `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Seu certificado não foi aprovado. Envie um certificado válido abaixo para voltar a receber pedidos.</div>`;
+  const hasBackgroundCheck = c.hasBackgroundCheck != null ? c.hasBackgroundCheck : !!(A.user && A.user.backgroundCheck && A.user.backgroundCheck.dataUrl);
+  const backgroundWarning = hasBackgroundCheck ? '' : `<div class="cert-banner renewal"><b>⚠️ Falta o atestado de bons antecedentes.</b><br>Envie a foto ou o PDF na aba Conta. <button type="button" class="btn btn-blue btn-sm" onclick="A.goTab('account')">Enviar agora</button></div>`;
+  if (st === 'approved') return `<div class="cert-banner ok">✅ Certificado aprovado pela Gestora.</div>` + backgroundWarning;
+  if (st === 'blocked') return `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Seu certificado não foi aprovado. Envie um certificado válido abaixo para voltar a receber pedidos.</div>` + backgroundWarning;
   if (st === 'renewal') {
     const days = c.daysLeft != null ? c.daysLeft : null;
-    return `<div class="cert-banner renewal blink-slow"><b>⚠️ Renove seu certificado!</b><br>Prazo: ${c.renewalDeadline ? dt(c.renewalDeadline) : '—'}${days!=null ? ` · faltam <b>${days} dia(s)</b>` : ''}. Se o prazo passar sem novo certificado, sua conta será bloqueada.</div>`;
+    return `<div class="cert-banner renewal blink-slow"><b>⚠️ Renove seu certificado!</b><br>Prazo: ${c.renewalDeadline ? dt(c.renewalDeadline) : '—'}${days!=null ? ` · faltam <b>${days} dia(s)</b>` : ''}. Se o prazo passar sem novo certificado, sua conta será bloqueada.</div>` + backgroundWarning;
   }
-  return `<div class="cert-banner pending">📄 <b>Seu certificado está em conferência</b> pela Gestora. Você poderá receber pedidos após a aprovação.</div>`;
+  return `<div class="cert-banner pending">📄 <b>Seu certificado e atestado estão em conferência</b> pela Gestora. Você poderá receber pedidos após a aprovação.</div>` + backgroundWarning;
 }
 function viewCaregiver(){
   if (A.tab==='agenda') return viewCaregiverAgenda();
@@ -1017,6 +1067,13 @@ function viewCaregiverAccount(){
   <label>Enviar novo certificado (foto)</label><input type="file" accept="image/*" id="acc-cert">
   <button class="btn btn-blue btn-sm" onclick="A.uploadCert()">Enviar novo certificado</button>
   <p class="small muted">Ao enviar, o certificado volta para conferência da Gestora.</p></div>`;
+  h += `<div class="card"><h3>🛡️ Atestado de bons antecedentes</h3>
+  <div class="kv"><span>Status</span><b>${A.user.backgroundCheck && A.user.backgroundCheck.dataUrl ? 'Enviado' : 'Falta enviar'}</b></div>
+  ${backgroundCheckPreviewHtml(A.user.backgroundCheck, 'A.openOwnBackgroundCheck()')}
+  <label>${A.user.backgroundCheck && A.user.backgroundCheck.dataUrl ? 'Enviar outro atestado (foto ou PDF)' : 'Enviar atestado (foto ou PDF)'}</label>
+  <input type="file" accept="image/*,application/pdf,.pdf" id="acc-background-check">
+  <button class="btn btn-blue btn-sm" onclick="A.uploadBackgroundCheck()">Enviar atestado</button>
+  <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
   h += `<div class="card"><h3>Foto de perfil</h3>
   ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
   <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
@@ -1040,6 +1097,23 @@ A.withdraw = async function(){
 A.uploadCert = async function(){
   const inp = $('#acc-cert'); if (!inp || !inp.files[0]) { A.err='Escolha a foto do certificado.'; render(); return; }
   try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/certificate',{photo:dataUrl}); A.user.certPhoto = dataUrl; A.certInfo = await api('GET','/caregiver/me'); A.msg='Novo certificado enviado para conferência.'; render(); } catch(e){ A.err=e.message; render(); }
+};
+A.openOwnBackgroundCheck = function(){
+  const bg = A.user && A.user.backgroundCheck;
+  if (bg && bg.dataUrl) openDataUrlFile(bg.dataUrl, bg.name);
+};
+A.uploadBackgroundCheck = async function(){
+  const inp = $('#acc-background-check');
+  if (!inp || !inp.files[0]) { A.err='Escolha a foto ou o PDF do atestado de bons antecedentes.'; render(); return; }
+  try {
+    const file = inp.files[0];
+    const dataUrl = await documentFileToDataURL(file);
+    const data = await api('POST','/me/background-check',{dataUrl, name:file.name});
+    A.user = data.user || A.user;
+    A.certInfo = await api('GET','/caregiver/me');
+    A.msg='Atestado de bons antecedentes enviado para a Gestora.';
+    render();
+  } catch(e){ A.err=e.message; render(); }
 };
 
 /* ---------- Plantão Prime (central completa) ---------- */
@@ -1749,11 +1823,13 @@ function viewManagerPeople(){
     h += `<div class="card red"><h3>${esc(u.name||'')}</h3>
     <div class="meta">Tempo como cuidador(a): <b>${u.experienceYears!=null?u.experienceYears+' ano(s)':'não informado'}</b> · Status: <b>${esc(u.certReview||'—')}</b></div>
     ${u.certPhoto ? `<img class="preview" src="${esc(u.certPhoto)}" alt="Certificado de ${esc(u.name||'')}">` : '<p class="muted">Sem foto do certificado.</p>'}
-    <p class="small muted">Compare a foto do certificado com o tempo informado. Se os tempos não baterem, peça a renovação (1 mês de prazo).</p>
+    <h3>🛡️ Atestado de bons antecedentes</h3>
+    ${backgroundCheckPreviewHtml(u.backgroundCheck, `A.openManagerBackgroundCheck('${u.id}')`)}
+    <p class="small muted">Confira certificado e atestado antes de dar OK. Se os tempos do certificado não baterem, peça a renovação (1 mês de prazo).</p>
     <div class="row"><button class="btn btn-green" onclick="A.certReview('${u.id}','ok')">Dar OK</button><button class="btn btn-red" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button></div></div>`;
   });
   h += `<h2>Cuidadores(as) (${caregivers.length})</h2>`;
-  caregivers.forEach(u=>{ h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')} · ${u.experienceYears!=null?u.experienceYears+' ano(s) de experiência':''}</div><span class="pill ${u.certReview==='approved'?'green':u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'blue'}">${esc(u.certReview||'—')}</span> ${u.online?'<span class="pill green">online</span>':''}</div>`; });
+  caregivers.forEach(u=>{ const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl); h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')} · ${u.experienceYears!=null?u.experienceYears+' ano(s) de experiência':''}</div><span class="pill ${u.certReview==='approved'?'green':u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'blue'}">${esc(u.certReview||'—')}</span> <span class="pill ${hasBg?'green':'red'}">${hasBg?'atestado enviado':'sem atestado'}</span> ${u.online?'<span class="pill green">online</span>':''}${hasBg?`<div style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button></div>`:''}</div>`; });
   h += `<h2>Famílias (${families.length})</h2>`;
   families.forEach(u=>{ h += `<div class="card"><h3>${esc(u.name||'')}</h3><div class="meta">${esc(u.email||'')}</div></div>`; });
   return h;
@@ -1761,6 +1837,11 @@ function viewManagerPeople(){
 A.certReview = async function(userId, decision){
   try { await api('POST','/manager/cert-review/'+userId,{decision}); A.manager.people = await api('GET','/manager/people'); A.msg = decision==='ok' ? 'Certificado aprovado.' : 'Renovação pedida — prazo de 1 mês e alerta enviado ao(à) cuidador(a).'; render(); }
   catch(e){ A.err=e.message; render(); }
+};
+A.openManagerBackgroundCheck = function(userId){
+  const u = (A.manager.people || []).find(x => x.id === userId);
+  const bg = u && u.backgroundCheck;
+  if (bg && bg.dataUrl) openDataUrlFile(bg.dataUrl, bg.name);
 };
 
 
