@@ -963,6 +963,112 @@ function familyCancelPreview(order) {
   return null;
 }
 
+// Cancelamento pela GESTORA (Bruno 2026-12-14): ela cancela plantão do
+// cliente ou do cuidador em Monitorar, com motivo obrigatório.
+// - sem cuidador / antes de começar: padrão estorno TOTAL sem taxa
+//   (opção crédito); se o cuidador já se deslocou (accepted/arrived), a
+//   Gestora pode manter a taxa de atendimento configurável p/ ele.
+// - durante o plantão: proporcional ao tempo trabalhado p/ cuidador,
+//   resto estorno/crédito p/ família. Voucher volta; gorjeta não mexe;
+//   histórico/financeiro nunca é apagado.
+const MANAGER_CANCELLABLE = ['awaiting_payment','pending','no_caregiver','accepted','arrived','in_progress'];
+function managerCancelPreview(order, keepFee) {
+  if (!MANAGER_CANCELLABLE.includes(order.status)) return null;
+  const feePct = typeof db.settings.cancelFeePct === 'number' ? db.settings.cancelFeePct : 20;
+  const pct = db.settings.caregiverPct || 80;
+  const total = round2(order.total || 0);
+  const paid = !!(order.payment && order.payment.status === 'paid');
+  let phase, kept = 0, refundable = 0, elapsedMin = null;
+  if (order.status === 'awaiting_payment' || !paid) {
+    phase = 'sem_pagamento'; refundable = 0;
+  } else if (['pending','no_caregiver'].includes(order.status)) {
+    phase = 'sem_cuidador'; refundable = round2(order.refundableAmount != null ? order.refundableAmount : total);
+  } else if (['accepted','arrived'].includes(order.status)) {
+    phase = 'antes_inicio';
+    kept = keepFee ? round2(total * feePct / 100) : 0;
+    refundable = round2(total - kept);
+  } else { // in_progress
+    phase = 'durante';
+    elapsedMin = order.startedAtReal ? Math.max(0, Math.round((Date.now() - order.startedAtReal) / 60000)) : 0;
+    const frac = Math.min(1, elapsedMin / (order.duration * 60));
+    kept = round2(total * frac);
+    refundable = round2(total - kept);
+  }
+  // Parte do cuidador proporcional à parte dele no plantão (inclui bônus);
+  // voucher (total 0): proporcional da parte dele, bancado pela casa.
+  let caregiverPart = 0;
+  if (order.caregiverId && phase === 'durante') {
+    const frac = Math.min(1, (elapsedMin || 0) / (order.duration * 60));
+    caregiverPart = round2(((order.split && order.split.caregiver) || total * pct / 100) * frac);
+  } else if (order.caregiverId && kept > 0 && total > 0) {
+    caregiverPart = round2(((order.split && order.split.caregiver) || total * pct / 100) * kept / total);
+  }
+  return { phase, feePct, keepFee: !!keepFee, fee: phase === 'antes_inicio' ? kept : 0,
+    proportional: phase === 'durante' ? kept : 0, elapsedMin,
+    kept, refundable, caregiverPart, managerPart: round2(kept - caregiverPart),
+    total, creditApplied: order.creditApplied || 0, voucher: !!order.voucherId,
+    recurrenceId: order.recurrenceId || null };
+}
+
+async function executeManagerCancel(order, manager, opts) {
+  const { reason, choice, keepFee } = opts;
+  const preview = managerCancelPreview(order, keepFee);
+  if (!preview) throw new Error('Este plantão já foi encerrado e não pode mais ser cancelado.');
+  const caregiverId = order.caregiverId || null;
+  if (preview.phase === 'sem_pagamento') {
+    order.status = 'cancelled';
+    if (order.creditApplied > 0 && !order.creditRestored) {
+      addFamilyCredit(order.familyId, order.creditApplied, order.id, 'Crédito devolvido: plantão cancelado pela Gestora antes do pagamento');
+      order.creditRestored = true;
+    }
+  } else if (preview.refundable > 0) {
+    await resolveNoCaregiver(order, choice, preview.refundable,
+      'plantão cancelado pela Gestora (' + reason + ')');
+  } else {
+    order.status = 'cancelled';
+    order.refundChoice = choice;
+    if (order.payment && order.payment.status === 'paid') order.payment.status = 'refunded';
+  }
+  releaseOrderBenefits(order); // voucher volta, cupom libera
+  order.cancelledBy = 'manager';
+  order.cancelPhase = preview.phase;
+  order.cancelFee = preview.fee;
+  order.cancelProportional = preview.proportional;
+  order.refundableAmount = preview.refundable;
+  order.managerCancel = { by: manager.id, byName: manager.name || 'Gestora', at: Date.now(),
+    reason, choice, scope: opts.scope || 'occurrence', phase: preview.phase,
+    kept: preview.kept, refundable: preview.refundable,
+    caregiverPart: preview.caregiverPart, managerPart: preview.managerPart,
+    voucherReturned: !!order.voucherId };
+  if (caregiverId && preview.caregiverPart > 0) {
+    await payoutCaregiver(order, preview.caregiverPart,
+      preview.phase === 'durante' ? 'proportional' : 'cancel_fee');
+  }
+  if (preview.managerPart > 0) {
+    db.walletEntries.push({ id: nextId('w'), userId: manager.id, orderId: order.id, type: 'credit',
+      amount: preview.managerPart, status: 'available', kind: 'manager_cancel_fee', createdAt: Date.now() });
+  }
+  const moneyTxt = preview.phase === 'sem_pagamento'
+    ? 'Nada tinha sido cobrado.'
+    : preview.refundable > 0
+      ? 'R$ ' + preview.refundable.toFixed(2).replace('.', ',') + (choice === 'credit' ? ' voltaram como crédito no app.' : ' serão estornados.')
+      : 'Sem valor a devolver.';
+  const cgTxt = caregiverId && preview.caregiverPart > 0
+    ? ' Você recebe R$ ' + preview.caregiverPart.toFixed(2).replace('.', ',') + (preview.phase === 'durante' ? ' pelo tempo trabalhado.' : ' da taxa de atendimento.')
+    : '';
+  db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId, fromUserId: manager.id, fromRole: 'manager',
+    text: 'A Gestora cancelou este plantão. Motivo: ' + reason + '. ' + moneyTxt + (order.voucherId ? ' Seu voucher voltou e pode ser usado de novo.' : ''),
+    kind: 'system', createdAt: Date.now() });
+  if (caregiverId) {
+    db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: caregiverId, fromUserId: manager.id, fromRole: 'manager',
+      text: 'A Gestora cancelou este plantão. Motivo: ' + reason + '.' + cgTxt + ' Você está liberado(a) para outros plantões.',
+      kind: 'system', createdAt: Date.now() });
+  }
+  sendPushToUsers([order.familyId], { title: 'Plantão cancelado pela Gestora', body: 'Motivo: ' + reason + '. ' + moneyTxt, tag: 'mgr-cancel-' + order.id, url: '/', kind: 'cancelled', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+  if (caregiverId) sendPushToUsers([caregiverId], { title: 'Plantão cancelado pela Gestora', body: 'Motivo: ' + reason + '.' + cgTxt, tag: 'mgr-cancel-' + order.id, url: '/', kind: 'cancelled', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+  return preview;
+}
+
 function orderView(order, viewer) {
   const o = { ...order };
   if (viewer) {
@@ -2524,6 +2630,11 @@ async function handleApi(req, res, pathname, body) {
       deliveryCommissionTotal: round2((db.deliveryOrders || []).filter(o => o.status === 'delivered').reduce((a,o)=>a+(o.commissionAmount||0)+(o.platformAmount||0),0)),
       pharmacies: (db.pharmacies || []).map(ph => pharmacyView(ph, u)).sort((a,b)=>b.createdAt-a.createdAt),
       waitlist: (db.waitlist || []).map(w => ({ ...w, familyName: (findUserById(w.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      managerCancellations: db.orders.filter(o => o.managerCancel)
+        .map(o => ({ orderId: o.id, date: o.date, total: o.total,
+          familyName: (findUserById(o.familyId) || {}).name || '',
+          caregiverName: o.caregiverId ? ((findUserById(o.caregiverId) || {}).name || '') : '',
+          ...o.managerCancel })).sort((a,b)=>b.at-a.at),
       settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount(),
         nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: shopConfig(), delivery: deliveryConfig() } });
   }
@@ -4387,6 +4498,24 @@ async function handleApi(req, res, pathname, body) {
     }).sort((a,b)=>(b.online-a.online)||String(a.name||'').localeCompare(String(b.name||'')));
     const waitingDeliveries = (db.deliveryOrders || []).filter(o => ['paid_waiting_pharmacy','waiting_courier'].includes(o.status))
       .sort((a,b)=>b.createdAt-a.createdAt).map(o => deliveryOrderView(o, u));
+    // Plantões canceláveis pela Gestora (aguardando/aceitos/a caminho/em andamento)
+    const shifts = db.orders.filter(o => MANAGER_CANCELLABLE.includes(o.status))
+      .sort((a,b)=>b.createdAt-a.createdAt).map(o => {
+        const fam = findUserById(o.familyId);
+        const cg = o.caregiverId ? findUserById(o.caregiverId) : null;
+        return { id: o.id, status: o.status, place: o.place, duration: o.duration, shift: o.shift,
+          date: o.date, windowLabel: o.windowLabel || null,
+          elderName: o.elder && o.elder.name || null,
+          familyName: fam ? fam.name : null, caregiverName: cg ? cg.name : null,
+          addressText: o.place === 'hospital'
+            ? [o.hospital && o.hospital.name, o.hospital && o.hospital.sector, o.hospital && o.hospital.bed].filter(Boolean).join(' · ')
+            : [o.address && o.address.street, o.address && o.address.number, o.address && o.address.neighborhood, o.address && o.address.city].filter(Boolean).join(', '),
+          total: o.total, createdAt: o.createdAt, startedAtReal: o.startedAtReal || null,
+          paymentStatus: o.payment && o.payment.status || null,
+          recurrenceId: o.recurrenceId || null,
+          cancelPreview: managerCancelPreview(o, false),
+          cancelPreviewWithFee: managerCancelPreview(o, true) };
+      });
     return sendJson(res, 200, {
       generatedAt: now,
       counts: {
@@ -4405,6 +4534,7 @@ async function handleApi(req, res, pathname, body) {
       },
       caregivers,
       couriers,
+      shifts,
       waitingOrders,
       waitingDeliveries,
       openSos,
@@ -4535,6 +4665,41 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/manager/orders') {
     const u = needRole(['manager']); if (!u) return;
     return sendJson(res, 200, db.orders.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
+  }
+  // Gestora cancela plantão (cliente ou cuidador), com motivo obrigatório.
+  if (method === 'POST' && pathname.startsWith('/api/manager/orders/') && pathname.endsWith('/cancel')) {
+    const u = needRole(['manager']); if (!u) return;
+    const order = db.orders.find(o => o.id === pathname.split('/')[4]);
+    if (!order) return sendErr(res, 404, 'plantão não encontrado');
+    const reason = String((body && body.reason) || '').trim();
+    if (reason.length < 3) return sendErr(res, 400, 'Informe o motivo do cancelamento.');
+    const choice = body && body.choice === 'credit' ? 'credit' : 'refund';
+    const keepFee = !!(body && body.keepFee);
+    const scope = body && body.scope === 'series' ? 'series' : 'occurrence';
+    if (!MANAGER_CANCELLABLE.includes(order.status)) {
+      return sendErr(res, 409, 'Este plantão já foi encerrado e não pode mais ser cancelado.');
+    }
+    if (order.status === 'in_progress' && !(body && body.elderNotAlone === true)) {
+      return sendErr(res, 400, 'Confirme que o(a) idoso(a) não vai ficar sozinho(a) ao cancelar durante o plantão.', { needsElderConfirm: true, cancelPreview: managerCancelPreview(order, keepFee) });
+    }
+    try {
+      const preview = await executeManagerCancel(order, u, { reason, choice, keepFee, scope });
+      let seriesCancelled = 0;
+      if (scope === 'series' && order.recurrenceId) {
+        const rec = (db.recurrences || []).find(r => r.id === order.recurrenceId);
+        if (rec) { rec.active = false; rec.cancelledAt = Date.now(); rec.cancelledByManager = u.id; }
+        for (const other of db.orders.filter(o => o.recurrenceId === order.recurrenceId
+            && o.id !== order.id && MANAGER_CANCELLABLE.includes(o.status) && o.status !== 'in_progress')) {
+          await executeManagerCancel(other, u, { reason: reason + ' (série recorrente cancelada)', choice, keepFee: false, scope: 'series' });
+          seriesCancelled++;
+        }
+      }
+      await saveDb();
+      return sendJson(res, 200, { order: orderView(order, u), cancelPreview: preview, seriesCancelled,
+        note: 'Plantão cancelado pela Gestora. Família e cuidador foram avisados.' + (seriesCancelled ? ' Mais ' + seriesCancelled + ' plantão(ões) da série foram cancelados.' : '') });
+    } catch (e) {
+      return sendErr(res, 502, 'Não foi possível concluir o cancelamento: ' + e.message + ' Nada foi apagado; tente de novo ou escolha crédito no app.');
+    }
   }
 
   return sendErr(res, 404, 'rota não encontrada');

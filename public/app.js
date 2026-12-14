@@ -20,6 +20,7 @@ const A = {
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
+  cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
   orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
@@ -2876,6 +2877,29 @@ A.refreshMonitoring = async function(renderAfter){
     if (renderAfter && A.tab==='monitoring') render();
   } catch(e){ if (renderAfter) { A.err=e.message; render(); } }
 };
+A.managerCancelShift = async function(id){
+  const reason = (document.getElementById('mgr-cancel-reason')||{}).value || '';
+  if (reason.trim().length < 3) { A.err='Informe o motivo do cancelamento.'; render(); return; }
+  const choice = (document.getElementById('mgr-cancel-choice')||{}).value || 'refund';
+  const keepFeeEl = document.getElementById('mgr-cancel-keepfee');
+  const scopeEl = document.getElementById('mgr-cancel-scope');
+  const elderEl = document.getElementById('mgr-cancel-elder');
+  if (elderEl && !elderEl.checked) { A.err='Confirme que o(a) idoso(a) não vai ficar sozinho(a).'; render(); return; }
+  if (!confirm('Cancelar este plantão? Família e cuidador serão avisados com o motivo.')) return;
+  try {
+    const r = await api('POST','/manager/orders/'+id+'/cancel', {
+      reason: reason.trim(), choice,
+      keepFee: !!(keepFeeEl && keepFeeEl.checked),
+      scope: scopeEl ? scopeEl.value : 'occurrence',
+      elderNotAlone: !!(elderEl && elderEl.checked),
+    });
+    A.cancelShiftId = null; A.cancelShiftFields = {};
+    A.msg = r.note || 'Plantão cancelado.';
+    await A.refreshMonitoring(false);
+    try { A.manager.finances = await api('GET','/manager/finances'); } catch(e){}
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
 A.selectMonitorCaregiver = function(id){
   A.monitorSelectedId = id;
   render();
@@ -2961,6 +2985,40 @@ function viewManagerMonitoring(){
     });
     if ((data.waitingDeliveries||[]).length) h += `<h2>Entregas aguardando (${data.waitingDeliveries.length})</h2>`
       + data.waitingDeliveries.map(o=>deliveryOrderHtml(o,'manager')).join('');
+  }
+  if ((data.shifts||[]).length) {
+    h += `<h2>Plantões (${data.shifts.length})</h2><p class="small muted">Aguardando, aceitos, a caminho e em andamento. Você pode cancelar qualquer um, do cliente ou do cuidador, com motivo — família e cuidador são avisados.</p>`;
+    data.shifts.forEach(o=>{
+      const pv = o.cancelPreview || {};
+      const pvFee = o.cancelPreviewWithFee || pv;
+      const open = A.cancelShiftId === o.id;
+      h += `<div class="card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
+      <div class="meta">👵 ${esc(o.elderName||'Idoso(a)')} · Família: <b>${esc(o.familyName||'—')}</b>${o.caregiverName?` · Cuidador(a): <b>${esc(o.caregiverName)}</b>`:''}</div>
+      <div class="meta">📍 ${esc(o.addressText||'—')} · ${esc(o.date||'')} ${esc(o.windowLabel||'')} · ${BRL(o.total)}${o.recurrenceId?' · 🔁 recorrente':''}</div>
+      ${open ? `<div style="margin-top:10px">
+        <label>Motivo do cancelamento (obrigatório)</label>
+        <input id="mgr-cancel-reason" placeholder="Ex.: família pediu, cuidador não poderá ir…" value="${esc(A.cancelShiftFields.reason||'')}">
+        <label>Devolução para a família</label>
+        <select id="mgr-cancel-choice">
+          <option value="refund" ${A.cancelShiftFields.choice!=='credit'?'selected':''}>Estorno total no Pix/cartão (padrão, sem taxa)</option>
+          <option value="credit" ${A.cancelShiftFields.choice==='credit'?'selected':''}>Crédito no app para o próximo plantão</option>
+        </select>
+        ${pv.phase==='antes_inicio' ? `<label style="display:block;margin:8px 0"><input type="checkbox" id="mgr-cancel-keepfee" ${A.cancelShiftFields.keepFee?'checked':''} onchange="A.cancelShiftFields.keepFee=this.checked;render()"> Manter taxa de atendimento de ${BRL(pvFee.fee)} (${pvFee.feePct}%) porque o cuidador já se deslocou — cuidador recebe ${BRL(pvFee.caregiverPart)}, família recebe ${BRL(pvFee.refundable)} de volta</label>` : ''}
+        ${o.recurrenceId ? `<label>É plantão recorrente: cancelar</label>
+        <select id="mgr-cancel-scope">
+          <option value="occurrence">Só este plantão</option>
+          <option value="series">A série inteira (todos os próximos)</option>
+        </select>` : ''}
+        ${pv.phase==='durante' ? `<label style="display:block;margin:8px 0"><input type="checkbox" id="mgr-cancel-elder" ${A.cancelShiftFields.elderNotAlone?'checked':''}> Confirmo que o(a) idoso(a) não vai ficar sozinho(a)</label>` : ''}
+        <p class="small"><b>Consequências:</b> ${pv.phase==='sem_pagamento' ? 'nada foi cobrado; crédito aplicado e voucher voltam para a família.'
+          : pv.phase==='durante' ? `cuidador recebe o proporcional ao tempo trabalhado (${BRL(pv.caregiverPart)}${pv.elapsedMin!=null?', '+pv.elapsedMin+' min':''}); família recebe ${BRL(pv.refundable)} de volta${pv.voucher?'; o voucher volta para a família':''}.`
+          : `família recebe ${BRL((A.cancelShiftFields.keepFee?pvFee:pv).refundable)} de volta${pv.voucher?'; o voucher volta para a família':''}${pv.phase==='antes_inicio'&&!A.cancelShiftFields.keepFee?'; sem taxa, cuidador não recebe nada':''}.`}
+        Família e cuidador são avisados com o motivo. Nada é apagado do histórico.</p>
+        <button class="btn btn-red" onclick="A.managerCancelShift('${o.id}')">Confirmar cancelamento do plantão</button>
+        <button class="btn btn-ghost" onclick="A.cancelShiftId=null;A.cancelShiftFields={};render()">Voltar</button>
+      </div>` : `<button class="btn btn-red btn-sm" onclick="A.cancelShiftId='${o.id}';A.cancelShiftFields={choice:'refund'};render()">Cancelar plantão</button>`}
+      </div>`;
+    });
   }
   if ((data.waitingOrders||[]).length) {
     h += `<h2>Pedidos aguardando (${data.waitingOrders.length})</h2>`;
@@ -3081,6 +3139,8 @@ function managerExtrasHtml(){
   if ((fin.houseObligations||[]).length) h += `<div class="card"><h3>🏠 Obrigações da casa (voucher/bônus/desconto): ${BRL(fin.houseObligationTotal||0)}</h3>
     <p class="small muted">É o que a Prepara Téc banca para o cuidador receber normal quando a família usa voucher, cupom ou há bônus.</p>
     ${fin.houseObligations.slice(0,10).map(o=>`<div class="kv"><span>${esc(o.date||'')} · ${o.voucher?'voucher':''}${o.bonusAmount?' bônus '+BRL(o.bonusAmount):''}${o.discountAmount?' desconto '+BRL(o.discountAmount):''}</span><b>${BRL(o.amount)}</b></div>`).join('')}</div>`;
+  if ((fin.managerCancellations||[]).length) h += `<div class="card"><h3>🚫 Plantões cancelados pela Gestora</h3>
+    ${fin.managerCancellations.slice(0,15).map(x=>`<div class="kv"><span>${dt(x.at)} · ${esc(x.familyName||'')}${x.caregiverName?' · '+esc(x.caregiverName):''}<br><span class="small muted">Motivo: ${esc(x.reason||'')} · devolvido ${BRL(x.refundable)} (${x.choice==='credit'?'crédito':'estorno'})${x.caregiverPart?' · cuidador '+BRL(x.caregiverPart):''}${x.voucherReturned?' · voucher voltou':''}</span></span><b>${BRL(x.total)}</b></div>`).join('')}</div>`;
   const wr = (fin.withdrawRequests||[]).filter(r=>r.status==='pending'||r.status==='approved');
   h += `<h2>💸 Pedidos de saque dos cuidadores</h2>`;
   h += wr.length ? wr.map(r=>`<div class="card"><b>${esc(r.userName||'')}</b> quer sacar <b>${BRL(r.amount)}</b>
