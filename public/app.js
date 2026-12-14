@@ -714,12 +714,35 @@ A.openOrderAt = async function(id, anchor){
 A.openChecklist = async function(){ A.tab='prime'; A.currentOrder=null; await A.setPrimeTab('checklist'); };
 A.backToApp = function(){ A.screen='app'; A.currentOrder=null; A.currentChat=null; render(); };
 
-function priceFor(place, level, dur, shift){
+function basePriceFor(place, level, dur, shift){
   if (!A.settings) return null;
   const key = dur===24 ? 'h24' : ((shift||A.orderForm.shift)==='night' ? 'night12' : 'day12');
   if (place==='hospital') return A.settings.hospital[key];
   const l = A.settings.home[level]; if (!l) return null;
   return l[key];
+}
+// Preco dinamico: so se a Gestora ativou em Financas. Espelha o servidor;
+// o valor que vale e o do pedido criado (mostrado antes de pagar).
+function dynamicQuote(dateStr, dur, shift){
+  const cfg = A.settings && A.settings.dynamicPricing;
+  if (!cfg || !cfg.enabled || !dateStr) return { pct:0, applied:[] };
+  const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay();
+  const md = String(dateStr).slice(5);
+  const applied = [];
+  const add = (label,pct)=>{ pct=Number(pct||0); if(pct>0) applied.push({label,pct}); };
+  if (dow===0||dow===6) add('fim de semana', cfg.weekendPct);
+  if ((shift||A.orderForm.shift)==='night' || dur===24) add('noite/madrugada', cfg.nightPct);
+  if (['12-24','12-25','12-31','01-01'].includes(md)) add('feriado (Natal/Ano-Novo)', cfg.holidayPct);
+  if (Number(A.settings.dynamicDemandWaiting||0) >= Math.max(1,Number(cfg.demandThreshold||3))) add('alta demanda', cfg.demandPct);
+  const raw = applied.reduce((a,x)=>a+x.pct,0);
+  return { pct: Math.min(raw, Math.max(0,Number(cfg.maxPct!=null?cfg.maxPct:30))), applied };
+}
+function priceFor(place, level, dur, shift){
+  const base = basePriceFor(place, level, dur, shift);
+  if (base==null) return null;
+  const dateStr = A.orderForm.date || A.orderFields['of-date'] || saoPauloNow().date;
+  const q = dynamicQuote(dateStr, dur, shift);
+  return Math.round(base * (1 + q.pct/100) * 100) / 100;
 }
 /* Trava de horário fixo (America/Sao_Paulo): diurno 07–19, noturno 19–07, 24h 07–07.
    Hoje, depois das 07:00, diurno e 24h de hoje travam (só noturno);
@@ -873,6 +896,8 @@ function viewOrderForm(){
   ${f.recurrence ? `<label>Quais dias?</label><div class="row" style="flex-wrap:wrap">${['dom','seg','ter','qua','qui','sex','sáb'].map((d,i)=>`<button type="button" class="btn ${f.weekdays.includes(i)?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.toggleWeekday(${i})">${d}</button>`).join('')}</div>
   <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}
   ${insuranceHtml()}
+  ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); const base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null);
+    return q.pct>0 && base!=null ? `<div class="shift-info">📈 <b>Horário de maior procura:</b> neste dia/turno o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}% — ${esc(q.applied.map(x=>x.label).join(', '))}). O preço final é esse, confirmado antes de você pagar.</div>` : ''; })()}
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(price):'Escolha o nível'}</b></div>
   <button class="btn btn-red" onclick="A.submitOrder()">${f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(price):'')}</button>`;
   return h;
@@ -1639,6 +1664,7 @@ function viewOrderDetail(){
     ${o.hospital ? `<div class="kv"><span>Hospital</span><b>${esc([o.hospital.name,o.hospital.sector,o.hospital.floor,o.hospital.bed].filter(Boolean).join(' · ')||'—')}</b></div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
+    ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 Horário de maior procura (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
     ${o.listTotal!=null && o.discountAmount>0 ? `<div class="kv"><span>Valor do plantão</span><b>${BRL(o.listTotal)}</b></div><div class="kv"><span>${esc(o.discountLabel||'Desconto')}</span><b>− ${BRL(o.discountAmount)}</b></div>` : ''}
     <div class="kv"><span>Total ${o.voucherId?'(voucher grátis)':'a pagar'}</span><b>${BRL(o.total)}</b></div>
     ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
@@ -2202,7 +2228,7 @@ A.saveSettings = async function(ev){
 function managerExtrasHtml(){
   const fin = A.manager.finances || {};
   const st = fin.settings || {};
-  const loy = st.loyalty || {}, ref = st.referral || {}, ins = st.insurance || {};
+  const loy = st.loyalty || {}, ref = st.referral || {}, ins = st.insurance || {}, dyn = st.dynamicPricing || {};
   const families = (A.manager.people||[]).filter(u=>u.role==='family');
   let h = '';
   if ((fin.pendingPayouts||[]).length) h += `<div class="card red"><h3>⚠️ Repasses pendentes ao cuidador: ${BRL(fin.pendingPayoutTotal||0)}</h3>
@@ -2248,6 +2274,17 @@ function managerExtrasHtml(){
     <p class="small muted">A família paga R$ 0 e o cuidador recebe normal — sai do bolso da Prepara Téc e fica registrado aqui em Finanças.</p>
     ${(fin.vouchers||[]).slice(0,10).map(v=>`<div class="kv"><span>${esc(v.familyName||'')} · ${esc(v.source)} · ${esc(v.status)} · vence ${dt(v.expiresAt)}</span>
     ${v.status==='available'?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.revokeVoucher('${v.id}')">Cancelar voucher</button>`:''}</div>`).join('')}</form>`;
+  h += `<form class="card" onsubmit="return A.saveDynamicPricing(event)"><h3 style="margin-top:0">📈 Preço dinâmico — você decide</h3>
+    <p class="small muted">Igual Uber/99 em horário de pico: o preço sobe um percentual que <b>você</b> define. Fica <b>desativado</b> até você marcar e salvar. Desativado, vale o preço normal da tabela. A família vê o preço final antes de pagar, com aviso de horário de maior procura; o cuidador ganha a parte dele sobre o valor dinâmico.</p>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="dynEnabled" ${dyn.enabled?'checked':''} style="width:auto;margin-right:8px">${dyn.enabled?'✅ Preço dinâmico ATIVADO — desmarque e salve para desativar':'Preço dinâmico DESATIVADO — marque e salve para ativar'}</label>
+    <div class="row"><div><label>Fim de semana (%)</label><input name="weekendPct" type="number" step="0.01" min="0" max="100" value="${dyn.weekendPct!=null?dyn.weekendPct:10}"></div>
+    <div><label>Noite / madrugada (%)</label><input name="nightPct" type="number" step="0.01" min="0" max="100" value="${dyn.nightPct!=null?dyn.nightPct:10}"></div></div>
+    <div class="row"><div><label>Feriado Natal/Ano-Novo (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="100" value="${dyn.holidayPct!=null?dyn.holidayPct:20}"></div>
+    <div><label>Alta demanda (%)</label><input name="demandPct" type="number" step="0.01" min="0" max="100" value="${dyn.demandPct!=null?dyn.demandPct:15}"></div></div>
+    <div class="row"><div><label>Alta demanda a partir de quantos pedidos aguardando sem aceite</label><input name="demandThreshold" type="number" min="1" max="50" value="${dyn.demandThreshold||3}"></div>
+    <div><label>Teto máximo total (%)</label><input name="maxPct" type="number" step="0.01" min="0" max="100" value="${dyn.maxPct!=null?dyn.maxPct:30}"></div></div>
+    <p class="small muted">As regras somam, mas nunca passam do teto. Agora há ${st.dynamicDemandWaiting||0} pedido(s) aguardando sem aceite.</p>
+    <button class="btn btn-blue" type="submit">Salvar preço dinâmico</button></form>`;
   h += `<form class="card" onsubmit="return A.saveGrowthSettings(event)"><h3 style="margin-top:0">🎁 Promoções automáticas — você decide</h3><p class="small muted">Nada aqui entra sozinho. Fica <b>desativado</b> até você marcar e salvar. Cupom e voucher que você dá na mão continuam valendo.</p>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="loyaltyEnabled" ${loy.enabled?'checked':''} style="width:auto;margin-right:8px">${loy.enabled?'✅ Fidelidade automática ATIVADA — desmarque e salve para desativar':'Fidelidade automática DESATIVADA — marque e salve para ativar (a cada N plantões, 1 voucher grátis)'}</label>
     <div class="row"><div><label>A cada quantos plantões ganha 1 grátis</label><input name="everyN" type="number" min="2" value="${loy.everyN||10}"></div>
@@ -2295,6 +2332,15 @@ A.grantVoucher = async function(ev){ ev.preventDefault(); const f=new FormData(e
     await reloadFinances(); A.msg='Voucher dado para '+(v.familyName||'a família')+'. Ela já vê no app.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
 A.revokeVoucher = async function(id){ try { await api('POST','/manager/vouchers/'+id+'/revoke'); await reloadFinances(); render(); } catch(e){ A.err=e.message; render(); } };
+A.saveDynamicPricing = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  const on = !!f.get('dynEnabled');
+  if (on && !confirm('Ativar o preço dinâmico? Os próximos pedidos nos horários das regras vão sair mais caros para a família, até o teto que você definiu.')) return false;
+  try { A.settings = await api('PUT','/settings',{dynamicPricing:{enabled:on,
+    weekendPct:Number(f.get('weekendPct')||0), nightPct:Number(f.get('nightPct')||0),
+    holidayPct:Number(f.get('holidayPct')||0), demandPct:Number(f.get('demandPct')||0),
+    demandThreshold:Number(f.get('demandThreshold')||3), maxPct:Number(f.get('maxPct')||0)}});
+    await reloadFinances(); A.msg = on ? 'Preço dinâmico ATIVADO do jeito que você definiu.' : 'Preço dinâmico desativado — vale o preço normal da tabela.'; render(); }
+  catch(e){ A.err=e.message; render(); } return false; };
 A.saveGrowthSettings = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
   try { A.settings = await api('PUT','/settings',{
     loyalty:{enabled:!!f.get('loyaltyEnabled'),everyN:Number(f.get('everyN')||10),voucherValidityDays:Number(f.get('voucherValidityDays')||90)},

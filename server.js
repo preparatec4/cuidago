@@ -438,6 +438,8 @@ function seedData() {
       loyalty: { enabled: false, activatedByManager: false, everyN: 10, voucherValidityDays: 90 }, // promocao automatica DESLIGADA ate a Gestora ativar
       referral: { enabled: false, activatedByManager: false, discountPct: 10, discountAmount: 0, creditAmount: 30 },
       insurance: { enabled: false, text: '' },
+      // Preco dinamico DESLIGADO ate a Gestora ativar (Bruno 2026-12-14).
+      dynamicPricing: { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30 },
     },
     ads: [
       { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
@@ -483,6 +485,8 @@ function normalizeDb(parsed) {
   if (out.settings.loyalty.activatedByManager !== true) out.settings.loyalty.enabled = false;
   if (out.settings.referral.activatedByManager !== true) out.settings.referral.enabled = false;
   out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
+  out.settings.dynamicPricing = { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30, ...(out.settings.dynamicPricing || {}) };
+  if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
   for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests']) if (!Array.isArray(out[k])) out[k] = [];
   return out;
 }
@@ -980,6 +984,35 @@ function bonusForOrder(date, shift, duration, addr) {
   }
   return { amount: round2(total), applied };
 }
+// Preco dinamico (Bruno 2026-12-14): so vale se a Gestora ativar em
+// Financas. Regras somam percentuais e o teto (maxPct) limita o total.
+// Desligado = preco normal da tabela. Familia ve o preco final antes de
+// pagar; cuidador recebe sua parte sobre o valor dinamico (+ bonus).
+function dynamicWaitingCount() {
+  return db.orders.filter(o => o.status === 'pending' && !o.caregiverId).length;
+}
+function dynamicForOrder(date, shift, duration) {
+  const cfg = db.settings.dynamicPricing || {};
+  if (!cfg.enabled) return { pct: 0, applied: [], waiting: dynamicWaitingCount() };
+  const dow = new Date(String(date) + 'T12:00:00Z').getUTCDay();
+  const md = String(date).slice(5);
+  const applied = [];
+  const add = (label, pct) => { pct = Number(pct || 0); if (pct > 0) applied.push({ label, pct }); };
+  if (dow === 0 || dow === 6) add('fim de semana', cfg.weekendPct);
+  if (shift === 'night' || Number(duration) === 24) add('noite/madrugada', cfg.nightPct);
+  if (['12-24','12-25','12-31','01-01'].includes(md)) add('feriado (Natal/Ano-Novo)', cfg.holidayPct);
+  const waiting = dynamicWaitingCount();
+  if (waiting >= Math.max(1, Number(cfg.demandThreshold || 3))) add('alta demanda', cfg.demandPct);
+  const raw = applied.reduce((a, x) => a + x.pct, 0);
+  const cap = Math.max(0, Number(cfg.maxPct != null ? cfg.maxPct : 30));
+  return { pct: Math.min(raw, cap), rawPct: raw, capped: raw > cap, applied, waiting };
+}
+function applyDynamic(baseTotal, date, shift, duration) {
+  const dyn = dynamicForOrder(date, shift, duration);
+  const amount = round2(baseTotal * dyn.pct / 100);
+  return { baseTotal, dynamicPct: dyn.pct, dynamicAmount: amount,
+    dynamicApplied: dyn.applied, listTotal: round2(baseTotal + amount) };
+}
 function couponDiscount(coupon, listTotal) {
   if (!coupon) return 0;
   const d = coupon.kind === 'pct' ? listTotal * Number(coupon.value || 0) / 100 : Number(coupon.value || 0);
@@ -1063,8 +1096,10 @@ async function materializeRecurrences(familyId) {
       const key = rec.id + ':' + date;
       if (db.orders.some(o => o.recurrenceKey === key)) continue;
       if (shiftTimeLockError(date, rec.duration, rec.shift)) continue;
-      const listTotal = computePrice(db.settings, rec.place, rec.duration, rec.level, rec.shift);
-      if (listTotal == null) continue;
+      const baseTotal = computePrice(db.settings, rec.place, rec.duration, rec.level, rec.shift);
+      if (baseTotal == null) continue;
+      const dynP = applyDynamic(baseTotal, date, rec.shift, rec.duration);
+      const listTotal = dynP.listTotal;
       const bonus = bonusForOrder(date, rec.shift, rec.duration, rec.address);
       const pct = db.settings.caregiverPct || 80;
       const caregiverPay = round2(listTotal * pct / 100 + bonus.amount);
@@ -1076,7 +1111,7 @@ async function materializeRecurrences(familyId) {
         duration: rec.duration, shift: rec.shift, date, arrivalTime: rec.arrivalTime || null,
         windowLabel: rec.duration === 24 ? '24h · 07:00–07:00' : rec.shift === 'night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00',
         level: rec.place === 'home' ? rec.level : null, address: rec.address, hospital: rec.hospital || null,
-        elder: rec.elder || {}, listTotal, discountAmount: 0, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
+        elder: rec.elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount: 0, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
         total: listTotal, creditApplied, chargeAmount, refundableAmount: listTotal,
         split: { caregiver: caregiverPay, manager: round2(listTotal - caregiverPay) },
         houseObligation: round2(Math.max(0, caregiverPay - listTotal)),
@@ -1531,7 +1566,7 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Settings / ads / alerts (public reads) ------------------------------
   if (method === 'GET' && pathname === '/api/settings') {
-    return sendJson(res, 200, db.settings);
+    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount() });
   }
   if (method === 'PUT' && pathname === '/api/settings') {
     const u = needRole(['manager']); if (!u) return;
@@ -1553,6 +1588,15 @@ async function handleApi(req, res, pathname, body) {
     if (s.loyalty && typeof s.loyalty === 'object') db.settings.loyalty = { ...db.settings.loyalty, ...s.loyalty, enabled: !!s.loyalty.enabled, activatedByManager: !!s.loyalty.enabled };
     if (s.referral && typeof s.referral === 'object') db.settings.referral = { ...db.settings.referral, ...s.referral, enabled: !!s.referral.enabled, activatedByManager: !!s.referral.enabled };
     if (s.insurance && typeof s.insurance === 'object') db.settings.insurance = { enabled: !!s.insurance.enabled, text: String(s.insurance.text || '').slice(0, 500) };
+    if (s.dynamicPricing && typeof s.dynamicPricing === 'object') {
+      const clampPct = v => Math.min(100, Math.max(0, Number(v) || 0));
+      const d = s.dynamicPricing;
+      db.settings.dynamicPricing = { enabled: !!d.enabled, activatedByManager: !!d.enabled,
+        weekendPct: clampPct(d.weekendPct), nightPct: clampPct(d.nightPct),
+        holidayPct: clampPct(d.holidayPct), demandPct: clampPct(d.demandPct),
+        demandThreshold: Math.min(50, Math.max(1, Math.round(Number(d.demandThreshold) || 3))),
+        maxPct: clampPct(d.maxPct != null ? d.maxPct : 30) };
+    }
     await saveDb();
     return sendJson(res, 200, db.settings);
   }
@@ -1690,7 +1734,7 @@ async function handleApi(req, res, pathname, body) {
       withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       coupons: db.coupons, vouchers: (db.vouchers || []).map(v => ({ ...v, familyName: (findUserById(v.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       bonusRules: db.bonusRules, supportTickets: (db.supportTickets || []).sort((a,b)=>b.createdAt-a.createdAt),
-      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance } });
+      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount() } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
     const u = needRole(['manager']); if (!u) return;
@@ -2108,8 +2152,10 @@ async function handleApi(req, res, pathname, body) {
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
     }
-    const listTotal = computePrice(db.settings, place, Number(duration), level, shiftNorm);
-    if (listTotal == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    const baseTotal = computePrice(db.settings, place, Number(duration), level, shiftNorm);
+    if (baseTotal == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    const dynP = applyDynamic(baseTotal, date, shiftNorm, Number(duration));
+    const listTotal = dynP.listTotal; // preco final (dinamico se Gestora ativou)
     ensureUserExtras(u);
     // Cupom da Gestora OU codigo de indicacao (desconto p/ indicado).
     let coupon = null, discountAmount = 0, discountLabel = null;
@@ -2166,7 +2212,7 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
       duration: Number(duration), shift: shiftNorm, date, arrivalTime: arrival, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
-      elder: elder || {}, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
+      elder: elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
       voucherId: voucher ? voucher.id : null, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
       houseObligation: round2(Math.max(0, caregiverShare - total)),
       preferredCaregiverId: preferred ? preferred.id : null,
