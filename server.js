@@ -135,9 +135,12 @@ async function sendPushToUsers(userIds, payload, opts) {
   } catch (e) { return { sent: 0, failed: 0 }; }
 }
 function pushNewOrder(order) {
+  const preferredActive = order.preferredCaregiverId && order.preferredUntil && Date.now() < order.preferredUntil
+    && !(order.refusedBy || []).includes(order.preferredCaregiverId);
   const targets = db.users
     .filter(u => u.role === 'caregiver' && u.online && !isBlocked(u)
-      && !(order.refusedBy || []).includes(u.id))
+      && !(order.refusedBy || []).includes(u.id)
+      && (!preferredActive || u.id === order.preferredCaregiverId))
     .map(u => u.id);
   if (!targets.length) return;
   const onde = [order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ');
@@ -366,6 +369,7 @@ function expireOrders() {
         addFamilyCredit(o.familyId, o.creditApplied, o.id, 'Crédito devolvido: pagamento não concluído');
         o.creditRestored = true;
       }
+      releaseOrderBenefits(o);
       changed = true;
     }
     if (o.status === 'pending' && !o.caregiverId && Date.now() > shiftEndsAt(o)) {
@@ -431,6 +435,9 @@ function seedData() {
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
       primePrice: 19.99,
       primeTrialDays: 5,
+      loyalty: { enabled: true, everyN: 10, voucherValidityDays: 90 },
+      referral: { enabled: true, discountPct: 10, discountAmount: 0, creditAmount: 30 },
+      insurance: { enabled: false, text: '' },
     },
     ads: [
       { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
@@ -445,6 +452,7 @@ function seedData() {
     primeEntries: [], // {id,userId,category,data,createdAt}
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
+    coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -467,6 +475,10 @@ function normalizeDb(parsed) {
   for (const lvl of ['independente','semi','dependente']) out.settings.home[lvl] = mig(out.settings.home[lvl], seed.settings.home[lvl]);
   out.settings.hospital = mig(out.settings.hospital, seed.settings.hospital);
   if (typeof out.settings.cancelFeePct !== 'number') out.settings.cancelFeePct = 20;
+  out.settings.loyalty = { enabled: true, everyN: 10, voucherValidityDays: 90, ...(out.settings.loyalty || {}) };
+  out.settings.referral = { enabled: true, discountPct: 10, discountAmount: 0, creditAmount: 30, ...(out.settings.referral || {}) };
+  out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
+  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests']) if (!Array.isArray(out[k])) out[k] = [];
   return out;
 }
 
@@ -891,7 +903,17 @@ function orderView(order, viewer) {
     o.familyPhoto = fam ? fam.photo : null;
     o.caregiverPhoto = cg ? cg.photo : null;
     o.caregiverExperience = cg ? cg.experienceYears : null;
-    if (viewer.role === 'family') { delete o.split; const cp = familyCancelPreview(order); if (cp) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
+    o.caregiverVerified = caregiverVerified(cg);
+    o.insurance = db.settings.insurance && db.settings.insurance.enabled
+      ? { enabled: true, text: db.settings.insurance.text || '' } : { enabled: false, text: '' };
+    o.readOnlyShare = !!(viewer.role === 'family' && order.familyId !== viewer.id && shareForOrder(order.id, viewer.id));
+    if (viewer.role === 'family') { delete o.split; delete o.houseObligation; const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
+    if (viewer.role === 'caregiver' && order.status === 'pending' && order.caregiverId !== viewer.id) {
+      // Antes de aceitar: bairro/cidade e bonus, sem endereco exato.
+      o.address = { neighborhood: order.address && order.address.neighborhood || '', city: order.address && order.address.city || '' };
+      delete o.lat; delete o.lng;
+      if (o.hospital) o.hospital = { name: o.hospital.name || '' };
+    }
     if (viewer.role === 'caregiver' && o.payment) {
       o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
     }
@@ -913,6 +935,174 @@ function walletSummary(userId) {
   return { available: round2(available), pending: round2(pending), creditBalance: familyCreditBalance(userId), entries };
 }
 function round2(n) { return Math.round(n * 100) / 100; }
+
+// ---- Funcionalidades 2026-12-14 (Uber/iFood/99 adaptadas + voucher) -------
+// Sem codigo de confirmacao na chegada (Bruno nao quis). Familia ve so
+// total/desconto; divisao interna nunca vai para familia/acompanhante.
+function ensureUserExtras(u) {
+  if (!u) return u;
+  if (!Array.isArray(u.favoriteCaregiverIds)) u.favoriteCaregiverIds = [];
+  if (!Array.isArray(u.savedAddresses)) u.savedAddresses = [];
+  if (!u.elderProfile || typeof u.elderProfile !== 'object') u.elderProfile = {};
+  if (!u.referralCode) u.referralCode = 'CUIDA-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+  return u;
+}
+function caregiverVerified(u) {
+  return !!(u && u.role === 'caregiver' && u.certPhoto && u.backgroundCheck && u.backgroundCheck.dataUrl);
+}
+function publicCaregiver(u) {
+  if (!u) return null;
+  return { id: u.id, name: u.name, photo: u.photo || null, experienceYears: u.experienceYears,
+    verified: caregiverVerified(u), online: !!u.online };
+}
+function bonusForOrder(date, shift, duration, addr) {
+  let total = 0; const applied = [];
+  const dow = new Date(String(date) + 'T12:00:00Z').getUTCDay();
+  const md = String(date).slice(5);
+  for (const r of (db.bonusRules || [])) {
+    if (!r.active) continue;
+    let ok = false;
+    if (r.kind === 'weekend') ok = dow === 0 || dow === 6;
+    else if (r.kind === 'night') ok = shift === 'night';
+    else if (r.kind === 'holiday') ok = ['12-24','12-25','12-31','01-01'].includes(md) || (r.dates || []).includes(date);
+    else if (r.kind === 'period') ok = (!r.from || date >= r.from) && (!r.to || date <= r.to);
+    else if (r.kind === 'always') ok = true;
+    if (ok && r.region) {
+      const hay = normTxt([addr && addr.neighborhood, addr && addr.city].filter(Boolean).join(' '));
+      ok = hay.includes(normTxt(r.region));
+    }
+    if (ok && Number(r.amount) > 0) { total += Number(r.amount); applied.push({ id: r.id, label: r.label || r.kind, amount: round2(r.amount) }); }
+  }
+  return { amount: round2(total), applied };
+}
+function couponDiscount(coupon, listTotal) {
+  if (!coupon) return 0;
+  const d = coupon.kind === 'pct' ? listTotal * Number(coupon.value || 0) / 100 : Number(coupon.value || 0);
+  return round2(Math.min(listTotal, Math.max(0, d)));
+}
+function findUsableCoupon(code) {
+  const c = (db.coupons || []).find(x => x.active && x.code === String(code || '').trim().toUpperCase());
+  if (!c) return null;
+  if (c.validUntil && Date.now() > c.validUntil) return null;
+  if (c.maxUses && (c.usedCount || 0) >= c.maxUses) return null;
+  return c;
+}
+function releaseOrderBenefits(order) {
+  if (order.voucherId && !order.voucherRestored) {
+    const v = (db.vouchers || []).find(x => x.id === order.voucherId);
+    if (v && v.status === 'used' && v.usedOrderId === order.id) { v.status = 'available'; v.usedOrderId = null; v.usedAt = null; }
+    order.voucherRestored = true;
+  }
+  if (order.couponId && !order.couponReleased) {
+    const c = (db.coupons || []).find(x => x.id === order.couponId);
+    if (c && c.usedCount > 0) c.usedCount--;
+    order.couponReleased = true;
+  }
+}
+function grantVoucher(familyId, source, note, validityDays) {
+  const days = Number(validityDays || (db.settings.loyalty && db.settings.loyalty.voucherValidityDays) || 90);
+  const v = { id: nextId('vou'), familyId, source: source || 'gestora', note: note || '',
+    status: 'available', createdAt: Date.now(), expiresAt: Date.now() + days * 86400000,
+    usedOrderId: null, usedAt: null };
+  db.vouchers.push(v);
+  return v;
+}
+// Ao concluir: fidelidade (a cada N pagos/concluidos, 1 voucher; voucher nao
+// conta p/ gerar outro) + recompensa de indicacao apos 1o plantao concluido.
+function afterOrderCompleted(order) {
+  if (order.completionRewardsDone) return;
+  order.completionRewardsDone = true;
+  const fam = findUserById(order.familyId);
+  if (!fam) return;
+  ensureUserExtras(fam);
+  const loyalty = db.settings.loyalty || {};
+  if (loyalty.enabled && !order.voucherId && !order.isSubstitute) {
+    fam.loyaltyCount = (fam.loyaltyCount || 0) + 1;
+    const everyN = Math.max(2, Number(loyalty.everyN || 10));
+    if (fam.loyaltyCount % everyN === 0) {
+      const v = grantVoucher(fam.id, 'fidelidade', 'Você completou ' + fam.loyaltyCount + ' plantões e ganhou 1 plantão grátis!', loyalty.voucherValidityDays);
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: fam.id, fromUserId: 'manager', fromRole: 'manager',
+        text: '🎁 Você ganhou um voucher de 1 plantão grátis por fidelidade! Use no próximo pedido, dentro da validade.', kind: 'system', createdAt: Date.now() });
+      order.loyaltyVoucherId = v.id;
+    }
+  }
+  const ref = db.settings.referral || {};
+  if (ref.enabled && fam.referredBy && !fam.referralRewarded) {
+    const referrer = findUserById(fam.referredBy);
+    if (referrer && Number(ref.creditAmount) > 0) {
+      addFamilyCredit(referrer.id, Number(ref.creditAmount), order.id, 'Crédito por indicação: família indicada concluiu o primeiro plantão');
+      fam.referralRewarded = true;
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: referrer.id, fromUserId: 'manager', fromRole: 'manager',
+        text: '🎉 Sua indicação deu certo! Você ganhou crédito no app porque a família indicada concluiu o primeiro plantão.', kind: 'system', createdAt: Date.now() });
+    }
+  }
+}
+function shareForOrder(orderId, userId) {
+  return (db.orderShares || []).find(x => x.orderId === orderId && x.claimedBy === userId && !x.revokedAt) || null;
+}
+function canViewOrder(order, u) {
+  return u && (u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id
+    || !!shareForOrder(order.id, u.id)
+    || (u.role === 'caregiver' && order.status === 'pending'));
+}
+async function materializeRecurrences(familyId) {
+  const today = saoPauloParts(nowMs()).date;
+  let changed = false;
+  for (const rec of (db.recurrences || [])) {
+    if (!rec.active || (familyId && rec.familyId !== familyId)) continue;
+    for (let add = 0; add <= 7; add++) {
+      const d = new Date(Date.parse(today + 'T12:00:00Z') + add * 86400000);
+      const date = d.toISOString().slice(0, 10);
+      if (date < rec.startDate || (rec.endDate && date > rec.endDate)) continue;
+      if (!(rec.weekdays || []).includes(d.getUTCDay())) continue;
+      const key = rec.id + ':' + date;
+      if (db.orders.some(o => o.recurrenceKey === key)) continue;
+      if (shiftTimeLockError(date, rec.duration, rec.shift)) continue;
+      const listTotal = computePrice(db.settings, rec.place, rec.duration, rec.level, rec.shift);
+      if (listTotal == null) continue;
+      const bonus = bonusForOrder(date, rec.shift, rec.duration, rec.address);
+      const pct = db.settings.caregiverPct || 80;
+      const caregiverPay = round2(listTotal * pct / 100 + bonus.amount);
+      const fam = findUserById(rec.familyId);
+      const creditApplied = round2(Math.min(fam ? familyCreditBalance(fam.id) : 0, listTotal));
+      const chargeAmount = round2(listTotal - creditApplied);
+      const order = {
+        id: nextId('o'), familyId: rec.familyId, caregiverId: null, place: rec.place,
+        duration: rec.duration, shift: rec.shift, date, arrivalTime: rec.arrivalTime || null,
+        windowLabel: rec.duration === 24 ? '24h · 07:00–07:00' : rec.shift === 'night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00',
+        level: rec.place === 'home' ? rec.level : null, address: rec.address, hospital: rec.hospital || null,
+        elder: rec.elder || {}, listTotal, discountAmount: 0, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
+        total: listTotal, creditApplied, chargeAmount, refundableAmount: listTotal,
+        split: { caregiver: caregiverPay, manager: round2(listTotal - caregiverPay) },
+        houseObligation: round2(Math.max(0, caregiverPay - listTotal)),
+        preferredCaregiverId: rec.preferredCaregiverId || null,
+        preferredUntil: rec.preferredCaregiverId ? Date.now() + 30 * 60000 : null,
+        recurrenceId: rec.id, recurrenceKey: key,
+        status: 'awaiting_payment', paymentExpiresAt: Date.now() + 7 * 86400000,
+        dispatchedAt: null, paidAt: null, refundChoice: null,
+        lat: rec.lat != null ? rec.lat : null, lng: rec.lng != null ? rec.lng : null, geocoded: rec.lat != null,
+        startedAtReal: null, endsAt: null, completedAt: null, caregiverLat: null, caregiverLng: null, caregiverLocAt: null,
+        endedEarly: false, earlyEndReason: null, paymentMethod: rec.paymentMethod || 'pix',
+        refusedBy: [], vitals: [], report: null, ratings: {}, createdAt: Date.now(),
+        reminderSentAt: null,
+      };
+      db.orders.push(order);
+      if (creditApplied > 0) db.walletEntries.push({ id: nextId('w'), userId: rec.familyId, orderId: order.id, type: 'debit', amount: creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
+      if (chargeAmount <= 0) { order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null }; markOrderPaid(order, 'credito'); }
+      else if (pagamentoReal()) {
+        try { await createOrderCharge(order); }
+        catch (e) { if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; } else order.paymentError = 'Cobrança não gerada: ' + e.message; }
+      } else order.payment = { provider: 'simulado', status: 'pending', amount: chargeAmount, createdAt: Date.now(), paidAt: null };
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: rec.familyId, fromUserId: 'manager', fromRole: 'manager',
+        text: '🔁 Lembrete do plantão recorrente de ' + date.split('-').reverse().join('/') + ': pague para liberar o chamado aos cuidadores.', kind: 'system', createdAt: Date.now() });
+      changed = true;
+      if (order.status === 'pending') pushNewOrder(order);
+    }
+  }
+  if (changed) await saveDb();
+  return changed;
+}
+
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -1040,7 +1230,7 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Auth ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted } = body || {};
+    const { role, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, referralCode } = body || {};
     if (!['family', 'caregiver'].includes(role)) return sendErr(res, 400, 'role inválido');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
@@ -1072,6 +1262,11 @@ async function handleApi(req, res, pathname, body) {
     };
     if (role === 'family' && docPhoto) {
       user.documents.push({ type: 'documento', dataUrl: docPhoto, name: 'documento.jpg' });
+    }
+    ensureUserExtras(user);
+    if (role === 'family' && referralCode && db.settings.referral && db.settings.referral.enabled) {
+      const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
+      if (referrer) user.referredBy = referrer.id;
     }
     db.users.push(user);
     if (role === 'caregiver') await ensureCaregiverSubaccount(user);
@@ -1349,6 +1544,9 @@ async function handleApi(req, res, pathname, body) {
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = s.primePrice;
     if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = s.primeTrialDays;
+    if (s.loyalty && typeof s.loyalty === 'object') db.settings.loyalty = { ...db.settings.loyalty, ...s.loyalty };
+    if (s.referral && typeof s.referral === 'object') db.settings.referral = { ...db.settings.referral, ...s.referral };
+    if (s.insurance && typeof s.insurance === 'object') db.settings.insurance = { enabled: !!s.insurance.enabled, text: String(s.insurance.text || '').slice(0, 500) };
     await saveDb();
     return sendJson(res, 200, db.settings);
   }
@@ -1430,7 +1628,24 @@ async function handleApi(req, res, pathname, body) {
   // ---- Wallet --------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/wallet') {
     const u = needAuth(); if (!u) return;
-    return sendJson(res, 200, walletSummary(u.id));
+    const w = walletSummary(u.id);
+    w.withdrawRequests = (db.withdrawRequests || []).filter(x => x.userId === u.id).sort((a,b)=>b.createdAt-a.createdAt);
+    return sendJson(res, 200, w);
+  }
+  // Carteira: cuidador SOLICITA saque; Gestora aprova e paga (Asaas/transferencia).
+  if (method === 'POST' && pathname === '/api/wallet/withdraw-request') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const amount = round2(Number(body && body.amount));
+    const pixKey = String((body && body.pixKey) || '').trim();
+    if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do saque.');
+    if (!pixKey) return sendErr(res, 400, 'Informe sua chave Pix.');
+    const w = walletSummary(u.id);
+    const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
+    if (amount > round2(w.available - reserved)) return sendErr(res, 400, 'Saldo disponível insuficiente (já contando saques aguardando).');
+    const reqRec = { id: nextId('wr'), userId: u.id, amount, pixKey, status: 'pending', createdAt: Date.now(), decidedAt: null, note: '' };
+    db.withdrawRequests.push(reqRec);
+    await saveDb();
+    return sendJson(res, 201, { request: reqRec, note: 'Pedido de saque enviado para a Gestora aprovar e pagar. Não é saque instantâneo.' });
   }
   if (method === 'POST' && pathname === '/api/wallet/withdraw') {
     const u = needRole(['caregiver', 'manager']); if (!u) return;
@@ -1459,7 +1674,17 @@ async function handleApi(req, res, pathname, body) {
       if (e.type === 'credit' && e.status === 'available') available += e.amount;
       else if (e.type === 'withdraw') available -= e.amount;
     }
-    return sendJson(res, 200, { available: round2(available), entries });
+    const pendingPayouts = db.walletEntries.filter(e => e.type === 'credit' && e.status === 'pending')
+      .map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' }));
+    const houseObligations = db.orders.filter(o => (o.houseObligation || 0) > 0 && ['pending','accepted','arrived','in_progress','completed'].includes(o.status))
+      .map(o => ({ orderId: o.id, amount: o.houseObligation, status: o.status, voucher: !!o.voucherId, bonusAmount: o.bonusAmount || 0, discountAmount: o.discountAmount || 0, date: o.date }));
+    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts,
+      pendingPayoutTotal: round2(pendingPayouts.reduce((a,e)=>a+e.amount,0)),
+      houseObligations, houseObligationTotal: round2(houseObligations.reduce((a,e)=>a+e.amount,0)),
+      withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      coupons: db.coupons, vouchers: (db.vouchers || []).map(v => ({ ...v, familyName: (findUserById(v.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      bonusRules: db.bonusRules, supportTickets: (db.supportTickets || []).sort((a,b)=>b.createdAt-a.createdAt),
+      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
     const u = needRole(['manager']); if (!u) return;
@@ -1571,10 +1796,274 @@ async function handleApi(req, res, pathname, body) {
     if (q.trim().length < 3) return sendJson(res, 200, []);
     return sendJson(res, 200, await searchHospitals(q));
   }
+  // ---- Favoritos, enderecos, ficha, cupons, voucher, recorrencia, etc. -----
+  if (method === 'GET' && pathname === '/api/family/extras') {
+    const u = needRole(['family']); if (!u) return;
+    ensureUserExtras(u);
+    await materializeRecurrences(u.id);
+    const pastCaregivers = [...new Set(db.orders.filter(o => o.familyId === u.id && o.caregiverId).map(o => o.caregiverId))]
+      .map(id => publicCaregiver(findUserById(id))).filter(Boolean);
+    return sendJson(res, 200, {
+      favorites: u.favoriteCaregiverIds.map(id => publicCaregiver(findUserById(id))).filter(Boolean),
+      pastCaregivers, savedAddresses: u.savedAddresses, elderProfile: u.elderProfile,
+      referralCode: u.referralCode, loyaltyCount: u.loyaltyCount || 0,
+      loyalty: db.settings.loyalty, referral: db.settings.referral,
+      vouchers: (db.vouchers || []).filter(v => v.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
+      recurrences: (db.recurrences || []).filter(r => r.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
+      sharedOrders: (db.orderShares || []).filter(x => x.claimedBy === u.id && !x.revokedAt)
+        .map(x => { const o = findOrder(x.orderId); return o ? orderView(o, u) : null; }).filter(Boolean),
+      supportTickets: (db.supportTickets || []).filter(t => t.userId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
+      insurance: db.settings.insurance,
+    });
+  }
+  if (method === 'POST' && pathname === '/api/family/favorites') {
+    const u = needRole(['family']); if (!u) return;
+    ensureUserExtras(u);
+    const cg = findUserById(body && body.caregiverId);
+    if (!cg || cg.role !== 'caregiver' || cg.deletedAt) return sendErr(res, 404, 'Cuidador(a) não encontrado(a).');
+    const hadShift = db.orders.some(o => o.familyId === u.id && o.caregiverId === cg.id);
+    if (!hadShift) return sendErr(res, 403, 'Você só pode favoritar quem já fez plantão para você.');
+    if (body && body.favorite === false) u.favoriteCaregiverIds = u.favoriteCaregiverIds.filter(id => id !== cg.id);
+    else if (!u.favoriteCaregiverIds.includes(cg.id)) u.favoriteCaregiverIds.push(cg.id);
+    await saveDb();
+    return sendJson(res, 200, { favorites: u.favoriteCaregiverIds.map(id => publicCaregiver(findUserById(id))).filter(Boolean) });
+  }
+  if (method === 'PUT' && pathname === '/api/family/profile-extras') {
+    const u = needRole(['family']); if (!u) return;
+    ensureUserExtras(u);
+    if (Array.isArray(body && body.savedAddresses)) {
+      u.savedAddresses = body.savedAddresses.slice(0, 10).map(a => ({
+        label: String(a.label || 'Casa').slice(0, 40), street: String(a.street || '').slice(0, 160),
+        number: String(a.number || '').slice(0, 20), neighborhood: String(a.neighborhood || '').slice(0, 80),
+        city: String(a.city || '').slice(0, 80),
+      })).filter(a => a.street && a.city);
+    }
+    if (body && body.elderProfile && typeof body.elderProfile === 'object') {
+      const e = body.elderProfile;
+      u.elderProfile = { name: String(e.name || '').slice(0, 120), age: e.age ? Number(e.age) : null,
+        notes: String(e.notes || '').slice(0, 1000), level: ['independente','semi','dependente'].includes(e.level) ? e.level : null };
+    }
+    await saveDb();
+    return sendJson(res, 200, { savedAddresses: u.savedAddresses, elderProfile: u.elderProfile });
+  }
+  if (method === 'POST' && pathname === '/api/recurrences') {
+    const u = needRole(['family']); if (!u) return;
+    const b = body || {};
+    const weekdays = Array.isArray(b.weekdays) ? [...new Set(b.weekdays.map(Number).filter(x => x >= 0 && x <= 6))] : [];
+    if (!weekdays.length) return sendErr(res, 400, 'Escolha pelo menos um dia da semana para repetir.');
+    if (!['home','hospital'].includes(b.place)) return sendErr(res, 400, 'local inválido');
+    if (![12,24].includes(Number(b.duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
+    const shiftNorm = Number(b.duration) === 24 ? 'h24' : b.shift;
+    if (Number(b.duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha DIA ou NOITE.');
+    if (!b.address || !b.address.street || !b.address.city) return sendErr(res, 400, 'Preencha o endereço do plantão recorrente.');
+    if (b.place === 'home' && !['independente','semi','dependente'].includes(b.level)) return sendErr(res, 400, 'Escolha o nível de dependência.');
+    const rec = { id: nextId('rec'), familyId: u.id, active: true, weekdays,
+      startDate: b.startDate || saoPauloParts(nowMs()).date, endDate: b.endDate || null,
+      place: b.place, duration: Number(b.duration), shift: shiftNorm, level: b.place === 'home' ? b.level : null,
+      address: b.address, hospital: b.hospital || null, elder: b.elder || {},
+      arrivalTime: b.arrivalTime || null, paymentMethod: ['pix','card'].includes(b.paymentMethod) ? b.paymentMethod : 'pix',
+      preferredCaregiverId: b.preferredCaregiverId || null,
+      lat: isFinite(Number(b.lat)) && b.lat != null ? Number(b.lat) : null,
+      lng: isFinite(Number(b.lng)) && b.lng != null ? Number(b.lng) : null,
+      createdAt: Date.now() };
+    db.recurrences.push(rec);
+    await saveDb();
+    await materializeRecurrences(u.id);
+    return sendJson(res, 201, { recurrence: rec, orders: db.orders.filter(o => o.recurrenceId === rec.id).map(o => orderView(o, u)) });
+  }
+  if (method === 'POST' && pathname.startsWith('/api/recurrences/') && pathname.endsWith('/cancel')) {
+    const u = needRole(['family']); if (!u) return;
+    const id = pathname.split('/')[3];
+    const rec = (db.recurrences || []).find(r => r.id === id && r.familyId === u.id);
+    if (!rec) return sendErr(res, 404, 'Recorrência não encontrada.');
+    rec.active = false; rec.cancelledAt = Date.now();
+    for (const o of db.orders.filter(x => x.recurrenceId === id && x.status === 'awaiting_payment')) {
+      o.status = 'cancelled';
+      if (o.creditApplied > 0 && !o.creditRestored) { addFamilyCredit(u.id, o.creditApplied, o.id, 'Crédito devolvido: recorrência cancelada'); o.creditRestored = true; }
+      releaseOrderBenefits(o);
+    }
+    await saveDb();
+    return sendJson(res, 200, { ok: true, recurrence: rec });
+  }
+  if (method === 'POST' && pathname === '/api/shares/claim') {
+    const u = needRole(['family']); if (!u) return;
+    const code = String((body && body.code) || '').trim().toUpperCase();
+    const share = (db.orderShares || []).find(x => x.code === code && !x.revokedAt);
+    if (!share) return sendErr(res, 404, 'Código de acompanhamento não encontrado.');
+    const order = findOrder(share.orderId);
+    if (!order) return sendErr(res, 404, 'Plantão não encontrado.');
+    if (order.familyId === u.id) return sendErr(res, 400, 'Você já é a família deste plantão.');
+    if (share.claimedBy && share.claimedBy !== u.id) return sendErr(res, 409, 'Este código já foi usado por outra pessoa. Peça um novo convite.');
+    share.claimedBy = u.id; share.claimedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, { order: orderView(order, u), note: 'Você acompanha localização, relatório e sinais vitais. Não pode cancelar nem pagar.' });
+  }
+  if (method === 'GET' && pathname === '/api/caregiver/demand') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const groups = {};
+    for (const o of db.orders.filter(x => x.status === 'pending')) {
+      const area = [o.address && o.address.neighborhood, o.address && o.address.city].filter(Boolean).join(', ') || (o.hospital && o.hospital.name) || 'Região';
+      const key = area + '|' + o.duration + '|' + o.shift;
+      if (!groups[key]) groups[key] = { area, duration: o.duration, shift: o.shift, count: 0, bonusAmount: 0, place: o.place };
+      groups[key].count++; groups[key].bonusAmount = Math.max(groups[key].bonusAmount, o.bonusAmount || 0);
+    }
+    return sendJson(res, 200, { demand: Object.values(groups).sort((a,b)=>b.bonusAmount-a.bonusAmount || b.count-a.count),
+      bonusRules: (db.bonusRules || []).filter(r => r.active) });
+  }
+  if (method === 'POST' && pathname === '/api/support') {
+    const u = needRole(['family','caregiver']); if (!u) return;
+    const order = body && body.orderId ? findOrder(body.orderId) : null;
+    if (order && !canViewOrder(order, u)) return sendErr(res, 403, 'sem permissão neste plantão');
+    const subject = String((body && body.subject) || '').trim();
+    const text = String((body && body.text) || '').trim();
+    if (!subject || !text) return sendErr(res, 400, 'Escreva o assunto e explique o problema.');
+    const ticket = { id: nextId('sup'), userId: u.id, userName: u.name, role: u.role,
+      orderId: order ? order.id : null, subject: subject.slice(0, 160), status: 'open',
+      messages: [{ fromUserId: u.id, fromRole: u.role, text: text.slice(0, 2000), createdAt: Date.now() }],
+      decision: null, createdAt: Date.now(), updatedAt: Date.now() };
+    db.supportTickets.push(ticket);
+    await saveDb();
+    return sendJson(res, 201, ticket);
+  }
+  if (method === 'GET' && pathname === '/api/support/mine') {
+    const u = needAuth(); if (!u) return;
+    const list = u.role === 'manager' ? db.supportTickets : (db.supportTickets || []).filter(t => t.userId === u.id);
+    return sendJson(res, 200, [...list].sort((a,b)=>b.createdAt-a.createdAt));
+  }
+  if (method === 'POST' && pathname.startsWith('/api/support/') && pathname.endsWith('/reply')) {
+    const u = needAuth(); if (!u) return;
+    const id = pathname.split('/')[3];
+    const ticket = (db.supportTickets || []).find(t => t.id === id);
+    if (!ticket) return sendErr(res, 404, 'Chamado não encontrado.');
+    if (u.role !== 'manager' && ticket.userId !== u.id) return sendErr(res, 403, 'sem permissão');
+    const text = String((body && body.text) || '').trim();
+    if (!text) return sendErr(res, 400, 'Escreva a resposta.');
+    ticket.messages.push({ fromUserId: u.id, fromRole: u.role, text: text.slice(0, 2000), createdAt: Date.now() });
+    ticket.status = u.role === 'manager' ? 'answered' : 'open';
+    ticket.updatedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, ticket);
+  }
+  // Gestora: cupons, bonus, voucher, saque, suporte (decisao)
+  if (method === 'POST' && pathname === '/api/manager/coupons') {
+    const u = needRole(['manager']); if (!u) return;
+    const b = body || {};
+    const code = String(b.code || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!code) return sendErr(res, 400, 'Informe o código do cupom.');
+    if ((db.coupons || []).some(c => c.code === code && c.active)) return sendErr(res, 409, 'Já existe cupom ativo com esse código.');
+    if (!['pct','amount'].includes(b.kind) || !(Number(b.value) > 0)) return sendErr(res, 400, 'Informe desconto em % ou R$.');
+    const coupon = { id: nextId('cup'), code, kind: b.kind, value: Number(b.value),
+      firstShiftOnly: !!b.firstShiftOnly, maxUses: b.maxUses ? Number(b.maxUses) : null,
+      validUntil: b.validUntil ? Date.parse(b.validUntil) : null, usedCount: 0, active: true, createdAt: Date.now() };
+    db.coupons.push(coupon); await saveDb();
+    return sendJson(res, 201, coupon);
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/coupons/') && pathname.endsWith('/deactivate')) {
+    const u = needRole(['manager']); if (!u) return;
+    const c = (db.coupons || []).find(x => x.id === pathname.split('/')[4]);
+    if (!c) return sendErr(res, 404, 'Cupom não encontrado.');
+    c.active = false; await saveDb(); return sendJson(res, 200, c);
+  }
+  if (method === 'POST' && pathname === '/api/manager/bonus-rules') {
+    const u = needRole(['manager']); if (!u) return;
+    const b = body || {};
+    if (!['weekend','night','holiday','period','always'].includes(b.kind)) return sendErr(res, 400, 'Tipo de bônus inválido.');
+    if (!(Number(b.amount) > 0)) return sendErr(res, 400, 'Informe o valor do bônus.');
+    const rule = { id: nextId('bon'), kind: b.kind, label: String(b.label || '').slice(0, 80),
+      amount: round2(Number(b.amount)), region: String(b.region || '').slice(0, 80),
+      from: b.from || null, to: b.to || null, dates: Array.isArray(b.dates) ? b.dates : [],
+      active: true, createdAt: Date.now() };
+    db.bonusRules.push(rule); await saveDb();
+    return sendJson(res, 201, rule);
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/bonus-rules/') && pathname.endsWith('/deactivate')) {
+    const u = needRole(['manager']); if (!u) return;
+    const r = (db.bonusRules || []).find(x => x.id === pathname.split('/')[4]);
+    if (!r) return sendErr(res, 404, 'Bônus não encontrado.');
+    r.active = false; await saveDb(); return sendJson(res, 200, r);
+  }
+  if (method === 'POST' && pathname === '/api/manager/vouchers') {
+    const u = needRole(['manager']); if (!u) return;
+    const fam = findUserById(body && body.familyId);
+    if (!fam || fam.role !== 'family' || fam.deletedAt) return sendErr(res, 404, 'Família não encontrada.');
+    const v = grantVoucher(fam.id, 'gestora', String((body && body.note) || 'Voucher de 1 plantão grátis dado pela Prepara Téc.').slice(0, 200),
+      body && body.validityDays);
+    db.messages.push({ id: nextId('m'), orderId: null, toUserId: fam.id, fromUserId: u.id, fromRole: 'manager',
+      text: '🎁 Você ganhou um voucher de 1 plantão grátis! Use no próximo pedido, dentro da validade.', kind: 'system', createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 201, { ...v, familyName: fam.name });
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/vouchers/') && pathname.endsWith('/revoke')) {
+    const u = needRole(['manager']); if (!u) return;
+    const v = (db.vouchers || []).find(x => x.id === pathname.split('/')[4]);
+    if (!v) return sendErr(res, 404, 'Voucher não encontrado.');
+    if (v.status === 'available') v.status = 'revoked';
+    await saveDb(); return sendJson(res, 200, v);
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/withdraw-requests/')) {
+    const u = needRole(['manager']); if (!u) return;
+    const parts = pathname.split('/');
+    const rec = (db.withdrawRequests || []).find(x => x.id === parts[4]);
+    if (!rec) return sendErr(res, 404, 'Pedido de saque não encontrado.');
+    if (rec.status !== 'pending') return sendErr(res, 409, 'Este pedido já foi decidido.');
+    if (pathname.endsWith('/reject')) {
+      rec.status = 'rejected'; rec.decidedAt = Date.now(); rec.note = String((body && body.note) || '');
+      await saveDb(); return sendJson(res, 200, rec);
+    }
+    if (pathname.endsWith('/approve')) {
+      const cg = findUserById(rec.userId);
+      let transfer = null, payError = null;
+      if (pagamentoReal() && cg) {
+        try { transfer = await asaasPixWithdraw(cg, rec.amount, rec.pixKey); }
+        catch (e) { payError = e.message; }
+      }
+      if (payError) {
+        rec.status = 'approved'; rec.decidedAt = Date.now();
+        rec.note = 'Aprovado, mas o Pix não saiu: ' + payError + ' Pague manualmente e confira.';
+        await saveDb(); return sendJson(res, 200, rec);
+      }
+      rec.status = 'paid'; rec.decidedAt = Date.now(); rec.transferId = transfer ? transfer.id : null;
+      rec.note = pagamentoReal() ? 'Pix enviado.' : 'Aprovado no app (sem provedor real conectado).';
+      db.walletEntries.push({ id: nextId('w'), userId: rec.userId, orderId: null, type: 'withdraw', amount: rec.amount,
+        status: 'done', pixKey: rec.pixKey, transferId: rec.transferId, kind: 'withdraw_request', createdAt: Date.now() });
+      await saveDb(); return sendJson(res, 200, rec);
+    }
+    return sendErr(res, 404, 'rota não encontrada');
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/support/') && pathname.endsWith('/decide')) {
+    const u = needRole(['manager']); if (!u) return;
+    const ticket = (db.supportTickets || []).find(t => t.id === pathname.split('/')[4]);
+    if (!ticket) return sendErr(res, 404, 'Chamado não encontrado.');
+    const decision = body && body.decision;
+    const amount = round2(Number((body && body.amount) || 0));
+    const note = String((body && body.note) || '').slice(0, 500);
+    if (!['credit','refund','deny'].includes(decision)) return sendErr(res, 400, 'Decida: crédito, estorno ou negar.');
+    const order = ticket.orderId ? findOrder(ticket.orderId) : null;
+    if (decision === 'credit') {
+      if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do crédito.');
+      addFamilyCredit(ticket.userId, amount, ticket.orderId, 'Suporte: ' + ticket.subject);
+    } else if (decision === 'refund') {
+      if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do estorno.');
+      if (pagamentoReal() && order && order.payment && order.payment.chargeId) {
+        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: amount, description: 'CuidaGo suporte: ' + ticket.subject }); }
+        catch (e) { return sendErr(res, 502, 'Estorno não concluído no Asaas: ' + e.message); }
+      } else {
+        addFamilyCredit(ticket.userId, amount, ticket.orderId, 'Suporte (estorno virou crédito, sem cobrança real): ' + ticket.subject);
+      }
+    }
+    ticket.decision = { decision, amount: decision === 'deny' ? 0 : amount, note, decidedAt: Date.now() };
+    ticket.status = 'closed'; ticket.updatedAt = Date.now();
+    ticket.messages.push({ fromUserId: u.id, fromRole: 'manager',
+      text: decision === 'deny' ? ('Decisão da Gestora: pedido negado. ' + note)
+        : ('Decisão da Gestora: ' + (decision === 'credit' ? 'crédito no app' : 'estorno') + ' de R$ ' + amount.toFixed(2).replace('.', ',') + '. ' + note),
+      createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 200, ticket);
+  }
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, couponCode, referralCode, voucherId, preferredCaregiverId, saveAddress, saveElder } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
@@ -1613,10 +2102,53 @@ async function handleApi(req, res, pathname, body) {
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
     }
-    const total = computePrice(db.settings, place, Number(duration), level, shiftNorm);
-    if (total == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    const listTotal = computePrice(db.settings, place, Number(duration), level, shiftNorm);
+    if (listTotal == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    ensureUserExtras(u);
+    // Cupom da Gestora OU codigo de indicacao (desconto p/ indicado).
+    let coupon = null, discountAmount = 0, discountLabel = null;
+    if (couponCode) {
+      coupon = findUsableCoupon(couponCode);
+      if (!coupon) return sendErr(res, 400, 'Cupom inválido, vencido ou esgotado. Confira o código.');
+      if (coupon.firstShiftOnly && db.orders.some(o => o.familyId === u.id && o.status === 'completed')) {
+        return sendErr(res, 400, 'Este cupom é só para o primeiro plantão.');
+      }
+      discountAmount = couponDiscount(coupon, listTotal);
+      discountLabel = 'Cupom ' + coupon.code;
+    } else if (referralCode && db.settings.referral && db.settings.referral.enabled) {
+      const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && x.id !== u.id
+        && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
+      if (!referrer) return sendErr(res, 400, 'Código de indicação não encontrado.');
+      const ref = db.settings.referral;
+      discountAmount = round2(Math.min(listTotal, ref.discountAmount > 0 ? Number(ref.discountAmount) : listTotal * Number(ref.discountPct || 0) / 100));
+      discountLabel = 'Indicação';
+      if (!u.referredBy) u.referredBy = referrer.id;
+    }
+    // Voucher: familia paga R$0; cuidador recebe normal, por conta da casa.
+    let voucher = null;
+    if (voucherId) {
+      voucher = (db.vouchers || []).find(v => v.id === voucherId && v.familyId === u.id && v.status === 'available');
+      if (!voucher) return sendErr(res, 400, 'Voucher não encontrado ou já usado.');
+      if (voucher.expiresAt && Date.now() > voucher.expiresAt) { voucher.status = 'expired'; return sendErr(res, 400, 'Este voucher venceu.'); }
+      discountAmount = listTotal; discountLabel = 'Voucher de plantão grátis';
+    }
+    const total = round2(listTotal - discountAmount);
+    const bonus = bonusForOrder(date, shiftNorm, Number(duration), addr);
     const pct = db.settings.caregiverPct || 80;
-    const caregiverShare = round2(total * pct / 100);
+    const caregiverShare = round2(listTotal * pct / 100 + bonus.amount);
+    // Favorito recebe primeiro (30 min); depois abre p/ todos.
+    let preferred = null;
+    if (preferredCaregiverId) {
+      const cg = findUserById(preferredCaregiverId);
+      if (!cg || cg.role !== 'caregiver' || cg.deletedAt) return sendErr(res, 400, 'Cuidador favorito não encontrado.');
+      if (!u.favoriteCaregiverIds.includes(cg.id)) return sendErr(res, 403, 'Favorite este cuidador antes de pedir direto para ele.');
+      preferred = cg;
+    }
+    if (saveAddress && addr && addr.street) {
+      const exists = u.savedAddresses.some(a => a.street === addr.street && a.number === addr.number && a.city === addr.city);
+      if (!exists) u.savedAddresses.push({ label: place === 'hospital' ? 'Hospital' : 'Casa', street: addr.street, number: addr.number || '', neighborhood: addr.neighborhood || '', city: addr.city });
+    }
+    if (saveElder && elder && elder.name) u.elderProfile = { name: elder.name, age: elder.age || null, notes: elder.notes || '', level: level || null };
     const clientGeo = (body && isFinite(Number(body.lat)) && isFinite(Number(body.lng)) && body.lat != null) ? { lat: Number(body.lat), lng: Number(body.lng) } : null;
     const geo = hospitalGeo || clientGeo || await geocode(addressString(addr));
     // Credito no app abate primeiro; o restante paga Pix/cartao ANTES do
@@ -1628,7 +2160,12 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
       duration: Number(duration), shift: shiftNorm, date, arrivalTime: arrival, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
-      elder: elder || {}, total, creditApplied, chargeAmount, refundableAmount: total,
+      elder: elder || {}, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
+      voucherId: voucher ? voucher.id : null, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
+      houseObligation: round2(Math.max(0, caregiverShare - total)),
+      preferredCaregiverId: preferred ? preferred.id : null,
+      preferredUntil: preferred ? Date.now() + 30 * 60000 : null,
+      total, creditApplied, chargeAmount, refundableAmount: total,
       split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'awaiting_payment',
       paymentExpiresAt: Date.now() + 30 * 60000, dispatchedAt: null, paidAt: null,
@@ -1640,12 +2177,14 @@ async function handleApi(req, res, pathname, body) {
       ratings: {}, createdAt: Date.now(),
     };
     db.orders.push(order);
+    if (coupon) coupon.usedCount = (coupon.usedCount || 0) + 1;
+    if (voucher) { voucher.status = 'used'; voucher.usedOrderId = order.id; voucher.usedAt = Date.now(); }
     if (creditApplied > 0) {
       db.walletEntries.push({ id: nextId('w'), userId: u.id, orderId: order.id, type: 'debit', amount: creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
     }
     if (chargeAmount <= 0) {
-      order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
-      markOrderPaid(order, 'credito');
+      order.payment = { provider: voucher ? 'voucher' : 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markOrderPaid(order, voucher ? 'voucher' : 'credito');
     } else if (pagamentoReal()) {
       try { await createOrderCharge(order); }
       catch (e) { if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; } else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo.'; }
@@ -1659,6 +2198,7 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'GET' && pathname === '/api/orders/mine') {
     const u = needAuth(); if (!u) return;
+    if (u.role === 'family') await materializeRecurrences(u.id);
     if (expireOrders()) await saveDb();
     if (u.role === 'family') {
       for (const o of db.orders.filter(x => x.familyId === u.id && x.status === 'awaiting_payment')) {
@@ -1677,12 +2217,13 @@ async function handleApi(req, res, pathname, body) {
     if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
     if (expireOrders()) await saveDb();
-    const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id));
+    const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id)
+      && !(o.preferredCaregiverId && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id));
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share|favorite))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -1691,15 +2232,32 @@ async function handleApi(req, res, pathname, body) {
 
     if (method === 'GET' && !action) {
       const u = needAuth(); if (!u) return;
-      const allowed = u.role === 'manager'
-        || order.familyId === u.id || order.caregiverId === u.id
-        || (u.role === 'caregiver' && order.status === 'pending');
+      const allowed = canViewOrder(order, u);
       if (!allowed) return sendErr(res, 403, 'sem permissão');
       if (expireOrders()) await saveDb();
       if (order.status === 'awaiting_payment') await refreshPaymentStatus(order);
       return sendJson(res, 200, orderView(order, u));
     }
 
+    if (method === 'POST' && action === 'share') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família do plantão pode convidar acompanhantes.');
+      const code = 'ACOMP-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+      const share = { id: nextId('shr'), orderId: order.id, code,
+        contact: String((body && body.contact) || '').slice(0, 120),
+        claimedBy: null, claimedAt: null, revokedAt: null, createdAt: Date.now() };
+      db.orderShares.push(share);
+      await saveDb();
+      return sendJson(res, 201, { code, note: 'Passe este código para o outro filho/familiar. Ele entra como família no app e usa Acompanhar plantão. Ele vê localização, relatório e sinais, mas não cancela nem paga.' });
+    }
+    if (method === 'POST' && action === 'favorite') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id || !order.caregiverId) return sendErr(res, 403, 'sem permissão');
+      ensureUserExtras(u);
+      if (!u.favoriteCaregiverIds.includes(order.caregiverId)) u.favoriteCaregiverIds.push(order.caregiverId);
+      await saveDb();
+      return sendJson(res, 200, { ok: true, caregiver: publicCaregiver(findUserById(order.caregiverId)) });
+    }
     if (method === 'POST' && action === 'payment-check') {
       const u = needRole(['family']); if (!u) return;
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
@@ -1751,6 +2309,7 @@ async function handleApi(req, res, pathname, body) {
           addFamilyCredit(u.id, order.creditApplied, order.id, 'Crédito devolvido: pedido cancelado antes do pagamento');
           order.creditRestored = true;
         }
+        releaseOrderBenefits(order);
         await saveDb();
         return sendJson(res, 200, orderView(order, u));
       }
@@ -1760,6 +2319,7 @@ async function handleApi(req, res, pathname, body) {
         }
         try { await resolveNoCaregiver(order, choice); }
         catch (e) { return sendErr(res, 502, 'Não foi possível concluir: ' + e.message + ' Tente de novo ou escolha crédito no app.'); }
+        releaseOrderBenefits(order);
         await saveDb();
         const view = orderView(order, u);
         view.creditBalance = familyCreditBalance(u.id);
@@ -1813,6 +2373,9 @@ async function handleApi(req, res, pathname, body) {
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
       if (!(order.payment && order.payment.status === 'paid')) return sendErr(res, 409, 'Este chamado ainda não foi pago pela família.');
+      if (order.preferredCaregiverId && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
+        return sendErr(res, 403, 'Este pedido foi direto para o cuidador favorito da família. Se ele recusar ou o prazo passar, abre para todos.');
+      }
       order.status = 'accepted';
       order.caregiverId = u.id;
       order.acceptedAt = Date.now();
@@ -1828,7 +2391,10 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && action === 'refuse') {
       const u = needRole(['caregiver']); if (!u) return;
       if (!order.refusedBy.includes(u.id)) order.refusedBy.push(u.id);
+      const wasPreferred = order.preferredCaregiverId === u.id;
+      if (wasPreferred) order.preferredUntil = Date.now();
       await saveDb();
+      if (wasPreferred && order.status === 'pending') pushNewOrder(order);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -1931,7 +2497,7 @@ async function handleApi(req, res, pathname, body) {
           windowLabel: order.windowLabel, level: order.level,
           address: order.address, hospital: order.hospital, elder: order.elder,
           total: order.total, creditApplied: 0, chargeAmount: 0,
-          refundableAmount: round2(order.total - round2(order.total * 0.20)),
+          refundableAmount: round2(Math.max(0, order.total - round2((order.listTotal || order.total) * 0.20))),
           split: { ...order.split },
           status: 'pending', isSubstitute: true, replacesOrderId: order.id,
           payment: { provider: 'herdado', status: 'paid', amount: 0, fromOrderId: order.id, createdAt: now, paidAt: now },
@@ -1940,13 +2506,16 @@ async function handleApi(req, res, pathname, body) {
           startedAtReal: null, endsAt: null, completedAt: null,
           endedEarly: false, earlyEndReason: null,
           paymentMethod: order.paymentMethod, refusedBy: [order.caregiverId], vitals: [], report: null,
+          listTotal: order.listTotal || order.total, discountAmount: order.discountAmount || 0,
+          voucherId: order.voucherId || null, bonusAmount: order.bonusAmount || 0, bonusApplied: order.bonusApplied || [],
+          houseObligation: order.houseObligation || 0,
           ratings: {}, createdAt: now,
         };
         db.orders.push(substitute);
         order.substituteOrderId = substitute.id;
         // Quem saiu recebe só a taxa de saída (20% do valor do plantão);
         // o valor cheio do plantão vai para o próximo cuidador no substituto.
-        const exitFee = round2(order.total * 0.20);
+        const exitFee = round2((order.listTotal || order.total) * 0.20);
         order.exitFee = exitFee;
         await payoutCaregiver(order, exitFee, 'exit_fee');
         db.messages.push(
@@ -1962,6 +2531,7 @@ async function handleApi(req, res, pathname, body) {
         );
         db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Plantão encerrado.', kind: 'system', createdAt: now });
       }
+      afterOrderCompleted(order);
       await saveDb();
       if (substitute) pushNewOrder(substitute);
       const view = orderView(order, u);
@@ -2009,7 +2579,7 @@ async function handleApi(req, res, pathname, body) {
 
     if (method === 'GET' && action === 'messages') {
       const u = needAuth(); if (!u) return;
-      const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id;
+      const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id || !!shareForOrder(order.id, u.id);
       if (!allowed) return sendErr(res, 403, 'sem permissão');
       return sendJson(res, 200, db.messages.filter(m => m.orderId === order.id).sort((a, b) => a.createdAt - b.createdAt));
     }
@@ -2177,6 +2747,7 @@ async function handleApi(req, res, pathname, body) {
       online: false, createdAt: Date.now(),
       createdManuallyByManager: true,
     };
+    ensureUserExtras(user);
     db.users.push(user);
     if (role === 'caregiver') await ensureCaregiverSubaccount(user);
     await saveDb();
