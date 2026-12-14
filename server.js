@@ -372,6 +372,7 @@ function expireOrders() {
       releaseOrderBenefits(o);
       changed = true;
     }
+    if (expireShopOrders()) changed = true;
     if (o.status === 'pending' && !o.caregiverId && Date.now() > shiftEndsAt(o)) {
       o.status = 'no_caregiver';
       o.refundChoice = o.refundChoice || 'pending';
@@ -443,7 +444,13 @@ function seedData() {
       // 11/14/23/25 (Bruno 2026-12-14): configuracoes da Gestora, seguras.
       nearbyCaregivers: { radiusKm: 10 },
       geofence: { radiusM: 300, minMinutes: 3 },
-      shop: { enabled: false, activatedByManager: false },
+      // Lojinha PROPRIA da Prepara Tec (Bruno 2026-12-14): sem parceiro,
+      // sem comissao. Nasce vazia/desativada ate ele cadastrar produtos.
+      shop: { enabled: false, activatedByManager: false,
+        pickupAddress: 'Prepara Téc — Av. José Faria da Rocha, 6202, Sala 7, Eldorado, Contagem/MG',
+        pickupEnabled: true, deliveryEnabled: true,
+        deliveryFee: 10, deliveryPerKm: 0, freeAbove: 150,
+        pickupLat: null, pickupLng: null },
     },
     ads: [
       { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
@@ -459,7 +466,7 @@ function seedData() {
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
-    tips: [], shopProducts: [], shopEvents: [], waitlist: [],
+    tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -494,9 +501,21 @@ function normalizeDb(parsed) {
   if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
   out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
   out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
-  out.settings.shop = { enabled: false, activatedByManager: false, ...(out.settings.shop || {}) };
+  out.settings.shop = { enabled: false, activatedByManager: false,
+    pickupAddress: 'Prepara Téc — Av. José Faria da Rocha, 6202, Sala 7, Eldorado, Contagem/MG',
+    pickupEnabled: true, deliveryEnabled: true,
+    deliveryFee: 10, deliveryPerKm: 0, freeAbove: 150, pickupLat: null, pickupLng: null,
+    ...(out.settings.shop || {}) };
   if (out.settings.shop.activatedByManager !== true) out.settings.shop.enabled = false;
-  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopEvents','waitlist']) if (!Array.isArray(out[k])) out[k] = [];
+  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist']) if (!Array.isArray(out[k])) out[k] = [];
+  // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
+  // comissao/link e ganha estoque (0 = nao vende ate a Gestora ajustar).
+  for (const pr of out.shopProducts) {
+    delete pr.partner; delete pr.commissionPct; delete pr.link;
+    if (typeof pr.stock !== 'number') pr.stock = 0;
+    if (!pr.size) pr.size = '';
+  }
+  delete out.shopEvents;
   return out;
 }
 
@@ -1288,11 +1307,170 @@ function evaluateGeofence(order, loc) {
   }
   return changed;
 }
+// ---- Lojinha propria da Prepara Tec (Bruno 2026-12-14) -------------------
+// Sem parceiro e sem comissao: produto e da casa, pagamento Pix/cartao via
+// Asaas igual plantao, dinheiro cai na conta mae. Retirada sem taxa ou
+// entrega com taxa configuravel. Estoque so BAIXA apos pagamento confirmado;
+// pedido aguardando pagamento apenas RESERVA a disponibilidade, e a reserva
+// volta se expirar/cancelar sem pagar.
+const SHOP_PICKUP_DEFAULT = 'Prepara Téc — Av. José Faria da Rocha, 6202, Sala 7, Eldorado, Contagem/MG';
+function shopConfig() {
+  const c = (db.settings && db.settings.shop) || {};
+  return {
+    enabled: !!c.enabled,
+    pickupAddress: String(c.pickupAddress || SHOP_PICKUP_DEFAULT),
+    pickupEnabled: c.pickupEnabled !== false,
+    deliveryEnabled: c.deliveryEnabled !== false,
+    deliveryFee: Math.max(0, round2(Number(c.deliveryFee != null ? c.deliveryFee : 10) || 0)),
+    deliveryPerKm: Math.max(0, round2(Number(c.deliveryPerKm) || 0)),
+    freeAbove: Math.max(0, round2(Number(c.freeAbove != null ? c.freeAbove : 150) || 0)),
+    pickupLat: c.pickupLat != null && isFinite(Number(c.pickupLat)) ? Number(c.pickupLat) : null,
+    pickupLng: c.pickupLng != null && isFinite(Number(c.pickupLng)) ? Number(c.pickupLng) : null,
+  };
+}
+function shopReservedQty(productId, exceptOrderId) {
+  let q = 0;
+  for (const o of (db.shopOrders || [])) {
+    if (o.id === exceptOrderId) continue;
+    if (o.status !== 'awaiting_payment') continue;
+    if (o.paymentExpiresAt && Date.now() > o.paymentExpiresAt) continue;
+    for (const it of (o.items || [])) if (it.productId === productId) q += it.quantity || 0;
+  }
+  return q;
+}
+function shopStockAvailable(prod) {
+  return Math.max(0, Math.floor(Number(prod.stock) || 0) - shopReservedQty(prod.id));
+}
 function shopProductView(prod, viewer) {
   if (!prod) return null;
   const out = { ...prod };
-  if (!viewer || viewer.role !== 'manager') delete out.commissionPct; // comissao e assunto da Gestora
+  delete out.partner; delete out.commissionPct; delete out.link;
+  out.stock = Math.max(0, Math.floor(Number(prod.stock) || 0));
+  out.stockAvailable = shopStockAvailable(prod);
+  out.size = prod.size || '';
   return out;
+}
+function shopDeliveryFee(subtotal, fulfillment, lat, lng) {
+  if (fulfillment !== 'delivery') return 0;
+  const cfg = shopConfig();
+  if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove) return 0;
+  let fee = cfg.deliveryFee;
+  if (cfg.deliveryPerKm > 0 && cfg.pickupLat != null && cfg.pickupLng != null
+      && lat != null && lng != null && isFinite(Number(lat)) && isFinite(Number(lng))) {
+    fee += cfg.deliveryPerKm * haversineKm(cfg.pickupLat, cfg.pickupLng, Number(lat), Number(lng));
+  }
+  return round2(fee);
+}
+const SHOP_STATUS_LABEL = {
+  awaiting_payment: 'Aguardando pagamento', paid: 'Pago — a separar',
+  preparing: 'Separando', ready_pickup: 'Pronto para retirada',
+  out_for_delivery: 'Saiu para entrega', delivered: 'Entregue',
+  cancelled: 'Cancelado', expired_unpaid: 'Expirado sem pagamento',
+};
+function shopOrderView(o, viewer) {
+  if (!o) return null;
+  const out = { ...o, statusLabel: SHOP_STATUS_LABEL[o.status] || o.status };
+  if (viewer && viewer.role === 'manager') {
+    const buyer = findUserById(o.userId);
+    out.userName = buyer ? buyer.name : '';
+    out.userPhone = buyer ? (buyer.phone || '') : '';
+    out.userEmail = buyer ? (buyer.email || '') : '';
+  }
+  return out;
+}
+function shopNotify(order, text, title) {
+  db.messages.push({ id: nextId('m'), orderId: null, shopOrderId: order.id,
+    toUserId: order.userId, fromUserId: 'manager', fromRole: 'manager',
+    text, kind: 'shop', createdAt: Date.now() });
+  sendPushToUsers([order.userId], { title: title || '🛒 Lojinha CuidaGo', body: text,
+    tag: 'shop-' + order.id, url: '/', kind: 'shop', shopOrderId: order.id },
+    { urgency: 'high', ttl: 86400 });
+}
+function expireShopOrders() {
+  let changed = false;
+  for (const o of (db.shopOrders || [])) {
+    if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
+        && !(o.payment && o.payment.status === 'paid')) {
+      o.status = 'expired_unpaid';
+      o.history = o.history || [];
+      o.history.push({ status: o.status, at: Date.now(), note: 'Pagamento não concluído no prazo; reserva de estoque liberada.' });
+      changed = true;
+    }
+  }
+  return changed;
+}
+async function createShopCharge(order, user) {
+  const customer = await ensureFamilyCustomer(user);
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const charge = await asaasRequest('POST', '/payments', {
+    customer,
+    billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
+    value: round2(order.total), dueDate: due,
+    description: 'CuidaGo — lojinha Prepara Téc (' + order.items.map(i => i.quantity + 'x ' + i.name).join(', ').slice(0, 120) + ')',
+    externalReference: 'shop:' + order.id,
+  });
+  order.paymentError = null; order.pixUnavailable = false;
+  order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
+    amount: round2(order.total), invoiceUrl: charge.invoiceUrl || null,
+    pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+  if (order.paymentMethod === 'pix') {
+    try {
+      const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
+      order.payment.pixPayload = qr.payload || null;
+      order.payment.pixQrImage = qr.encodedImage || null;
+    } catch { /* invoiceUrl continua valendo */ }
+  }
+  return order.payment;
+}
+function markShopOrderPaid(order, via) {
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+  if (order.payment.status === 'paid') return false;
+  order.payment.status = 'paid';
+  order.payment.paidAt = Date.now();
+  order.payment.paidVia = via || null;
+  order.paidAt = order.payment.paidAt;
+  // Estoque baixa SO agora, com pagamento confirmado.
+  if (!order.stockDecremented) {
+    for (const it of (order.items || [])) {
+      const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
+      if (prod) prod.stock = Math.max(0, Math.floor(Number(prod.stock) || 0) - (it.quantity || 0));
+    }
+    order.stockDecremented = true;
+  }
+  if (order.status === 'awaiting_payment' || order.status === 'expired_unpaid') {
+    order.status = 'paid';
+    order.history = order.history || [];
+    order.history.push({ status: 'paid', at: Date.now(), note: 'Pagamento confirmado (' + (via || '') + ').' });
+    shopNotify(order,
+      order.fulfillment === 'delivery'
+        ? '✅ Pagamento confirmado! Seu pedido da lojinha foi recebido e será separado para entrega.'
+        : '✅ Pagamento confirmado! Seu pedido da lojinha foi recebido. Avisamos aqui quando estiver pronto para retirada em ' + shopConfig().pickupAddress + '.',
+      '🛒 Pedido da lojinha pago');
+    const managerIds = db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id);
+    sendPushToUsers(managerIds, { title: '🛒 Novo pedido pago na lojinha',
+      body: order.items.map(i => i.quantity + 'x ' + i.name).join(', ') + ' — ' + (order.fulfillment === 'delivery' ? 'entrega' : 'retirada') + '.',
+      tag: 'shop-manager-' + order.id, url: '/', kind: 'shop', shopOrderId: order.id },
+      { urgency: 'high', ttl: 86400 });
+    return true;
+  }
+  return false;
+}
+async function refreshShopPaymentStatus(order, force) {
+  if (!pagamentoReal() || !order.payment || !order.payment.chargeId) return false;
+  if (order.payment.status === 'paid') return false;
+  if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
+  order.payment.lastCheckedAt = Date.now();
+  try {
+    const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+      markShopOrderPaid(order, 'polling');
+      await saveDb();
+      return true;
+    }
+    if (pay.status === 'OVERDUE' && order.payment.status === 'pending') order.payment.status = 'overdue';
+    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
+  } catch (e) { order.payment.checkError = e.message; }
+  return false;
 }
 
 function sendJson(res, status, obj) {
@@ -1524,6 +1702,16 @@ async function handleApi(req, res, pathname, body) {
     }
     const event = body && body.event;
     const pay = body && body.payment;
+    const shopOrder = pay && ((db.shopOrders || []).find(o => o.payment && o.payment.chargeId === pay.id)
+      || (pay.externalReference && String(pay.externalReference).startsWith('shop:')
+        ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
+    if (shopOrder) {
+      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) markShopOrderPaid(shopOrder, 'webhook');
+      else if (shopOrder.payment && ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) shopOrder.payment.status = 'refunded';
+      else if (event === 'PAYMENT_OVERDUE' && shopOrder.payment && shopOrder.payment.status === 'pending') shopOrder.payment.status = 'overdue';
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
     const tip = pay && ((db.tips || []).find(t => t.chargeId === pay.id)
       || (pay.externalReference && String(pay.externalReference).startsWith('tip:')
         ? (db.tips || []).find(t => t.id === String(pay.externalReference).slice(4)) : null));
@@ -1556,7 +1744,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
     const manager = db.users.find(u => u.role === 'manager');
-    return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
+    return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length + (db.shopOrders || []).filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -1768,7 +1956,21 @@ async function handleApi(req, res, pathname, body) {
         minMinutes: Math.min(60, Math.max(0, Number(s.geofence.minMinutes != null ? s.geofence.minMinutes : 3))) };
     }
     if (s.shop && typeof s.shop === 'object') {
-      db.settings.shop = { enabled: !!s.shop.enabled, activatedByManager: !!s.shop.enabled };
+      const cur = shopConfig();
+      const sh = s.shop;
+      const money = (v, dflt) => Math.max(0, round2(Number(v != null ? v : dflt) || 0));
+      db.settings.shop = {
+        enabled: sh.enabled != null ? !!sh.enabled : cur.enabled,
+        activatedByManager: sh.enabled != null ? !!sh.enabled : !!(db.settings.shop && db.settings.shop.activatedByManager),
+        pickupAddress: String(sh.pickupAddress != null ? sh.pickupAddress : cur.pickupAddress).slice(0, 300) || SHOP_PICKUP_DEFAULT,
+        pickupEnabled: sh.pickupEnabled != null ? !!sh.pickupEnabled : cur.pickupEnabled,
+        deliveryEnabled: sh.deliveryEnabled != null ? !!sh.deliveryEnabled : cur.deliveryEnabled,
+        deliveryFee: money(sh.deliveryFee, cur.deliveryFee),
+        deliveryPerKm: money(sh.deliveryPerKm, cur.deliveryPerKm),
+        freeAbove: money(sh.freeAbove, cur.freeAbove),
+        pickupLat: sh.pickupLat != null && sh.pickupLat !== '' && isFinite(Number(sh.pickupLat)) ? Number(sh.pickupLat) : cur.pickupLat,
+        pickupLng: sh.pickupLng != null && sh.pickupLng !== '' && isFinite(Number(sh.pickupLng)) ? Number(sh.pickupLng) : cur.pickupLng,
+      };
     }
     await saveDb();
     return sendJson(res, 200, db.settings);
@@ -1910,12 +2112,13 @@ async function handleApi(req, res, pathname, body) {
       coupons: db.coupons, vouchers: (db.vouchers || []).map(v => ({ ...v, familyName: (findUserById(v.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       bonusRules: db.bonusRules, supportTickets: (db.supportTickets || []).sort((a,b)=>b.createdAt-a.createdAt),
       tips: (db.tips || []).map(t => ({ ...tipView(t, u), familyName: (findUserById(t.familyId) || {}).name || '', caregiverName: (findUserById(t.caregiverId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
-      shopProducts: (db.shopProducts || []).sort((a,b)=>b.createdAt-a.createdAt),
-      shopEvents: (db.shopEvents || []).map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
-      shopCommissionEstimatedTotal: round2((db.shopEvents || []).reduce((a,e)=>a+(e.commissionEstimated||0),0)),
+      shopProducts: (db.shopProducts || []).map(pr => shopProductView(pr, u)).sort((a,b)=>b.createdAt-a.createdAt),
+      shopOrders: (db.shopOrders || []).map(o => shopOrderView(o, u)).sort((a,b)=>b.createdAt-a.createdAt),
+      shopSalesTotal: round2((db.shopOrders || []).filter(o => o.payment && o.payment.status === 'paid' && o.status !== 'cancelled').reduce((a,o)=>a+(o.total||0),0)),
+      shopConfig: shopConfig(),
       waitlist: (db.waitlist || []).map(w => ({ ...w, familyName: (findUserById(w.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount(),
-        nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: db.settings.shop } });
+        nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: shopConfig() } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
     const u = needRole(['manager']); if (!u) return;
@@ -2320,68 +2523,248 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { ok: true, waitlist: rec,
       note: 'Você entrou na lista de espera de ' + ([neighborhood, city].filter(Boolean).join(', ')) + '. Sem promessa de prazo: a Gestora vê sua região em Finanças e divulga onde falta cuidador.' });
   }
-  // ---- 23 Lojinha de produtos de idoso (parceiro) ----------------------------
+  // ---- 23 Lojinha PROPRIA da Prepara Tec (sem parceiro/comissao) ------------
   if (method === 'GET' && pathname === '/api/shop') {
     const u = needAuth(); if (!u) return;
-    const enabled = !!(db.settings.shop && db.settings.shop.enabled);
-    const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (enabled && pr.active));
-    return sendJson(res, 200, { enabled, products: list.sort((a,b)=>b.createdAt-a.createdAt).map(pr => shopProductView(pr, u)),
-      note: 'Loja de parceiros: a compra e a entrega são do parceiro. O CuidaGo só mostra a vitrine.' });
+    if (expireShopOrders()) await saveDb();
+    const cfg = shopConfig();
+    const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (cfg.enabled && pr.active));
+    const mine = (db.shopOrders || []).filter(o => o.userId === u.id)
+      .sort((a,b)=>b.createdAt-a.createdAt).slice(0, 30).map(o => shopOrderView(o, u));
+    return sendJson(res, 200, { enabled: cfg.enabled, config: cfg,
+      products: list.sort((a,b)=>b.createdAt-a.createdAt).map(pr => shopProductView(pr, u)),
+      myOrders: mine,
+      note: 'Lojinha da Prepara Téc: você paga Pix ou cartão aqui no app, igual aos plantões. Retire no local sem taxa ou peça entrega com taxa.' });
   }
-  if (method === 'POST' && pathname.startsWith('/api/shop/') && (pathname.endsWith('/click') || pathname.endsWith('/order'))) {
+  if (method === 'GET' && pathname === '/api/shop/orders') {
+    const u = needAuth(); if (!u) return;
+    if (expireShopOrders()) await saveDb();
+    const list = u.role === 'manager' ? (db.shopOrders || []) : (db.shopOrders || []).filter(o => o.userId === u.id);
+    for (const o of list) if (o.status === 'awaiting_payment') await refreshShopPaymentStatus(o);
+    return sendJson(res, 200, list.sort((a,b)=>b.createdAt-a.createdAt).map(o => shopOrderView(o, u)));
+  }
+  if (method === 'POST' && pathname === '/api/shop/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
-    const prodId = pathname.split('/')[3];
-    const prod = (db.shopProducts || []).find(pr => pr.id === prodId && pr.active);
-    if (!prod || !(db.settings.shop && db.settings.shop.enabled)) return sendErr(res, 404, 'Produto não está na vitrine.');
-    const isOrder = pathname.endsWith('/order');
-    const quantity = isOrder ? Math.min(99, Math.max(1, Math.round(Number(body && body.quantity) || 1))) : 1;
-    const ev = { id: nextId('shop'), productId: prod.id, productName: prod.name, partner: prod.partner || '',
-      userId: u.id, role: u.role, kind: isOrder ? 'order' : 'click', quantity,
-      unitPrice: prod.price, totalEstimated: round2(prod.price * quantity),
-      commissionPct: prod.commissionPct || 0,
-      commissionEstimated: round2(prod.price * quantity * (prod.commissionPct || 0) / 100),
-      note: isOrder ? String((body && body.note) || '').slice(0, 500) : '',
-      status: isOrder ? 'registered' : 'clicked', createdAt: Date.now() };
-    db.shopEvents.push(ev);
+    if (expireShopOrders()) await saveDb();
+    const cfg = shopConfig();
+    if (!cfg.enabled) return sendErr(res, 409, 'A lojinha ainda não está aberta. Quando a Gestora cadastrar produtos, ela abre aqui.');
+    const b = body || {};
+    const fulfillment = b.fulfillment === 'delivery' ? 'delivery' : 'pickup';
+    if (fulfillment === 'pickup' && !cfg.pickupEnabled) return sendErr(res, 409, 'A retirada no local está desativada no momento. Escolha entrega.');
+    if (fulfillment === 'delivery' && !cfg.deliveryEnabled) return sendErr(res, 409, 'A entrega está desativada no momento. Escolha retirar no local.');
+    const paymentMethod = ['pix','card'].includes(b.paymentMethod) ? b.paymentMethod : null;
+    if (!paymentMethod) return sendErr(res, 400, 'Escolha pagar com Pix ou cartão.');
+    const rawItems = Array.isArray(b.items) ? b.items : [];
+    if (!rawItems.length) return sendErr(res, 400, 'Seu carrinho está vazio.');
+    const merged = new Map();
+    for (const it of rawItems) {
+      const pid = String((it && it.productId) || '');
+      const qty = Math.min(99, Math.max(0, Math.round(Number(it && it.quantity) || 0)));
+      if (!pid || qty < 1) continue;
+      merged.set(pid, (merged.get(pid) || 0) + qty);
+    }
+    if (!merged.size) return sendErr(res, 400, 'Seu carrinho está vazio.');
+    const items = [];
+    let subtotal = 0;
+    for (const [pid, qty] of merged) {
+      const prod = (db.shopProducts || []).find(pr => pr.id === pid && pr.active);
+      if (!prod) return sendErr(res, 404, 'Um produto do carrinho não está mais na lojinha. Atualize a página.');
+      const avail = shopStockAvailable(prod);
+      if (qty > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + prod.name + '": restam ' + avail + ' disponível(is). Ajuste a quantidade.');
+      items.push({ productId: prod.id, name: prod.name, size: prod.size || '',
+        unitPrice: round2(prod.price), quantity: qty, lineTotal: round2(prod.price * qty) });
+      subtotal = round2(subtotal + prod.price * qty);
+    }
+    let address = null;
+    if (fulfillment === 'delivery') {
+      const a = b.address || {};
+      const street = String(a.street || '').trim().slice(0, 200);
+      const city = String(a.city || '').trim().slice(0, 100);
+      if (!street || !city) return sendErr(res, 400, 'Para entrega, informe rua/numero e cidade.');
+      address = { street, number: String(a.number || '').trim().slice(0, 30),
+        neighborhood: String(a.neighborhood || '').trim().slice(0, 100), city,
+        complement: String(a.complement || '').trim().slice(0, 120),
+        lat: a.lat != null && isFinite(Number(a.lat)) ? Number(a.lat) : null,
+        lng: a.lng != null && isFinite(Number(a.lng)) ? Number(a.lng) : null };
+    }
+    const deliveryFee = shopDeliveryFee(subtotal, fulfillment, address && address.lat, address && address.lng);
+    const total = round2(subtotal + deliveryFee);
+    const order = { id: nextId('shopord'), userId: u.id, role: u.role, items,
+      subtotal, deliveryFee, freeDelivery: fulfillment === 'delivery' && deliveryFee === 0,
+      total, fulfillment, address, pickupAddress: fulfillment === 'pickup' ? cfg.pickupAddress : null,
+      note: String(b.note || '').slice(0, 500), paymentMethod,
+      status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
+      payment: null, paymentError: null, pixUnavailable: false,
+      stockDecremented: false, history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
+      createdAt: Date.now(), paidAt: null };
+    db.shopOrders.push(order);
+    if (pagamentoReal()) {
+      try { await createShopCharge(order, u); }
+      catch (e) {
+        if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
+        else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo ou pague com cartão.';
+      }
+    } else {
+      order.payment = { provider: 'simulado', status: 'pending', amount: total, invoiceUrl: null,
+        pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+    }
     await saveDb();
-    return sendJson(res, 201, { ok: true, event: { id: ev.id, kind: ev.kind, quantity, totalEstimated: ev.totalEstimated },
-      link: prod.link || null,
-      note: isOrder
-        ? 'Pedido registrado para a Gestora/parceiro conferir. Pagamento e entrega são combinados com o parceiro — o CuidaGo não cobra este produto.'
-        : 'Abrindo a loja do parceiro. Compra e entrega são do parceiro.' });
+    return sendJson(res, 201, { order: shopOrderView(order, u),
+      note: order.paymentError || 'Pague para confirmar o pedido. O estoque só baixa depois do pagamento confirmado.' });
+  }
+  const mShopOrder = pathname.match(/^\/api\/shop\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel))?$/);
+  if (mShopOrder && method === 'POST') {
+    const u = needAuth(); if (!u) return;
+    const order = (db.shopOrders || []).find(o => o.id === mShopOrder[1]);
+    if (!order) return sendErr(res, 404, 'Pedido da lojinha não encontrado.');
+    if (u.role !== 'manager' && order.userId !== u.id) return sendErr(res, 403, 'Este pedido não é seu.');
+    const action = mShopOrder[2];
+    if (expireShopOrders()) await saveDb();
+    if (action === 'payment-check') {
+      if (!pagamentoReal() && order.status === 'awaiting_payment') markShopOrderPaid(order, 'simulado');
+      else await refreshShopPaymentStatus(order, true);
+      await saveDb();
+      return sendJson(res, 200, { order: shopOrderView(order, u) });
+    }
+    if (action === 'payment-retry') {
+      if (order.status !== 'awaiting_payment' && order.status !== 'expired_unpaid') {
+        return sendErr(res, 409, 'Este pedido já foi pago ou encerrado.');
+      }
+      // Revalida estoque antes de reabrir (reserva antiga pode ter expirado).
+      for (const it of order.items) {
+        const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
+        if (!prod || !prod.active) return sendErr(res, 409, 'Um produto deste pedido não está mais na lojinha.');
+        if (it.quantity > shopStockAvailable(prod) + (order.status === 'awaiting_payment' ? it.quantity : 0)) {
+          return sendErr(res, 409, 'Estoque insuficiente de "' + prod.name + '" agora. Faça um novo pedido com quantidade menor.');
+        }
+      }
+      const wantMethod = body && ['pix','card'].includes(body.method) ? body.method : null;
+      if (wantMethod && wantMethod !== order.paymentMethod) {
+        if (order.payment && order.payment.chargeId && pagamentoReal()) {
+          try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* antiga expira */ }
+        }
+        order.payment = null;
+        order.paymentMethod = wantMethod;
+      }
+      order.status = 'awaiting_payment';
+      order.paymentExpiresAt = Date.now() + 30 * 60000;
+      order.paymentError = null; order.pixUnavailable = false;
+      if (!pagamentoReal()) {
+        if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+      } else if (!order.payment || !order.payment.chargeId) {
+        try { await createShopCharge(order, findUserById(order.userId) || u); }
+        catch (e) {
+          if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
+          else order.paymentError = 'Não foi possível gerar a cobrança: ' + e.message + ' Tente de novo ou pague com cartão.';
+        }
+      }
+      await saveDb();
+      return sendJson(res, 200, { order: shopOrderView(order, u) });
+    }
+    if (action === 'cancel') {
+      if (order.status !== 'awaiting_payment' && order.status !== 'expired_unpaid') {
+        return sendErr(res, 409, 'Pedido já pago: fale com a Gestora pelo suporte para cancelar/estornar.');
+      }
+      order.status = 'cancelled';
+      order.history.push({ status: 'cancelled', at: Date.now(), note: 'Cancelado sem pagamento; reserva de estoque liberada.' });
+      await saveDb();
+      return sendJson(res, 200, { order: shopOrderView(order, u), note: 'Pedido cancelado. Nada foi cobrado e o estoque voltou a ficar disponível.' });
+    }
   }
   if (method === 'POST' && pathname === '/api/manager/shop/products') {
     const u = needRole(['manager']); if (!u) return;
     const b = body || {};
     const name = String(b.name || '').trim().slice(0, 160);
-    const partner = String(b.partner || '').trim().slice(0, 120);
+    const size = String(b.size || '').trim().slice(0, 80);
     const price = round2(Number(b.price));
-    const commissionPct = Math.min(100, Math.max(0, Number(b.commissionPct) || 0));
-    const link = String(b.link || '').trim().slice(0, 600);
+    const stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
     const photo = String(b.photo || '').trim();
-    if (!name || !partner) return sendErr(res, 400, 'Informe nome do produto e parceiro.');
+    if (!name) return sendErr(res, 400, 'Informe o nome do produto.');
     if (!(price > 0)) return sendErr(res, 400, 'Informe o preço do produto.');
-    if (link && !/^https:\/\//i.test(link)) return sendErr(res, 400, 'O link do parceiro precisa começar com https://');
     if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
-    if (/home\s*care/i.test(name + ' ' + partner + ' ' + String(b.description || ''))) {
-      return sendErr(res, 400, 'Produto de home care concorrente não entra na lojinha.');
+    if (/home\s*care/i.test(name + ' ' + String(b.description || ''))) {
+      return sendErr(res, 400, 'Produto/serviço de home care concorrente não entra na lojinha.');
     }
-    const prod = { id: nextId('prod'), name, partner, price, commissionPct, link: link || null,
+    const prod = { id: nextId('prod'), name, size, price, stock,
       photo: photo || null, description: String(b.description || '').slice(0, 600),
-      active: b.active !== false, createdAt: Date.now() };
+      active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
     db.shopProducts.push(prod);
-    // Cadastrar produto e a acao explicita da Gestora que abre a vitrine.
-    if (prod.active) db.settings.shop = { enabled: true, activatedByManager: true };
+    // Cadastrar produto ativo e a acao explicita da Gestora que abre a loja.
+    if (prod.active) { db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
     await saveDb();
-    return sendJson(res, 201, prod);
+    return sendJson(res, 201, shopProductView(prod, u));
   }
-  if (method === 'POST' && pathname.startsWith('/api/manager/shop/products/') && pathname.endsWith('/deactivate')) {
+  const mShopProd = pathname.match(/^\/api\/manager\/shop\/products\/([^/]+)\/(update|deactivate|activate)$/);
+  if (method === 'POST' && mShopProd) {
     const u = needRole(['manager']); if (!u) return;
-    const prod = (db.shopProducts || []).find(pr => pr.id === pathname.split('/')[5]);
+    const prod = (db.shopProducts || []).find(pr => pr.id === mShopProd[1]);
     if (!prod) return sendErr(res, 404, 'Produto não encontrado.');
-    prod.active = false;
+    const b = body || {};
+    if (mShopProd[2] === 'deactivate') prod.active = false;
+    else if (mShopProd[2] === 'activate') { prod.active = true; db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
+    else {
+      if (b.name != null) prod.name = String(b.name).trim().slice(0, 160) || prod.name;
+      if (b.size != null) prod.size = String(b.size).trim().slice(0, 80);
+      if (b.description != null) prod.description = String(b.description).slice(0, 600);
+      if (b.price != null) { const price = round2(Number(b.price)); if (!(price > 0)) return sendErr(res, 400, 'Informe o preço do produto.'); prod.price = price; }
+      if (b.stock != null) prod.stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
+      if (b.photo != null) {
+        const photo = String(b.photo || '').trim();
+        if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
+        prod.photo = photo || null;
+      }
+      if (b.active != null) prod.active = !!b.active;
+      if (/home\s*care/i.test(prod.name + ' ' + (prod.description || ''))) return sendErr(res, 400, 'Produto/serviço de home care concorrente não entra na lojinha.');
+      if (prod.active) { db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
+    }
+    prod.updatedAt = Date.now();
     await saveDb();
-    return sendJson(res, 200, prod);
+    return sendJson(res, 200, shopProductView(prod, u));
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/shop/orders/') && pathname.endsWith('/status')) {
+    const u = needRole(['manager']); if (!u) return;
+    const order = (db.shopOrders || []).find(o => o.id === pathname.split('/')[5]);
+    if (!order) return sendErr(res, 404, 'Pedido da lojinha não encontrado.');
+    const next = String((body && body.status) || '');
+    const allowed = {
+      paid: ['preparing', 'ready_pickup', 'out_for_delivery', 'cancelled'],
+      preparing: ['ready_pickup', 'out_for_delivery', 'cancelled'],
+      ready_pickup: ['delivered', 'cancelled'],
+      out_for_delivery: ['delivered', 'cancelled'],
+    };
+    if (!(allowed[order.status] || []).includes(next)) {
+      return sendErr(res, 409, 'Não dá para ir de "' + (SHOP_STATUS_LABEL[order.status] || order.status) + '" para "' + (SHOP_STATUS_LABEL[next] || next) + '".');
+    }
+    if (next === 'ready_pickup' && order.fulfillment !== 'pickup') return sendErr(res, 409, 'Este pedido é de entrega, não de retirada.');
+    if (next === 'out_for_delivery' && order.fulfillment !== 'delivery') return sendErr(res, 409, 'Este pedido é de retirada, não de entrega.');
+    if (next === 'cancelled') {
+      // Cancelar pedido pago: estorna no Asaas (se real) e devolve estoque.
+      if (pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
+        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: round2(order.total), description: 'CuidaGo lojinha: pedido cancelado pela Gestora' }); }
+        catch (e) { return sendErr(res, 502, 'Estorno não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+      }
+      if (order.stockDecremented) {
+        for (const it of order.items) {
+          const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
+          if (prod) prod.stock = Math.max(0, Math.floor(Number(prod.stock) || 0) + (it.quantity || 0));
+        }
+        order.stockDecremented = false;
+      }
+      if (order.payment) order.payment.status = 'refunded';
+    }
+    order.status = next;
+    order.history = order.history || [];
+    order.history.push({ status: next, at: Date.now(), note: String((body && body.note) || '').slice(0, 300) });
+    const msgs = {
+      preparing: '🧺 Seu pedido da lojinha está sendo separado.',
+      ready_pickup: '✅ Seu pedido da lojinha está pronto para retirada em ' + shopConfig().pickupAddress + '.',
+      out_for_delivery: '🛵 Seu pedido da lojinha saiu para entrega.',
+      delivered: order.fulfillment === 'delivery' ? '✅ Pedido da lojinha entregue. Obrigado!' : '✅ Pedido da lojinha retirado. Obrigado!',
+      cancelled: 'Pedido da lojinha cancelado pela Gestora. Se já tinha pago, o estorno foi solicitado ao Asaas.',
+    };
+    shopNotify(order, msgs[next] || ('Status do pedido da lojinha: ' + (SHOP_STATUS_LABEL[next] || next)));
+    await saveDb();
+    return sendJson(res, 200, { order: shopOrderView(order, u) });
   }
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {

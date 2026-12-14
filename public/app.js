@@ -18,6 +18,7 @@ const A = {
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null },
   extras: null, demand: null, shop: null, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
+  shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {},
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
@@ -510,6 +511,7 @@ async function pollOnce(){
       A.mine = mine;
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
+      if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(); } catch(e){} }
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
     } else if (A.user.role === 'manager') {
       const monitoring = await api('GET','/manager/monitoring');
@@ -633,40 +635,166 @@ A.joinWaitlist = async function(){
     A.msg = r.note; render();
   } catch(e){ A.err=e.message; render(); }
 };
-function viewShop(){
-  const shop = A.shop || { enabled:false, products:[] };
-  let h = `<h1>🛒 Loja do idoso</h1>${banner()}
-  <p class="small muted">Produtos de <b>parceiros</b> para o cuidado do idoso. A compra, o pagamento e a entrega são do parceiro — o CuidaGo só mostra a vitrine e registra seu interesse/pedido para a Gestora acompanhar.</p>`;
-  if (!shop.enabled || !(shop.products||[]).length) {
-    return h + `<div class="empty">A lojinha ainda está vazia.<br>Quando a Gestora cadastrar produtos de parceiros, eles aparecem aqui.</div>`;
+function shopCartItems(){
+  const products = (A.shop && A.shop.products) || [];
+  return Object.keys(A.shopCart||{}).map(id=>{
+    const pr = products.find(x=>x.id===id);
+    const qty = Math.max(0, Math.round(Number(A.shopCart[id])||0));
+    return pr && qty>0 ? { product: pr, quantity: qty, lineTotal: Math.round(pr.price*qty*100)/100 } : null;
+  }).filter(Boolean);
+}
+function captureShopFields(){
+  ['shop-street','shop-number','shop-neighborhood','shop-city','shop-complement','shop-note'].forEach(id=>{
+    const el=document.getElementById(id); if (el) A.shopFields[id]=el.value;
+  });
+}
+function shopOrderHtml(o){
+  const pay = o.payment || {};
+  let h = `<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${o.fulfillment==='delivery'?'🛵 Entrega':'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
+  ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
+  <div class="kv"><span>Produtos</span><b>${BRL(o.subtotal)}</b></div>
+  <div class="kv"><span>${o.fulfillment==='delivery'?(o.freeDelivery?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada no local'}</span><b>${o.deliveryFee>0?BRL(o.deliveryFee):'Grátis'}</b></div>
+  ${o.fulfillment==='pickup'?`<p class="small muted">Retirar em: ${esc(o.pickupAddress||'')}</p>`:''}
+  ${o.fulfillment==='delivery'&&o.address?`<p class="small muted">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}`;
+  if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
+    if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde. O estoque só baixa depois do pagamento confirmado.</div>`;
+    else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix da lojinha" src="data:image/png;base64,${pay.pixQrImage}">`;
+    if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
+    if (pay.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(pay.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+    h += `<button class="btn btn-green" onclick="A.checkShopPayment('${o.id}')">Já paguei — conferir</button>`;
+    if (!pay.chargeId) {
+      if (pay.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.checkShopPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
+      else h += `<button class="btn btn-blue" onclick="A.retryShopPayment('${o.id}','card')">💳 Pagar com cartão agora</button>
+      <button class="btn btn-ghost" onclick="A.retryShopPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
+    }
+    h += `<button class="btn btn-ghost" onclick="A.cancelShopOrder('${o.id}')">Cancelar pedido</button>`;
+  } else if (pay.status==='paid') {
+    h += `<div class="cert-banner ok">✅ Pagamento confirmado — dinheiro direto para a Prepara Téc.</div>`;
   }
-  h += shop.products.map(pr=>`<div class="card">
+  return h + `</div>`;
+}
+function viewShop(){
+  const shop = A.shop || { enabled:false, products:[], config:{}, myOrders:[] };
+  const cfg = shop.config || {};
+  let h = `<h1>🛒 Lojinha da Prepara Téc</h1>${banner()}
+  <p class="small muted">Fralda e produtos de cuidado do idoso, vendidos pela <b>própria Prepara Téc</b>. Você paga <b>Pix ou cartão aqui no app</b>, igual aos plantões. <b>Retire no local sem taxa</b> ou peça <b>entrega com taxa</b>${cfg.freeAbove>0?' — <b>frete grátis em compras a partir de '+BRL(cfg.freeAbove)+'</b>':''}.</p>`;
+  if ((shop.myOrders||[]).length) {
+    h += `<h2>Meus pedidos da lojinha</h2>` + shop.myOrders.map(shopOrderHtml).join('');
+  }
+  if (!shop.enabled || !(shop.products||[]).length) {
+    return h + `<div class="empty">A lojinha ainda está vazia.<br>Quando a Gestora cadastrar os produtos da Prepara Téc, eles aparecem aqui.</div>`;
+  }
+  h += shop.products.map(pr=>{
+    const qty = Math.max(0, Math.round(Number((A.shopCart||{})[pr.id])||0));
+    const avail = pr.stockAvailable!=null ? pr.stockAvailable : pr.stock;
+    return `<div class="card">
     ${pr.photo ? `<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">` : ''}
-    <h3>${esc(pr.name)}</h3>
-    <p class="small muted">Parceiro: ${esc(pr.partner||'')}</p>
+    <h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
     ${pr.description?`<p>${esc(pr.description)}</p>`:''}
     <div class="price-big">${BRL(pr.price)}</div>
-    <div class="row"><div><label>Quantidade</label><input id="shop-qty-${pr.id}" type="number" min="1" max="99" value="1"></div></div>
-    <label>Observação do pedido (opcional)</label><input id="shop-note-${pr.id}" placeholder="Ex.: tamanho G, entregar à tarde">
-    ${pr.link?`<button class="btn btn-blue" onclick="A.shopClick('${pr.id}')">Comprar na loja do parceiro</button>`:''}
-    <button class="btn btn-green" onclick="A.shopOrder('${pr.id}')">Pedir pelo app (registra p/ Gestora/parceiro)</button>
-    <p class="small muted">Pedir pelo app não cobra nada aqui: a Gestora/parceiro confere e combina pagamento e entrega com você.</p>
-  </div>`).join('');
-  return h;
+    <p class="small ${avail>0?'muted':'err'}">${avail>0?avail+' em estoque':'Esgotado no momento'}</p>
+    <div class="row" style="align-items:center">
+      <button class="btn btn-ghost" style="width:auto" ${qty<=0?'disabled':''} onclick="A.shopQty('${pr.id}',-1)">−</button>
+      <b style="text-align:center">${qty} no carrinho</b>
+      <button class="btn btn-blue" style="width:auto" ${qty>=avail?'disabled':''} onclick="A.shopQty('${pr.id}',1)">＋ Adicionar</button>
+    </div></div>`;
+  }).join('');
+  const items = shopCartItems();
+  const subtotal = Math.round(items.reduce((a,it)=>a+it.lineTotal,0)*100)/100;
+  const fee = A.shopFulfillment==='delivery'
+    ? (cfg.freeAbove>0 && subtotal>=cfg.freeAbove ? 0 : Number(cfg.deliveryFee||0)) : 0;
+  const f = A.shopFields || {};
+  const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
+  h += `<div class="card"><h3 style="margin-top:0">🧺 Seu carrinho</h3>`;
+  if (!items.length) h += `<p class="small muted">Adicione produtos acima para montar o pedido.</p>`;
+  else {
+    h += items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.product.name)}${it.product.size?' ('+esc(it.product.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
+    h += `<div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
+    <div class="seg">
+      ${cfg.pickupEnabled!==false?`<button class="${A.shopFulfillment==='pickup'?'on':''}" onclick="captureShopFields();A.shopFulfillment='pickup';render()">🏪 Retirar no local<br><span class="small">sem taxa</span></button>`:''}
+      ${cfg.deliveryEnabled!==false?`<button class="${A.shopFulfillment==='delivery'?'on':''}" onclick="captureShopFields();A.shopFulfillment='delivery';render()">🛵 Entrega<br><span class="small">${cfg.freeAbove>0&&subtotal>=cfg.freeAbove?'frete grátis':'+ '+BRL(cfg.deliveryFee||0)}</span></button>`:''}
+    </div>`;
+    if (A.shopFulfillment==='pickup') {
+      h += `<p class="small muted">Retirar em: <b>${esc(cfg.pickupAddress||'')}</b>. Avisamos aqui no app quando estiver pronto.</p>`;
+    } else {
+      if (cfg.freeAbove>0 && subtotal<cfg.freeAbove) h += `<p class="small muted">Faltam ${BRL(cfg.freeAbove-subtotal)} em produtos para o frete sair grátis.</p>`;
+      h += `<label>Rua</label><input id="shop-street" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
+      <div class="row"><div><label>Número</label><input id="shop-number" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
+      <div><label>Bairro</label><input id="shop-neighborhood" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
+      <div class="row"><div><label>Cidade</label><input id="shop-city" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||'Contagem'))}"></div>
+      <div><label>Complemento</label><input id="shop-complement" value="${esc(f['shop-complement']||'')}"></div></div>`;
+    }
+    h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
+    <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada'}</span><b>${fee>0?BRL(fee):'Grátis'}</b></div>
+    <div class="kv"><span><b>Total a pagar</b></span><b>${BRL(subtotal+fee)}</b></div>
+    <div class="seg">
+      <button class="${A.shopMethod==='pix'?'on':''}" onclick="captureShopFields();A.shopMethod='pix';render()">Pix</button>
+      <button class="${A.shopMethod==='card'?'on':''}" onclick="captureShopFields();A.shopMethod='card';render()">Cartão</button>
+    </div>
+    <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar ${BRL(subtotal+fee)}</button>
+    <p class="small muted">O pedido só confirma depois do pagamento. Se o Pix ainda estiver aguardando aprovação do Asaas, você pode pagar com cartão.</p>`;
+  }
+  return h + `</div>`;
 }
-A.shopClick = async function(id){
+A.shopQty = function(id, delta){
+  captureShopFields();
+  const pr = ((A.shop||{}).products||[]).find(x=>x.id===id);
+  const avail = pr ? (pr.stockAvailable!=null?pr.stockAvailable:pr.stock) : 0;
+  A.shopCart[id] = Math.min(avail, Math.max(0, (Math.round(Number(A.shopCart[id])||0) + delta)));
+  if (!A.shopCart[id]) delete A.shopCart[id];
+  render();
+};
+async function reloadShop(){
+  A.shop = await api('GET','/shop');
+}
+A.shopCheckout = async function(){
+  captureShopFields();
+  const items = shopCartItems().map(it=>({productId:it.product.id, quantity:it.quantity}));
+  if (!items.length) { A.err='Seu carrinho está vazio.'; render(); return; }
+  const f = A.shopFields || {};
+  const body = { items, fulfillment: A.shopFulfillment, paymentMethod: A.shopMethod,
+    note: String(f['shop-note']||'').trim() };
+  if (A.shopFulfillment==='delivery') {
+    body.address = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
+      neighborhood:String(f['shop-neighborhood']||'').trim(), city:String(f['shop-city']||'').trim(),
+      complement:String(f['shop-complement']||'').trim() };
+    if (!body.address.street || !body.address.city) { A.err='Para entrega, informe rua e cidade.'; render(); return; }
+  }
   try {
-    const r = await api('POST','/shop/'+id+'/click',{});
-    if (r.link) window.open(r.link, '_blank', 'noopener');
-    A.msg = r.note; render();
+    const r = await api('POST','/shop/checkout', body);
+    A.shopCart = {};
+    await reloadShop();
+    A.msg = r.note || 'Pedido criado. Pague para confirmar.';
+    if (r.order && r.order.paymentError) { A.err = r.order.paymentError; A.msg=''; }
+    render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
 };
-A.shopOrder = async function(id){
-  const quantity = Number((document.getElementById('shop-qty-'+id)||{}).value || 1);
-  const note = ((document.getElementById('shop-note-'+id)||{}).value || '').trim();
+A.checkShopPayment = async function(id){
   try {
-    const r = await api('POST','/shop/'+id+'/order',{quantity, note});
-    A.msg = 'Pedido registrado: ' + quantity + ' item(ns), total estimado ' + BRL(r.event.totalEstimated) + '. ' + r.note;
+    const r = await api('POST','/shop/orders/'+id+'/payment-check',{});
+    await reloadShop();
+    A.msg = r.order.status==='paid' || (r.order.payment && r.order.payment.status==='paid')
+      ? '✅ Pagamento confirmado! A Gestora já recebeu seu pedido da lojinha.'
+      : 'Ainda não apareceu como pago. Se acabou de pagar, espere um pouquinho e confira de novo.';
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.retryShopPayment = async function(id, method){
+  try {
+    const r = await api('POST','/shop/orders/'+id+'/payment-retry',{method});
+    await reloadShop();
+    if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
+    else A.msg = method==='card' ? 'Pagamento com cartão gerado — abra o link do pedido para pagar.' : 'Nova tentativa de Pix gerada.';
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.cancelShopOrder = async function(id){
+  if (!confirm('Cancelar este pedido da lojinha? Nada foi cobrado ainda.')) return;
+  try {
+    const r = await api('POST','/shop/orders/'+id+'/cancel',{});
+    await reloadShop();
+    A.msg = r.note || 'Pedido cancelado.';
     render();
   } catch(e){ A.err=e.message; render(); }
 };
@@ -2451,23 +2579,47 @@ function managerExtrasHtml(){
     <div><label>Minutos fora antes de alertar</label><input name="minMinutes" type="number" min="0" max="60" step="1" value="${geo.minMinutes!=null?geo.minMinutes:3}"></div></div>
     <p class="small muted">Perto agora mostra só quantidade e tempo estimado, sem nome/local de ninguém. Saída do local é só alerta para família e Gestora, sem punição; sem GPS recente aparece “sem GPS”, sem acusar ninguém.</p>
     <button class="btn btn-blue" type="submit">Salvar</button></form>`;
-  h += `<form class="card" onsubmit="return A.createShopProduct(event)"><h3 style="margin-top:0">🛒 Lojinha do idoso — cadastrar produto de parceiro</h3>
-    <p class="small muted">A loja nasce vazia/desativada. Cadastrar um produto ativo abre a vitrine para família e cuidador. Compra/entrega são do parceiro; aqui ficam registrados clique/pedido e a comissão estimada. Nada de home care concorrente.</p>
-    <label style="display:block;margin:8px 0"><input type="checkbox" name="shopEnabled" ${shopCfg.enabled?'checked':''} style="width:auto;margin-right:8px">${shopCfg.enabled?'✅ Loja ATIVADA — desmarque e salve no botão abaixo para esconder a vitrine':'Loja DESATIVADA — cadastrar produto ativo abre a vitrine'}</label>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="A.saveShopToggle(this.form)">Salvar ativar/desativar loja</button>
-    <label>Nome do produto</label><input name="name" required placeholder="Ex.: Fralda geriátrica pacote G">
-    <label>Parceiro / loja</label><input name="partner" required placeholder="Ex.: Farmácia Bem Cuidar">
-    <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" min="0.01" required placeholder="49,90"></div>
-    <div><label>Sua comissão (%)</label><input name="commissionPct" type="number" step="0.01" min="0" max="100" value="10"></div></div>
-    <label>Link do parceiro (https, opcional)</label><input name="link" placeholder="https://loja-do-parceiro...">
+  const shopCfg2 = fin.shopConfig || shopCfg || {};
+  const shopOrders = fin.shopOrders || [];
+  h += `<div class="card"><h3 style="margin-top:0">🛒 Lojinha da Prepara Téc — sua loja, sem comissão</h3>
+    <p class="small muted">Produto é <b>seu</b>: o cliente paga Pix/cartão no app e o dinheiro cai para você. <b>Retirada sem taxa</b> ou <b>entrega com taxa</b> que você define. A loja nasce vazia — cadastre fralda e produtos quando quiser. Vendas pagas registradas: <b>${BRL(fin.shopSalesTotal||0)}</b>.</p>
+    <form onsubmit="return A.saveShopConfig(event)">
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="shopEnabled" ${shopCfg2.enabled?'checked':''} style="width:auto;margin-right:8px">${shopCfg2.enabled?'✅ Loja ABERTA — desmarque e salve para esconder':'Loja FECHADA — cadastrar produto ativo também abre'}</label>
+    <label>Endereço de retirada</label><input name="pickupAddress" value="${esc(shopCfg2.pickupAddress||'')}">
+    <div class="row"><div><label>Taxa de entrega fixa (R$)</label><input name="deliveryFee" type="number" step="0.01" min="0" value="${shopCfg2.deliveryFee!=null?shopCfg2.deliveryFee:10}"></div>
+    <div><label>Frete grátis a partir de (R$, 0 = nunca)</label><input name="freeAbove" type="number" step="0.01" min="0" value="${shopCfg2.freeAbove!=null?shopCfg2.freeAbove:150}"></div></div>
+    <div class="row"><div><label>Taxa extra por km (R$, opcional)</label><input name="deliveryPerKm" type="number" step="0.01" min="0" value="${shopCfg2.deliveryPerKm||0}"></div></div>
+    <p class="small muted">Sugestão: taxa fixa de R$ 10 na região e frete grátis a partir de R$ 150 — pacote de fralda é pesado, então o cliente prefere entrega, e o frete grátis faz ele comprar mais para atingir o valor. Ajuste quando quiser.</p>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="pickupEnabled" ${shopCfg2.pickupEnabled!==false?'checked':''} style="width:auto;margin-right:8px">Aceitar retirada no local</label>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="deliveryEnabled" ${shopCfg2.deliveryEnabled!==false?'checked':''} style="width:auto;margin-right:8px">Aceitar entrega</label>
+    <button class="btn btn-blue" type="submit">Salvar loja e entrega</button></form>
+    <form onsubmit="return A.createShopProduct(event)">
+    <h3>Cadastrar produto seu</h3>
+    <label>Nome do produto</label><input name="name" required placeholder="Ex.: Fralda geriátrica">
+    <div class="row"><div><label>Tamanho / apresentação</label><input name="size" placeholder="Ex.: G — pacote com 30"></div>
+    <div><label>Preço (R$)</label><input name="price" type="number" step="0.01" min="0.01" required placeholder="49,90"></div>
+    <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" value="0" required></div></div>
     <label>Foto (link https, opcional)</label><input name="photo" placeholder="https://.../foto.jpg">
-    <label>Descrição</label><textarea name="description" placeholder="Tamanhos, entrega, observação…"></textarea>
-    <button class="btn btn-green" type="submit">Cadastrar produto na lojinha</button>
-    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.name)}</b> · ${esc(pr.partner||'')} · ${BRL(pr.price)} · comissão ${pr.commissionPct||0}% · ${pr.active?'ativo':'desativado'}</span>
-    ${pr.active?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.deactivateShopProduct('${pr.id}')">Desativar</button>`:''}</div>`).join('')}
-    <p class="small"><b>Comissão estimada registrada: ${BRL(fin.shopCommissionEstimatedTotal||0)}</b> (cliques/pedidos; receber é combinado com o parceiro)</p>
-    ${(fin.shopEvents||[]).slice(0,12).map(e=>`<div class="kv"><span>${e.kind==='order'?'🧾 Pedido':'👆 Clique'} · ${esc(e.productName||'')} x${e.quantity||1} · ${esc(e.userName||'')} · ${dt(e.createdAt)}${e.note?' · '+esc(e.note):''}</span><b>${BRL(e.totalEstimated||0)} · comissão ${BRL(e.commissionEstimated||0)}</b></div>`).join('') || '<p class="small muted">Nenhum clique/pedido na lojinha ainda.</p>'}
-  </form>`;
+    <label>Descrição</label><textarea name="description" placeholder="Marca, quantidade, observação…"></textarea>
+    <button class="btn btn-green" type="submit">Cadastrar produto na minha lojinha</button></form>
+    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' · '+esc(pr.size):''} · ${BRL(pr.price)} · estoque ${pr.stock} (disponível ${pr.stockAvailable!=null?pr.stockAvailable:pr.stock}) · ${pr.active?'ativo':'desativado'}</span>
+    <span><button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.editShopStock('${pr.id}',${pr.stock})">Estoque/preço</button>
+    ${pr.active?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.deactivateShopProduct('${pr.id}')">Desativar</button>`
+      :`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.activateShopProduct('${pr.id}')">Ativar</button>`}</span></div>`).join('') || '<p class="small muted">Nenhum produto cadastrado ainda — a lojinha está vazia para o cliente.</p>'}
+  </div>`;
+  h += `<h2>🧾 Pedidos da lojinha</h2>`;
+  h += shopOrders.length ? shopOrders.slice(0,20).map(o=>`<div class="card">
+    <div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.userName||'')} · ${o.fulfillment==='delivery'?'🛵 Entrega':'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
+    ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
+    <p class="small muted">Produtos ${BRL(o.subtotal)} · ${o.fulfillment==='delivery'?'entrega '+BRL(o.deliveryFee):'retirada grátis'} · pagamento ${esc(o.paymentMethod||'')} ${o.payment?'('+esc(o.payment.status||'')+')':''}${o.userPhone?' · tel. '+esc(o.userPhone):''}</p>
+    ${o.fulfillment==='delivery'&&o.address?`<p class="small">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}
+    ${o.note?`<p class="small">Obs.: ${esc(o.note)}</p>`:''}
+    ${o.status==='paid'?`<button class="btn btn-blue btn-sm" onclick="A.shopOrderStatus('${o.id}','preparing')">🧺 Separar pedido</button>`:''}
+    ${['paid','preparing'].includes(o.status)&&o.fulfillment==='pickup'?`<button class="btn btn-green btn-sm" onclick="A.shopOrderStatus('${o.id}','ready_pickup')">✅ Pronto para retirada</button>`:''}
+    ${['paid','preparing'].includes(o.status)&&o.fulfillment==='delivery'?`<button class="btn btn-green btn-sm" onclick="A.shopOrderStatus('${o.id}','out_for_delivery')">🛵 Saiu para entrega</button>`:''}
+    ${['ready_pickup','out_for_delivery'].includes(o.status)?`<button class="btn btn-green btn-sm" onclick="A.shopOrderStatus('${o.id}','delivered')">${o.fulfillment==='delivery'?'✅ Entregue':'✅ Retirado'}</button>`:''}
+    ${['paid','preparing','ready_pickup','out_for_delivery'].includes(o.status)?`<button class="btn btn-red btn-sm" onclick="A.shopOrderStatus('${o.id}','cancelled')">Cancelar e estornar</button>`:''}
+  </div>`).join('') : '<div class="empty">Nenhum pedido da lojinha ainda.</div>';
   if ((fin.waitlist||[]).length) h += `<div class="card"><h3>⏳ Lista de espera por região</h3>
     <p class="small muted">Famílias onde não havia cuidador online perto. Use para saber onde divulgar/recrutar.</p>
     ${fin.waitlist.slice(0,15).map(w=>`<div class="kv"><span>${esc(w.familyName||'')} · ${esc([w.neighborhood,w.city].filter(Boolean).join(', '))}</span><b>${dt(w.createdAt)}</b></div>`).join('')}</div>`;
@@ -2533,19 +2685,39 @@ A.saveNearbyGeofence = async function(ev){ ev.preventDefault(); const f=new Form
     geofence:{radiusM:Number(f.get('radiusM')||300), minMinutes:Number(f.get('minMinutes')||0)}});
     await reloadFinances(); A.msg='Perto agora e alerta de saída salvos.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
-A.saveShopToggle = async function(form){
-  const on = !!(form && form.querySelector('[name=shopEnabled]') && form.querySelector('[name=shopEnabled]').checked);
-  try { A.settings = await api('PUT','/settings',{shop:{enabled:on}});
-    await reloadFinances(); A.msg = on ? 'Lojinha ativada.' : 'Lojinha desativada — vitrine escondida.'; render(); }
-  catch(e){ A.err=e.message; render(); } };
-A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/manager/shop/products',{name:f.get('name'),partner:f.get('partner'),
-    price:Number(f.get('price')),commissionPct:Number(f.get('commissionPct')||0),
-    link:f.get('link')||'',photo:f.get('photo')||'',description:f.get('description')||''});
-    await reloadFinances(); A.msg='Produto cadastrado — lojinha aberta na vitrine.'; render(); }
+A.saveShopConfig = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  try { A.settings = await api('PUT','/settings',{shop:{
+    enabled:!!f.get('shopEnabled'), pickupAddress:f.get('pickupAddress')||'',
+    deliveryFee:Number(f.get('deliveryFee')||0), freeAbove:Number(f.get('freeAbove')||0),
+    deliveryPerKm:Number(f.get('deliveryPerKm')||0),
+    pickupEnabled:!!f.get('pickupEnabled'), deliveryEnabled:!!f.get('deliveryEnabled')}});
+    await reloadFinances(); A.msg='Lojinha e entrega salvos do jeito que você deixou.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
+A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  try { await api('POST','/manager/shop/products',{name:f.get('name'),size:f.get('size')||'',
+    price:Number(f.get('price')),stock:Number(f.get('stock')||0),
+    photo:f.get('photo')||'',description:f.get('description')||''});
+    await reloadFinances(); A.msg='Produto seu cadastrado — lojinha aberta para o cliente.'; render(); }
+  catch(e){ A.err=e.message; render(); } return false; };
+A.editShopStock = async function(id, currentStock){
+  const stockTxt = prompt('Novo estoque deste produto:', String(currentStock));
+  if (stockTxt===null) return;
+  const priceTxt = prompt('Novo preço (R$) — deixe vazio para manter:', '');
+  const body = { stock: Number(stockTxt) };
+  if (priceTxt && Number(priceTxt)>0) body.price = Number(priceTxt);
+  try { await api('POST','/manager/shop/products/'+id+'/update', body);
+    await reloadFinances(); A.msg='Produto atualizado.'; render(); }
+  catch(e){ A.err=e.message; render(); } };
 A.deactivateShopProduct = async function(id){
   try { await api('POST','/manager/shop/products/'+id+'/deactivate'); await reloadFinances(); render(); }
+  catch(e){ A.err=e.message; render(); } };
+A.activateShopProduct = async function(id){
+  try { await api('POST','/manager/shop/products/'+id+'/activate'); await reloadFinances(); A.msg='Produto ativado na lojinha.'; render(); }
+  catch(e){ A.err=e.message; render(); } };
+A.shopOrderStatus = async function(id, status){
+  if (status==='cancelled' && !confirm('Cancelar este pedido pago e estornar o valor para o cliente? O estoque volta.')) return;
+  try { await api('POST','/manager/shop/orders/'+id+'/status',{status});
+    await reloadFinances(); A.msg='Pedido da lojinha atualizado e cliente avisado no app.'; render(); }
   catch(e){ A.err=e.message; render(); } };
 A.managerReplySupport = async function(id){
   const text=(($('#mgr-sup-'+id)||{}).value||'').trim(); if(!text) return;
