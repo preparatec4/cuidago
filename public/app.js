@@ -37,6 +37,7 @@ const A = {
   gpsDist: null,
   managerSetupNeeded: false,
   managerRecoveryConfigured: null, // null = ainda conferindo; true/false vem de /manager/status
+  managerEmailHint: '', // dica mascarada (ex.: p***@gmail.com) de /manager/status
   managerEmail: '',
   payStatus: null, // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
@@ -131,9 +132,10 @@ async function refreshPayStatus(){
   try {
     const s = await api('GET','/manager/status');
     const ps = { pagamentoReal: !!s.pagamentoReal, pagamentoProvedor: s.pagamentoProvedor || '', pagamentoAmbiente: s.pagamentoAmbiente || '' };
-    const changed = JSON.stringify(A.payStatus) !== JSON.stringify(ps) || A.managerSetupNeeded !== !!s.setupNeeded || A.managerRecoveryConfigured !== !!s.managerRecoveryConfigured;
+    const changed = JSON.stringify(A.payStatus) !== JSON.stringify(ps) || A.managerSetupNeeded !== !!s.setupNeeded || A.managerRecoveryConfigured !== !!s.managerRecoveryConfigured || A.managerEmailHint !== (s.managerEmailHint || '');
     A.managerSetupNeeded = !!s.setupNeeded;
     A.managerRecoveryConfigured = !!s.managerRecoveryConfigured;
+    A.managerEmailHint = s.managerEmailHint || '';
     A.payStatus = ps;
     if (changed && A.screen === 'app') render();
     return s;
@@ -230,6 +232,7 @@ function viewAuth(){
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
       h += `<p class="muted">Recupere a senha sem apagar nenhum dado. O código secreto é o valor que você mesmo criou no Render em <b>MANAGER_RECOVERY_SECRET</b>; ele funciona uma única vez.</p>`;
+      if (A.managerEmailHint) h += `<div class="ok">E-mail cadastrado: <b>${esc(A.managerEmailHint)}</b> — digite esse e-mail completo no campo abaixo.</div>`;
       if (A.managerRecoveryConfigured === false) {
         h += `<div class="err"><b>Primeiro ative a recuperação no Render:</b><br>1. Abra o serviço <b>cuidago</b> → <b>Environment</b>.<br>2. Toque em <b>Add variable</b>.<br>3. Em NAME escreva <b>MANAGER_RECOVERY_SECRET</b>.<br>4. Em VALUE invente um código secreto só seu, com pelo menos 12 caracteres. Não use a senha nova e não mande esse código no chat.<br>5. Salve, espere o app reiniciar e volte nesta tela.</div>
         <button class="btn btn-blue" onclick="A.refreshManagerRecovery()">Já salvei no Render — conferir</button>`;

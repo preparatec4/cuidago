@@ -72,6 +72,15 @@ function extractManagerRecoverySecret(raw) {
 const MANAGER_RECOVERY_SECRET = extractManagerRecoverySecret(process.env.MANAGER_RECOVERY_SECRET);
 const managerRecoveryConfigured = () => MANAGER_RECOVERY_SECRET.length >= 12;
 
+// Dica segura do e-mail da Gestora para a tela de recuperação: só a primeira
+// letra + domínio (ex.: p***@gmail.com). Nunca devolve o e-mail completo.
+function maskEmailHint(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.indexOf('@');
+  if (at < 1 || at === clean.length - 1) return null;
+  return clean[0] + '***@' + clean.slice(at + 1);
+}
+
 // ---------------------------------------------------------------------------
 // Web Push (alerta fora do app): pedido novo p/ cuidadores online e SOS p/
 // familia chegam como notificacao do celular mesmo com o app fechado/minimizado
@@ -1141,7 +1150,8 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
-    return sendJson(res, 200, { setupNeeded: !db.users.some(u => u.role === 'manager'), bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
+    const manager = db.users.find(u => u.role === 'manager');
+    return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
