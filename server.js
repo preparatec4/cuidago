@@ -597,6 +597,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
     const { dataUrl, ...meta } = rest.backgroundCheck;
     rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
   }
+  if (!includeBackgroundCheck) delete rest.lastLocation;
   return rest;
 }
 
@@ -613,6 +614,24 @@ function parseBackgroundCheck(dataUrl, name) {
     name: String(name || fallbackName).slice(0, 160),
     uploadedAt: Date.now(),
   };
+}
+
+function parseLocation(body) {
+  const lat = Number(body && body.lat);
+  const lng = Number(body && body.lng);
+  if (!isFinite(lat) || !isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  const accuracy = Number(body && body.accuracy);
+  return {
+    lat, lng,
+    accuracy: isFinite(accuracy) && accuracy >= 0 ? Math.round(accuracy) : null,
+    at: Date.now(),
+  };
+}
+function activeOrderForCaregiver(userId) {
+  return db.orders.find(o => o.caregiverId === userId && ['accepted','arrived','in_progress'].includes(o.status)) || null;
+}
+function rememberCaregiverLocation(user, loc) {
+  if (user && loc) user.lastLocation = loc;
 }
 
 // A renewal deadline that passed without a new certificate blocks the caregiver.
@@ -1027,6 +1046,7 @@ async function handleApi(req, res, pathname, body) {
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' ? certPhoto : null,
       backgroundCheck: parsedBackgroundCheck,
+      lastLocation: null,
       certReview: role === 'caregiver' ? 'pending' : null,
       renewalDeadline: null,
       documents: [],
@@ -1132,7 +1152,7 @@ async function handleApi(req, res, pathname, body) {
     const user = {
       id: nextId('u'), role: 'manager', name: name || 'Gestora', email, phone: '',
       cpf: '', passwordHash: hashPassword(password, salt), salt, photo: null,
-      experienceYears: null, certPhoto: null, backgroundCheck: null, certReview: null, renewalDeadline: null,
+      experienceYears: null, certPhoto: null, backgroundCheck: null, lastLocation: null, certReview: null, renewalDeadline: null,
       documents: [], prime: { active: false, trialEndsAt: null, method: null },
       online: false, createdAt: Date.now(),
     };
@@ -1356,8 +1376,27 @@ async function handleApi(req, res, pathname, body) {
       return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado para voltar a ficar online.');
     }
     u.online = online;
+    // Fora de plantão e offline, a posição atual sai do monitoramento.
+    if (!online && !activeOrderForCaregiver(u.id)) u.lastLocation = null;
     await saveDb();
-    return sendJson(res, 200, { online: u.online });
+    return sendJson(res, 200, { online: u.online, hasLocation: !!(u.lastLocation && u.lastLocation.lat != null) });
+  }
+  if (method === 'POST' && pathname === '/api/caregiver/location') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const active = activeOrderForCaregiver(u.id);
+    if (!u.online && !active) {
+      return sendErr(res, 403, 'A localização só é compartilhada com a Gestora quando você está online ou em plantão.');
+    }
+    const loc = parseLocation(body);
+    if (!loc) return sendErr(res, 400, 'envie sua localização (lat/lng)');
+    rememberCaregiverLocation(u, loc);
+    if (active) {
+      active.caregiverLat = loc.lat;
+      active.caregiverLng = loc.lng;
+      active.caregiverLocAt = loc.at;
+    }
+    await saveDb();
+    return sendJson(res, 200, { ok: true, locationAt: loc.at, activeOrderId: active ? active.id : null });
   }
   if (method === 'GET' && pathname === '/api/caregiver/me') {
     const u = needRole(['caregiver']); if (!u) return;
@@ -1365,6 +1404,8 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, {
       certReview: u.certReview, renewalDeadline: u.renewalDeadline,
       hasBackgroundCheck: !!(u.backgroundCheck && u.backgroundCheck.dataUrl),
+      hasLocation: !!(u.lastLocation && u.lastLocation.lat != null),
+      locationAt: u.lastLocation ? u.lastLocation.at : null,
       daysLeft: daysLeft(u), online: u.online, blocked: isBlocked(u),
     });
   }
@@ -1778,9 +1819,10 @@ async function handleApi(req, res, pathname, body) {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (!['accepted','arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'plantão não está a caminho/em andamento');
-      const lat=Number(body&&body.lat), lng=Number(body&&body.lng);
-      if(!isFinite(lat)||!isFinite(lng)) return sendErr(res,400,'envie sua localização (lat/lng)');
-      order.caregiverLat=lat; order.caregiverLng=lng; order.caregiverLocAt=Date.now();
+      const loc = parseLocation(body);
+      if(!loc) return sendErr(res,400,'envie sua localização (lat/lng)');
+      order.caregiverLat=loc.lat; order.caregiverLng=loc.lng; order.caregiverLocAt=loc.at;
+      rememberCaregiverLocation(u, loc);
       await saveDb();
       return sendJson(res,200,{ok:true,caregiverLocAt:order.caregiverLocAt});
     }
@@ -1793,6 +1835,7 @@ async function handleApi(req, res, pathname, body) {
       const near = await requireNearAddress(order, alat, alng, 'marcar a chegada');
       if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
       order.caregiverLat=alat; order.caregiverLng=alng; order.caregiverLocAt=Date.now();
+      rememberCaregiverLocation(u, parseLocation(body));
       order.status = 'arrived';
       await saveDb();
       sendPushToUsers([order.familyId], { title:'Cuidador chegou', body:(u.name||'O(a) cuidador(a)')+' chegou ao endereço.', tag:'chegou-'+order.id, url:'/?abrir=pedido:'+order.id, kind:'arrived', orderId:order.id }, {urgency:'high',ttl:3600});
@@ -1808,6 +1851,7 @@ async function handleApi(req, res, pathname, body) {
       const near = await requireNearAddress(order, lat, lng, 'iniciar o plantão');
       if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
       order.caregiverLat=lat; order.caregiverLng=lng; order.caregiverLocAt=Date.now();
+      rememberCaregiverLocation(u, parseLocation(body));
       order.status = 'in_progress';
       order.startedAtReal = Date.now();
       order.endsAt = shiftEndsAt(order); // fim fixo do turno, nunca estica nem encurta
@@ -1993,6 +2037,95 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // ---- Gestora --------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/manager/monitoring') {
+    const u = needRole(['manager']); if (!u) return;
+    const now = Date.now();
+    const activeStatuses = ['accepted','arrived','in_progress'];
+    const caregivers = db.users.filter(x => x.role === 'caregiver').map(cg => {
+      refreshCertStatus(cg);
+      const active = activeOrderForCaregiver(cg.id);
+      const visibleLocation = (cg.online || active) && cg.lastLocation && cg.lastLocation.lat != null
+        ? cg.lastLocation
+        : (active && active.caregiverLat != null
+          ? { lat: active.caregiverLat, lng: active.caregiverLng, accuracy: null, at: active.caregiverLocAt || null }
+          : null);
+      const locAgeMs = visibleLocation && visibleLocation.at ? now - visibleLocation.at : null;
+      const addressText = active
+        ? (active.place === 'hospital'
+          ? [active.hospital && active.hospital.name, active.hospital && active.hospital.sector, active.hospital && active.hospital.bed].filter(Boolean).join(' · ')
+          : [active.address && active.address.street, active.address && active.address.number, active.address && active.address.neighborhood, active.address && active.address.city].filter(Boolean).join(', '))
+        : null;
+      const distanceKm = visibleLocation && active && active.lat != null && active.lng != null
+        ? haversineKm(visibleLocation.lat, visibleLocation.lng, active.lat, active.lng)
+        : null;
+      return {
+        id: cg.id,
+        name: cg.name,
+        photo: cg.photo || null,
+        phone: cg.phone || '',
+        email: cg.email || '',
+        online: !!cg.online,
+        certReview: cg.certReview || null,
+        hasBackgroundCheck: !!(cg.backgroundCheck && cg.backgroundCheck.dataUrl),
+        experienceYears: cg.experienceYears,
+        location: visibleLocation,
+        locationAgeMs: locAgeMs,
+        locationFresh: locAgeMs != null && locAgeMs <= 2 * 60 * 1000,
+        activeOrder: active ? {
+          id: active.id,
+          status: active.status,
+          place: active.place,
+          duration: active.duration,
+          elderName: active.elder && active.elder.name || null,
+          elderAge: active.elder && active.elder.age || null,
+          addressText,
+          lat: active.lat,
+          lng: active.lng,
+          distanceKm,
+          endsAt: active.endsAt || null,
+          total: active.total,
+          paymentStatus: active.payment && active.payment.status || null,
+        } : null,
+      };
+    }).sort((a, b) => {
+      const rank = x => x.activeOrder ? 0 : x.online ? 1 : 2;
+      return rank(a) - rank(b) || String(a.name || '').localeCompare(String(b.name || ''));
+    });
+    const waitingOrders = db.orders
+      .filter(o => ['awaiting_payment','pending','no_caregiver'].includes(o.status))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(o => ({
+        id: o.id, status: o.status, place: o.place, duration: o.duration,
+        elderName: o.elder && o.elder.name || null,
+        addressText: o.place === 'hospital'
+          ? [o.hospital && o.hospital.name, o.hospital && o.hospital.sector, o.hospital && o.hospital.bed].filter(Boolean).join(' · ')
+          : [o.address && o.address.street, o.address && o.address.number, o.address && o.address.neighborhood, o.address && o.address.city].filter(Boolean).join(', '),
+        lat: o.lat, lng: o.lng, total: o.total, createdAt: o.createdAt,
+        paymentStatus: o.payment && o.payment.status || null,
+      }));
+    const openSos = (db.sosAlerts || [])
+      .filter(a => !a.seenAt)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(a => {
+        const cg = findUserById(a.caregiverId);
+        return { ...a, caregiverName: cg ? cg.name : null };
+      });
+    return sendJson(res, 200, {
+      generatedAt: now,
+      counts: {
+        caregivers: caregivers.length,
+        online: caregivers.filter(x => x.online).length,
+        inShift: caregivers.filter(x => x.activeOrder && x.activeOrder.status === 'in_progress').length,
+        onWay: caregivers.filter(x => x.activeOrder && ['accepted','arrived'].includes(x.activeOrder.status)).length,
+        withoutGps: caregivers.filter(x => (x.online || x.activeOrder) && !x.locationFresh).length,
+        waitingOrders: waitingOrders.length,
+        openSos: openSos.length,
+      },
+      caregivers,
+      waitingOrders,
+      openSos,
+    });
+  }
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();

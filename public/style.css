@@ -191,3 +191,22 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .cart-body p{margin:3px 0;font-size:14px}
 .cart-qr{margin-top:12px;background:#fff;color:#173f9e;border-radius:10px;padding:8px;text-align:center;font-size:20px;letter-spacing:2px}
 .cart-qr small{display:block;font-size:11px;letter-spacing:0}
+
+.monitor-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.monitor-stats>div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.monitor-stats b{display:block;font-size:22px;color:var(--blue-dark);line-height:1.1}
+.monitor-stats span{font-size:12px;color:var(--muted);font-weight:700}
+.monitor-stats>div.warn{background:#fff8e6;border-color:#f0dfa8}.monitor-stats>div.warn b{color:var(--amber)}
+.monitor-stats>div.danger{background:var(--red-soft);border-color:#f3c2c2}.monitor-stats>div.danger b{color:var(--red-dark)}
+.monitor-filters{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0}
+.monitor-filters button{border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:9px 4px;font-weight:700;color:var(--muted);font-family:inherit;cursor:pointer}
+.monitor-filters button.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue-dark)}
+.monitor-map-card{padding:10px}.manager-map{height:380px;border-radius:12px;overflow:hidden;background:#dbe7fb;border:1px solid var(--line);z-index:1}
+.monitor-card.selected{border:2px solid var(--blue);box-shadow:0 0 0 3px rgba(30,80,200,.14)}
+.monitor-person{display:flex;gap:12px;align-items:flex-start;margin-bottom:8px}.monitor-photo{width:58px;height:58px;border-radius:50%}
+.monitor-avatar{width:58px;height:58px;flex:none;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800}
+.monitor-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:8px}.monitor-actions .btn{text-decoration:none}
+.monitor-marker-wrap{background:transparent;border:0}.monitor-marker{width:38px;height:38px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:13px;background:var(--green)}
+.monitor-marker.way{background:var(--blue)}.monitor-marker.stale{background:var(--amber)}
+.monitor-dest-icon{background:transparent;border:0;font-size:28px;text-shadow:0 2px 4px rgba(0,0,0,.35)}
+@media(max-width:380px){.monitor-filters{grid-template-columns:repeat(2,1fr)}.manager-map{height:330px}}

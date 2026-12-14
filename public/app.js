@@ -16,7 +16,9 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [] },
+  manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null },
+  monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
+  locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '' },
   orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
@@ -162,11 +164,11 @@ function setTabbar(){
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['tutorial','Tutorial','▶'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
     ? [['home','Início','⌂'],['agenda','Agenda','▦'],['prime','Plantão Prime','✦'],['reports','Relatórios','▤'],['account','Conta','⚙']]
-    : [['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
+    : [['monitoring','Monitorar','◎'],['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
-A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); };
+A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); if (tab==='monitoring') A.refreshMonitoring(true); };
 A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
@@ -188,6 +190,7 @@ function render(){
   if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily();
   else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
   else app.innerHTML = viewManager();
+  if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
 }
 function banner(){
   let h = '';
@@ -215,7 +218,7 @@ function viewRole(){
   <div class="role-grid">
     <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou família</h2><p>Peça um(a) cuidador(a) para casa ou hospital.</p></button>
     <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
-    <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Preços, finanças, anúncios, alertas e pessoas.</p></button>
+    <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Monitoramento no mapa, preços, finanças, anúncios, alertas e pessoas.</p></button>
   </div>`;
 }
 
@@ -321,7 +324,7 @@ A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no serv
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
-  A.screen = 'app'; A.tab = 'home'; A.err=''; A.msg='';
+  A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; A.err=''; A.msg='';
   await loadCommon();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
   render();
@@ -450,6 +453,7 @@ async function loadCommon(){
     try { A.manager.finances = await api('GET','/manager/finances'); } catch(e){}
     try { A.manager.ads = await api('GET','/manager/ads'); } catch(e){}
     try { A.manager.orders = await api('GET','/manager/orders'); } catch(e){}
+    try { A.manager.monitoring = await api('GET','/manager/monitoring'); } catch(e){}
   }
 }
 function startPolling(){
@@ -480,6 +484,7 @@ async function pollOnce(){
       try { A.mine = await api('GET','/orders/mine'); } catch(e){}
       const going = (A.mine||[]).find(o=>['accepted','arrived'].includes(o.status));
       if (going && A.shareLocation) A.shareLocation(going.id);
+      shareCaregiverLocation();
       if (!isEditing() && A.screen==='app' && A.tab==='home') render();
       if (!isEditing() && A.screen==='app' && A.tab==='agenda') render();
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
@@ -497,6 +502,14 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); A.currentOrder = o; if (!isEditing()) render(); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports')) render();
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
+    } else if (A.user.role === 'manager') {
+      const monitoring = await api('GET','/manager/monitoring');
+      const signature = monitoringSignature(monitoring);
+      A.manager.monitoring = monitoring;
+      if (signature !== A.monitorSignature) {
+        A.monitorSignature = signature;
+        if (!isEditing() && A.screen==='app' && A.tab==='monitoring') render();
+      }
     }
   } catch(e){ /* polling silencioso; token expirado volta ao login na próxima ação */ }
 }
@@ -980,7 +993,9 @@ function viewCaregiverHome(){
   h += `<p class="small muted">🔊 Som de alerta sempre ativado neste aparelho.</p>`;
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber pedidos</h3><p class="muted small" style="margin:2px 0 0">${online ? 'Você está ONLINE e pode receber pedidos.' : 'Você está OFFLINE — ative para receber pedidos.'}</p></div>
   <label class="toggle"><input type="checkbox" ${online?'checked':''} ${blocked?'disabled':''} onchange="A.setOnline(this.checked)"><span class="slider"></span></label></div>
-  ${blocked ? '<p class="small" style="color:var(--red-dark)">Conta bloqueada — não é possível ficar online.</p>' : ''}</div>`;
+  ${blocked ? '<p class="small" style="color:var(--red-dark)">Conta bloqueada — não é possível ficar online.</p>' : ''}
+  <p class="small muted">📍 Ao ficar online ou em plantão, sua localização é compartilhada com a Gestora para monitoramento. Quando você aceita um plantão, a família também acompanha sua chegada. Ao ficar offline fora de plantão, o compartilhamento para.</p>
+  ${A.locationWarning ? `<p class="small" style="color:var(--red-dark)"><b>${esc(A.locationWarning)}</b></p>` : ''}</div>`;
   h += pushBannerHtml();
   if (A.alerts && A.alerts.length) {
     h += `<h2>Avisos da Gestora</h2>` + A.alerts.map(a=>`<div class="card red"><b>${esc(a.title)}</b><p>${esc(a.message)}</p><div class="small muted">${dt(a.createdAt)}</div></div>`).join('');
@@ -1008,9 +1023,43 @@ function viewCaregiverHome(){
 }
 A.unlockAudio = function(){ unlockAudio(); };
 A.setOnline = async function(on){
-  try { const r = await api('POST','/caregiver/online',{online:on}); A.certInfo = Object.assign({}, A.certInfo, r); if (!on) stopAlert(); if (on) { A.orders = await api('GET','/orders/available'); maybeAlert(); } A.msg = on ? 'Você está online.' : 'Você está offline.'; render(); }
+  try {
+    const r = await api('POST','/caregiver/online',{online:on});
+    A.certInfo = Object.assign({}, A.certInfo, r);
+    if (!on) { stopAlert(); A.locationWarning=''; }
+    if (on) { A.orders = await api('GET','/orders/available'); maybeAlert(); shareCaregiverLocation(true); }
+    A.msg = on ? 'Você está online. Ative a localização para aparecer no monitoramento da Gestora.' : 'Você está offline.';
+    render();
+  }
   catch(e){ A.err = e.message; render(); }
 };
+function shareCaregiverLocation(force){
+  if (!A.user || A.user.role !== 'caregiver') return;
+  const active = (A.mine||[]).some(o=>['accepted','arrived','in_progress'].includes(o.status));
+  const online = !!(A.certInfo && A.certInfo.online);
+  if (!online && !active) return;
+  const now = Date.now();
+  if (!force && now - (A.lastLocationSentAt || 0) < 12000) return;
+  if (!navigator.geolocation) {
+    A.locationWarning = 'Este aparelho não liberou o GPS. Você não aparece no mapa da Gestora.';
+    return;
+  }
+  A.lastLocationSentAt = now;
+  navigator.geolocation.getCurrentPosition(async pos => {
+    A.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    try {
+      await api('POST','/caregiver/location', {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+      });
+      if (A.locationWarning) { A.locationWarning=''; if (A.tab==='home') render(); }
+    } catch(e) {}
+  }, () => {
+    A.locationWarning = 'GPS não autorizado. Permita a localização para aparecer no mapa da Gestora e receber plantões com segurança.';
+    if (A.screen==='app' && A.tab==='home' && !isEditing()) render();
+  }, { enableHighAccuracy:true, timeout:10000, maximumAge:5000 });
+}
 A.acceptOrder = async function(id){
   try { const o = await api('POST','/orders/'+id+'/accept'); A.alertedOrderIds.delete(id); stopAlert(); A.mine = await api('GET','/orders/mine'); A.currentOrder = o; A.screen='order'; render(); }
   catch(e){ A.err = e.message; render(); }
@@ -1726,12 +1775,209 @@ A.sendChat = async function(ev){
 
 /* ---------- manager views ---------- */
 function viewManager(){
+  if (A.tab==='monitoring' || A.tab==='home') return viewManagerMonitoring();
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='people') return viewManagerPeople();
   return viewManagerPrices();
 }
+
+function monitoringSignature(data){
+  if (!data) return '';
+  return JSON.stringify({
+    c: (data.caregivers||[]).map(x=>[x.id,x.online,x.certReview,x.hasBackgroundCheck,x.location&&x.location.lat,x.location&&x.location.lng,x.location&&x.location.at,x.activeOrder&&x.activeOrder.id,x.activeOrder&&x.activeOrder.status]),
+    w: (data.waitingOrders||[]).map(x=>[x.id,x.status]),
+    s: (data.openSos||[]).map(x=>x.id),
+  });
+}
+function ageText(at){
+  if (!at) return 'sem horário';
+  const sec = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (sec < 10) return 'agora';
+  if (sec < 60) return 'há ' + sec + 's';
+  const min = Math.round(sec / 60);
+  if (min < 60) return 'há ' + min + ' min';
+  const h = Math.round(min / 60);
+  return 'há ' + h + 'h';
+}
+function monitorStatus(cg){
+  if (cg.activeOrder && cg.activeOrder.status === 'in_progress') return ['green','Em plantão'];
+  if (cg.activeOrder && cg.activeOrder.status === 'arrived') return ['blue','Chegou ao local'];
+  if (cg.activeOrder) return ['blue','A caminho'];
+  if (cg.online) return ['green','Online'];
+  return ['grey','Offline'];
+}
+function filteredMonitorCaregivers(){
+  const list = (A.manager.monitoring && A.manager.monitoring.caregivers) || [];
+  if (A.monitorFilter === 'online') return list.filter(x=>x.online);
+  if (A.monitorFilter === 'shift') return list.filter(x=>x.activeOrder);
+  if (A.monitorFilter === 'nogps') return list.filter(x=>(x.online || x.activeOrder) && !x.locationFresh);
+  return list;
+}
+A.setMonitorFilter = function(filter){ A.monitorFilter = filter; render(); };
+A.refreshMonitoring = async function(renderAfter){
+  try {
+    A.manager.monitoring = await api('GET','/manager/monitoring');
+    A.monitorSignature = monitoringSignature(A.manager.monitoring);
+    if (renderAfter && A.tab==='monitoring') render();
+  } catch(e){ if (renderAfter) { A.err=e.message; render(); } }
+};
+A.selectMonitorCaregiver = function(id){
+  A.monitorSelectedId = id;
+  render();
+  setTimeout(()=>{
+    const el = document.getElementById('manager-map');
+    if (el) el.scrollIntoView({behavior:'smooth', block:'center'});
+  }, 80);
+};
+function viewManagerMonitoring(){
+  const data = A.manager.monitoring;
+  let h = `<h1>◎ Monitoramento</h1>${banner()}`;
+  if (!data) {
+    return h + `<div class="empty">Carregando cuidadores, plantões e mapa…</div><button class="btn btn-blue" onclick="A.refreshMonitoring(true)">Atualizar agora</button>`;
+  }
+  const c = data.counts || {};
+  h += `<p class="muted small">Atualizado ${ageText(data.generatedAt)} · posição enviada pelo celular do cuidador enquanto ele está online ou em plantão, com o app aberto.</p>`;
+  if ((data.openSos||[]).length) {
+    h += `<h2 style="color:var(--red-dark)">🚨 SOS abertos (${data.openSos.length})</h2>`;
+    data.openSos.forEach(a=>{
+      h += `<div class="card red"><h3>${esc(a.label || a.type || 'Emergência')} — ${esc(a.elderName || 'Idoso(a)')}</h3>
+      <div class="meta">Cuidador(a): <b>${esc(a.caregiverName || '—')}</b> · ${dt(a.createdAt)}</div>
+      ${a.description ? `<p>${esc(a.description)}</p>` : ''}</div>`;
+    });
+  }
+  h += `<div class="monitor-stats">
+    <div><b>${c.online||0}</b><span>online</span></div>
+    <div><b>${c.onWay||0}</b><span>a caminho</span></div>
+    <div><b>${c.inShift||0}</b><span>em plantão</span></div>
+    <div><b>${c.waitingOrders||0}</b><span>aguardando</span></div>
+    <div class="${c.withoutGps?'warn':''}"><b>${c.withoutGps||0}</b><span>sem GPS atual</span></div>
+    <div class="${c.openSos?'danger':''}"><b>${c.openSos||0}</b><span>SOS</span></div>
+  </div>`;
+  h += `<div class="monitor-filters">
+    ${[['all','Todos'],['online','Online'],['shift','Em plantão'],['nogps','Sem GPS']].map(([id,label])=>`<button class="${A.monitorFilter===id?'on':''}" onclick="A.setMonitorFilter('${id}')">${label}</button>`).join('')}
+  </div>`;
+  h += `<div class="card monitor-map-card"><div id="manager-map" class="manager-map"><div class="empty">Carregando mapa…</div></div>
+  <p class="small muted">🟢 online/em plantão · 🔵 a caminho · 🟠 GPS atrasado · 📍 destino do plantão. Toque no marcador para ver quem é.</p>
+  <button class="btn btn-ghost btn-sm" onclick="A.refreshMonitoring(true)">↻ Atualizar monitoramento</button></div>`;
+  const list = filteredMonitorCaregivers();
+  h += `<h2>Cuidadores (${list.length})</h2>`;
+  if (!list.length) h += `<div class="empty">Nenhum cuidador neste filtro.<br>Quando um cuidador ficar online com o GPS permitido, ele aparece aqui e no mapa.</div>`;
+  list.forEach(cg=>{
+    const [pillClass, pillText] = monitorStatus(cg);
+    const loc = cg.location;
+    const order = cg.activeOrder;
+    const dist = order && order.distanceKm != null ? (order.distanceKm < 1 ? Math.round(order.distanceKm*1000)+' m do destino' : order.distanceKm.toFixed(1).replace('.',',')+' km do destino') : '';
+    h += `<div class="card monitor-card ${A.monitorSelectedId===cg.id?'selected':''}">
+      <div class="monitor-person">
+        ${cg.photo ? `<img class="thumb monitor-photo" src="${esc(cg.photo)}" alt="Foto de ${esc(cg.name||'')}">` : `<div class="monitor-avatar">${esc((cg.name||'C').trim().slice(0,1).toUpperCase())}</div>`}
+        <div style="flex:1;min-width:0">
+          <h3 style="margin:0">${esc(cg.name||'Cuidador(a)')}</h3>
+          <div class="meta">${cg.experienceYears!=null?cg.experienceYears+' ano(s) de experiência · ':''}${esc(cg.phone||'sem telefone')}</div>
+          <span class="pill ${pillClass}">${pillText}</span>
+          <span class="pill ${cg.certReview==='approved'?'green':cg.certReview==='blocked'?'red':'amber'}">certificado: ${esc(cg.certReview||'—')}</span>
+          <span class="pill ${cg.hasBackgroundCheck?'green':'red'}">${cg.hasBackgroundCheck?'atestado enviado':'sem atestado'}</span>
+        </div>
+      </div>
+      <div class="kv"><span>Localização</span><b>${loc ? (cg.locationFresh ? 'Atualizada '+ageText(loc.at) : 'Atrasada · '+ageText(loc.at)) : ((cg.online||order) ? 'Sem GPS atual' : 'Offline')}</b></div>
+      ${loc && loc.accuracy ? `<div class="kv"><span>Precisão do GPS</span><b>± ${Math.round(loc.accuracy)} m</b></div>` : ''}
+      ${order ? `<div class="kv"><span>Plantão</span><b>${placeLabel(order.place)} · ${order.duration}h · ${esc(order.elderName||'Idoso(a)')}</b></div>
+      <div class="kv"><span>Destino</span><b>${esc(order.addressText||'—')}</b></div>
+      ${dist ? `<div class="kv"><span>Distância</span><b>${dist}</b></div>` : ''}
+      ${order.endsAt ? `<div class="kv"><span>Termina</span><b>${dt(order.endsAt)}</b></div>` : ''}` : `<div class="kv"><span>Plantão</span><b>${cg.online?'Aguardando pedido':'—'}</b></div>`}
+      <div class="monitor-actions">
+        ${loc ? `<button class="btn btn-blue btn-sm" onclick="A.selectMonitorCaregiver('${cg.id}')">Ver no mapa</button>
+        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lng}#map=16/${loc.lat}/${loc.lng}">Abrir mapa maior</a>` : ''}
+        ${cg.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(String(cg.phone).replace(/[^0-9+]/g,''))}">Ligar</a>` : ''}
+        <button class="btn btn-ghost btn-sm" onclick="A.goTab('people')">Ver documentos</button>
+      </div>
+    </div>`;
+  });
+  if ((data.waitingOrders||[]).length) {
+    h += `<h2>Pedidos aguardando (${data.waitingOrders.length})</h2>`;
+    data.waitingOrders.forEach(o=>{
+      h += `<div class="card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
+      <div class="meta">👵 ${esc(o.elderName||'Idoso(a)')} · 📍 ${esc(o.addressText||'—')}</div>
+      <div class="meta">Pedido ${ageText(o.createdAt)} · ${BRL(o.total)}</div></div>`;
+    });
+  }
+  h += `<p class="small muted">Limite do link: se o cuidador fechar o app, desligar o GPS ou ficar sem internet, a posição para de atualizar e aparece como atrasada/sem GPS. No app instalado da Play Store dá para reforçar esse rastreio em segundo plano.</p>`;
+  return h;
+}
+let leafletPromise = null;
+function loadLeaflet(){
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve, reject)=>{
+    const css = document.createElement('link');
+    css.rel='stylesheet'; css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const js = document.createElement('script');
+    js.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    js.onload=()=>resolve(window.L);
+    js.onerror=()=>reject(new Error('mapa indisponível'));
+    document.head.appendChild(js);
+  });
+  return leafletPromise;
+}
+async function initManagerMap(){
+  const el = document.getElementById('manager-map');
+  if (!el || !A.manager.monitoring) return;
+  try {
+    const L = await loadLeaflet();
+    if (!document.getElementById('manager-map')) return;
+    if (A.monitorMap) {
+      try {
+        const center = A.monitorMap.getCenter();
+        A.monitorMapView = { lat:center.lat, lng:center.lng, zoom:A.monitorMap.getZoom() };
+        A.monitorMap.remove();
+      } catch(e){}
+      A.monitorMap = null;
+    }
+    const list = filteredMonitorCaregivers();
+    const points = [];
+    list.forEach(cg=>{ if (cg.location) points.push([cg.location.lat, cg.location.lng]); if (cg.activeOrder && cg.activeOrder.lat != null) points.push([cg.activeOrder.lat, cg.activeOrder.lng]); });
+    const selected = list.find(x=>x.id===A.monitorSelectedId && x.location);
+    const initial = selected ? [selected.location.lat, selected.location.lng]
+      : A.monitorMapView ? [A.monitorMapView.lat, A.monitorMapView.lng]
+      : points[0] || [-19.9317, -44.0539];
+    const zoom = selected ? 16 : (A.monitorMapView ? A.monitorMapView.zoom : (points.length ? 13 : 12));
+    const map = L.map(el, { scrollWheelZoom:true }).setView(initial, zoom);
+    A.monitorMap = map;
+    A.monitorMarkers = {};
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+    list.forEach(cg=>{
+      const order = cg.activeOrder;
+      if (order && order.lat != null && order.lng != null) {
+        const destIcon = L.divIcon({ className:'monitor-dest-icon', html:'📍', iconSize:[30,30], iconAnchor:[15,28] });
+        L.marker([order.lat, order.lng], { icon:destIcon }).addTo(map)
+          .bindPopup(`<b>Destino do plantão</b><br>${esc(order.elderName||'Idoso(a)')}<br>${esc(order.addressText||'')}`);
+      }
+      if (!cg.location) return;
+      const cls = !cg.locationFresh ? 'stale' : (order && order.status!=='in_progress' ? 'way' : 'online');
+      const initials = esc((cg.name||'C').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());
+      const icon = L.divIcon({ className:'monitor-marker-wrap', html:`<div class="monitor-marker ${cls}">${initials}</div>`, iconSize:[38,38], iconAnchor:[19,19] });
+      const marker = L.marker([cg.location.lat, cg.location.lng], { icon }).addTo(map);
+      const [, statusText] = monitorStatus(cg);
+      marker.bindPopup(`<b>${esc(cg.name||'Cuidador(a)')}</b><br>${statusText}<br>GPS ${ageText(cg.location.at)}${order?'<br>'+esc(order.elderName||'Idoso(a)')+' · '+esc(order.addressText||''):''}`);
+      A.monitorMarkers[cg.id] = marker;
+      if (order && order.lat != null && order.lng != null) {
+        L.polyline([[cg.location.lat,cg.location.lng],[order.lat,order.lng]], { color:'#1e50c8', weight:3, dashArray:'6 6', opacity:.75 }).addTo(map);
+      }
+    });
+    if (!selected && !A.monitorMapView && points.length > 1) map.fitBounds(points, { padding:[28,28], maxZoom:15 });
+    if (selected && A.monitorMarkers[selected.id]) A.monitorMarkers[selected.id].openPopup();
+    setTimeout(()=>{ try { map.invalidateSize(); } catch(e){} }, 80);
+  } catch(e) {
+    const box = document.getElementById('manager-map');
+    if (box) box.innerHTML = '<div class="empty">Não foi possível carregar o mapa agora.<br>A lista abaixo continua atualizada; use “Abrir mapa maior” em cada cuidador.</div>';
+  }
+}
+
 function viewManagerPrices(){
   const s = A.settings || {home:{independente:{h12:190,h24:340},semi:{h12:250,h24:440},dependente:{h12:320,h24:560}},hospital:{h12:240,h24:420},caregiverPct:80,primePrice:19.99};
   let h = `<h1>Preços</h1>${banner()}
@@ -1963,7 +2209,7 @@ A.render = render; // exposed for debugging / automated checks
   if (A.token) {
     try {
       const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
-      A.screen = 'app'; A.tab = 'home';
+      A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
       await loadCommon();
       startPolling(); initPush().then(()=>render());
     } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
