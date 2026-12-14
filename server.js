@@ -440,6 +440,10 @@ function seedData() {
       insurance: { enabled: false, text: '' },
       // Preco dinamico DESLIGADO ate a Gestora ativar (Bruno 2026-12-14).
       dynamicPricing: { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30 },
+      // 11/14/23/25 (Bruno 2026-12-14): configuracoes da Gestora, seguras.
+      nearbyCaregivers: { radiusKm: 10 },
+      geofence: { radiusM: 300, minMinutes: 3 },
+      shop: { enabled: false, activatedByManager: false },
     },
     ads: [
       { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
@@ -455,6 +459,7 @@ function seedData() {
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
+    tips: [], shopProducts: [], shopEvents: [], waitlist: [],
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -487,7 +492,11 @@ function normalizeDb(parsed) {
   out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
   out.settings.dynamicPricing = { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30, ...(out.settings.dynamicPricing || {}) };
   if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
-  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests']) if (!Array.isArray(out[k])) out[k] = [];
+  out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
+  out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
+  out.settings.shop = { enabled: false, activatedByManager: false, ...(out.settings.shop || {}) };
+  if (out.settings.shop.activatedByManager !== true) out.settings.shop.enabled = false;
+  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopEvents','waitlist']) if (!Array.isArray(out[k])) out[k] = [];
   return out;
 }
 
@@ -926,6 +935,8 @@ function orderView(order, viewer) {
     if (viewer.role === 'caregiver' && o.payment) {
       o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
     }
+    o.tips = (db.tips || []).filter(t => t.orderId === order.id).map(t => tipView(t, viewer));
+    o.geofenceState = geofenceState(order);
     // Phones are never included in order payloads.
     delete o.familyPhone; delete o.caregiverPhone;
   }
@@ -1143,6 +1154,146 @@ async function materializeRecurrences(familyId) {
   return changed;
 }
 
+
+// ---- 11 Gorjeta / 14 Perto agora / 23 Lojinha / 25 Geofence ---------------
+// Gorjeta: 100% do cuidador, sem taxa da casa. So credita na carteira apos
+// pagamento confirmado (webhook/polling Asaas; simulado sem provedor real).
+async function creditTipIfPaid(tip) {
+  if (!tip || tip.status !== 'paid' || tip.credited) return false;
+  const order = findOrder(tip.orderId);
+  if (!order) return false;
+  tip.credited = true; tip.creditedAt = Date.now();
+  const entry = await payoutCaregiver(order, tip.amount, 'tip');
+  entry.note = 'Gorjeta da família — 100% sua, sem taxa da casa.';
+  tip.walletEntryId = entry.id;
+  db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: tip.familyId, fromRole: 'family',
+    text: '💝 A família deixou uma gorjeta de R$ ' + Number(tip.amount).toFixed(2).replace('.', ',') + ' para você. É 100% sua, sem taxa da casa. Obrigado pelo cuidado!',
+    kind: 'system', createdAt: Date.now() });
+  sendPushToUsers([tip.caregiverId], { title: 'Você recebeu uma gorjeta 💝',
+    body: 'A família agradeceu com R$ ' + Number(tip.amount).toFixed(2).replace('.', ',') + ' — 100% seu, na sua carteira.',
+    tag: 'gorjeta-' + tip.id, url: '/', kind: 'tip', orderId: order.id }, { urgency: 'high', ttl: 86400 });
+  return true;
+}
+async function refreshTipStatus(tip, force) {
+  if (!pagamentoReal() || !tip || !tip.chargeId || tip.status === 'paid') return false;
+  if (!force && tip.lastCheckedAt && Date.now() - tip.lastCheckedAt < 10000) return false;
+  tip.lastCheckedAt = Date.now();
+  try {
+    const pay = await asaasRequest('GET', '/payments/' + tip.chargeId);
+    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+      tip.status = 'paid'; tip.paidAt = Date.now();
+      await creditTipIfPaid(tip);
+      await saveDb();
+      return true;
+    }
+    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) tip.status = 'refunded';
+    else if (pay.status === 'OVERDUE' && tip.status === 'pending') tip.status = 'overdue';
+  } catch (e) { tip.checkError = e.message; }
+  return false;
+}
+function tipView(tip, viewer) {
+  if (!tip) return null;
+  const t = { ...tip };
+  if (viewer && viewer.role === 'caregiver') { delete t.pixPayload; delete t.pixQrImage; delete t.invoiceUrl; delete t.chargeId; }
+  return t;
+}
+// Perto agora: so quantidade + tempo estimado. Nenhum nome/foto/local exato.
+function nearbyCaregivers(lat, lng) {
+  const cfg = db.settings.nearbyCaregivers || {};
+  const radiusKm = Math.min(100, Math.max(1, Number(cfg.radiusKm) || 10));
+  const freshMs = 10 * 60 * 1000;
+  const dists = [];
+  for (const u of db.users) {
+    if (u.role !== 'caregiver' || u.deletedAt || !u.online || isBlocked(u)) continue;
+    const loc = u.lastLocation;
+    if (!loc || loc.lat == null || loc.lng == null || !loc.at || Date.now() - loc.at > freshMs) continue;
+    const d = haversineKm(lat, lng, loc.lat, loc.lng);
+    if (d <= radiusKm) dists.push(d);
+  }
+  dists.sort((a, b) => a - b);
+  let eta = null;
+  if (dists.length) {
+    // Estimativa honesta e aproximada: ~30 km/h na cidade + 5 min p/ sair.
+    const base = 5 + dists[0] / 30 * 60;
+    eta = { minMinutes: Math.max(5, Math.round(base * 0.8)), maxMinutes: Math.max(10, Math.round(base * 1.5)) };
+  }
+  return { count: dists.length, radiusKm, eta,
+    nearestKmApprox: dists.length ? Math.max(0.5, Math.round(dists[0] * 2) / 2) : null,
+    note: dists.length
+      ? 'Tempo estimado de chegada aproximado, sem garantia — depende de quem aceitar o plantão.'
+      : 'Nenhum cuidador online perto deste endereço agora. Você pode pedir mesmo assim (o chamado fica aguardando) ou entrar na lista de espera da região.' };
+}
+// Geofence: alerta (sem punicao) se sair do raio por tempo minimo. GPS
+// impreciso tem tolerancia; sem GPS recente = 'sem_gps', nunca acusacao.
+function geofenceState(order) {
+  const g = order.geofence || {};
+  if (order.status !== 'in_progress') return { status: 'fora_de_plantao', radiusM: (db.settings.geofence || {}).radiusM || 300, events: g.events || [] };
+  const stale = !order.caregiverLocAt || Date.now() - order.caregiverLocAt > 5 * 60 * 1000;
+  if (stale || order.caregiverLat == null || order.lat == null) {
+    return { status: 'sem_gps', radiusM: (db.settings.geofence || {}).radiusM || 300,
+      lastLocAt: order.caregiverLocAt || null, events: g.events || [],
+      note: 'Sem GPS recente do cuidador (app fechado, GPS desligado ou sem internet). Isso não quer dizer que ele saiu do local.' };
+  }
+  return { status: g.alertedAt && !g.returnedAt ? 'fora_alertado' : (g.outsideSince ? 'fora_aguardando' : 'dentro'),
+    radiusM: (db.settings.geofence || {}).radiusM || 300, distanceM: g.lastDistanceM != null ? g.lastDistanceM : null,
+    outsideSince: g.outsideSince || null, alertedAt: g.alertedAt || null, returnedAt: g.returnedAt || null,
+    lastLocAt: order.caregiverLocAt, events: g.events || [] };
+}
+function evaluateGeofence(order, loc) {
+  if (!order || order.status !== 'in_progress' || !loc) return false;
+  if (order.lat == null || order.lng == null) return false;
+  const cfg = db.settings.geofence || {};
+  const radiusM = Math.min(5000, Math.max(50, Number(cfg.radiusM) || 300));
+  const minMs = Math.min(60, Math.max(0, Number(cfg.minMinutes != null ? cfg.minMinutes : 3))) * 60000;
+  const distM = Math.round(haversineKm(loc.lat, loc.lng, order.lat, order.lng) * 1000);
+  // Tolerancia do erro do GPS (limitada) p/ nao acusar saida por imprecisao.
+  const effectiveM = Math.max(0, distM - Math.min(Number(loc.accuracy) || 0, 100));
+  if (!order.geofence) order.geofence = { outsideSince: null, alertedAt: null, returnedAt: null, events: [] };
+  const g = order.geofence;
+  g.lastDistanceM = distM; g.lastCheckedAt = Date.now();
+  let changed = true;
+  if (effectiveM > radiusM) {
+    if (!g.outsideSince) { g.outsideSince = Date.now(); g.returnedAt = null; }
+    if (!g.alertedAt && Date.now() - g.outsideSince >= minMs) {
+      g.alertedAt = Date.now();
+      const ev = { type: 'saiu', at: g.alertedAt, distanceM: distM, radiusM };
+      g.events.push(ev);
+      const cg = findUserById(order.caregiverId);
+      const txt = '📍 Alerta de localização: o GPS de ' + ((cg && cg.name) || 'cuidador(a)') +
+        ' está a cerca de ' + distM + ' m do endereço do plantão (raio de ' + radiusM + ' m) há alguns minutos. ' +
+        'É só um alerta, sem punição automática — confira pelo chat do plantão. Sem GPS/app fechado não gera este alerta.';
+      db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: 'manager', fromRole: 'manager', text: txt, kind: 'geofence', data: ev, createdAt: Date.now() });
+      const managerIds = db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id);
+      sendPushToUsers([order.familyId, ...managerIds], { title: '📍 Cuidador fora do local do plantão?',
+        body: 'GPS a cerca de ' + distM + ' m do endereço há alguns minutos. Toque para conferir no plantão.',
+        tag: 'geofence-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'geofence', orderId: order.id },
+        { urgency: 'high', ttl: 3600 });
+    }
+  } else {
+    if (g.outsideSince || g.alertedAt) {
+      const wasAlerted = !!g.alertedAt;
+      g.returnedAt = Date.now();
+      const ev = { type: 'voltou', at: g.returnedAt, distanceM: distM, radiusM };
+      g.events.push(ev);
+      if (wasAlerted) {
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: 'manager', fromRole: 'manager',
+          text: '✅ O GPS do cuidador voltou para dentro do raio do endereço do plantão.', kind: 'geofence', data: ev, createdAt: Date.now() });
+        sendPushToUsers([order.familyId], { title: '✅ Cuidador de volta ao local',
+          body: 'O GPS voltou para dentro do raio do endereço do plantão.',
+          tag: 'geofence-volta-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'geofence', orderId: order.id },
+          { urgency: 'high', ttl: 3600 });
+      }
+      g.outsideSince = null; g.alertedAt = null;
+    }
+  }
+  return changed;
+}
+function shopProductView(prod, viewer) {
+  if (!prod) return null;
+  const out = { ...prod };
+  if (!viewer || viewer.role !== 'manager') delete out.commissionPct; // comissao e assunto da Gestora
+  return out;
+}
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -1373,6 +1524,18 @@ async function handleApi(req, res, pathname, body) {
     }
     const event = body && body.event;
     const pay = body && body.payment;
+    const tip = pay && ((db.tips || []).find(t => t.chargeId === pay.id)
+      || (pay.externalReference && String(pay.externalReference).startsWith('tip:')
+        ? (db.tips || []).find(t => t.id === String(pay.externalReference).slice(4)) : null));
+    if (tip) {
+      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
+        tip.status = 'paid'; tip.paidAt = Date.now();
+        await creditTipIfPaid(tip);
+      } else if (['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) tip.status = 'refunded';
+      else if (event === 'PAYMENT_OVERDUE' && tip.status === 'pending') tip.status = 'overdue';
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
@@ -1597,6 +1760,16 @@ async function handleApi(req, res, pathname, body) {
         demandThreshold: Math.min(50, Math.max(1, Math.round(Number(d.demandThreshold) || 3))),
         maxPct: clampPct(d.maxPct != null ? d.maxPct : 30) };
     }
+    if (s.nearbyCaregivers && typeof s.nearbyCaregivers === 'object') {
+      db.settings.nearbyCaregivers = { radiusKm: Math.min(100, Math.max(1, Number(s.nearbyCaregivers.radiusKm) || 10)) };
+    }
+    if (s.geofence && typeof s.geofence === 'object') {
+      db.settings.geofence = { radiusM: Math.min(5000, Math.max(50, Math.round(Number(s.geofence.radiusM) || 300))),
+        minMinutes: Math.min(60, Math.max(0, Number(s.geofence.minMinutes != null ? s.geofence.minMinutes : 3))) };
+    }
+    if (s.shop && typeof s.shop === 'object') {
+      db.settings.shop = { enabled: !!s.shop.enabled, activatedByManager: !!s.shop.enabled };
+    }
     await saveDb();
     return sendJson(res, 200, db.settings);
   }
@@ -1659,9 +1832,11 @@ async function handleApi(req, res, pathname, body) {
       active.caregiverLat = loc.lat;
       active.caregiverLng = loc.lng;
       active.caregiverLocAt = loc.at;
+      evaluateGeofence(active, loc);
     }
     await saveDb();
-    return sendJson(res, 200, { ok: true, locationAt: loc.at, activeOrderId: active ? active.id : null });
+    return sendJson(res, 200, { ok: true, locationAt: loc.at, activeOrderId: active ? active.id : null,
+      geofenceState: active ? geofenceState(active) : null });
   }
   if (method === 'GET' && pathname === '/api/caregiver/me') {
     const u = needRole(['caregiver']); if (!u) return;
@@ -1734,7 +1909,13 @@ async function handleApi(req, res, pathname, body) {
       withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       coupons: db.coupons, vouchers: (db.vouchers || []).map(v => ({ ...v, familyName: (findUserById(v.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
       bonusRules: db.bonusRules, supportTickets: (db.supportTickets || []).sort((a,b)=>b.createdAt-a.createdAt),
-      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount() } });
+      tips: (db.tips || []).map(t => ({ ...tipView(t, u), familyName: (findUserById(t.familyId) || {}).name || '', caregiverName: (findUserById(t.caregiverId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      shopProducts: (db.shopProducts || []).sort((a,b)=>b.createdAt-a.createdAt),
+      shopEvents: (db.shopEvents || []).map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      shopCommissionEstimatedTotal: round2((db.shopEvents || []).reduce((a,e)=>a+(e.commissionEstimated||0),0)),
+      waitlist: (db.waitlist || []).map(w => ({ ...w, familyName: (findUserById(w.familyId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
+      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount(),
+        nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: db.settings.shop } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
     const u = needRole(['manager']); if (!u) return;
@@ -2110,6 +2291,98 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, ticket);
   }
+  // ---- 14 Cuidadores online perto agora + lista de espera -------------------
+  if (method === 'POST' && pathname === '/api/family/nearby') {
+    const u = needRole(['family']); if (!u) return;
+    let lat = body && body.lat != null ? Number(body.lat) : null;
+    let lng = body && body.lng != null ? Number(body.lng) : null;
+    if (!isFinite(lat) || !isFinite(lng)) {
+      const addr = body && body.address;
+      const geo = addr ? await geocode(addressString(addr)) : null;
+      if (!geo) return sendErr(res, 400, 'Não localizamos esse endereço no mapa. Use o botão de GPS ou confira rua, número, bairro e cidade.');
+      lat = geo.lat; lng = geo.lng;
+    }
+    return sendJson(res, 200, nearbyCaregivers(lat, lng));
+  }
+  if (method === 'POST' && pathname === '/api/family/waitlist') {
+    const u = needRole(['family']); if (!u) return;
+    const neighborhood = String((body && body.neighborhood) || '').slice(0, 80);
+    const city = String((body && body.city) || '').slice(0, 80);
+    if (!city && !neighborhood) return sendErr(res, 400, 'Informe o bairro/cidade para a lista de espera.');
+    const existing = (db.waitlist || []).find(w => w.familyId === u.id && normTxt(w.city) === normTxt(city) && normTxt(w.neighborhood) === normTxt(neighborhood) && !w.notifiedAt);
+    if (existing) return sendJson(res, 200, { ok: true, waitlist: existing, note: 'Você já está na lista de espera desta região.' });
+    const rec = { id: nextId('wait'), familyId: u.id, neighborhood, city,
+      lat: body && body.lat != null && isFinite(Number(body.lat)) ? Number(body.lat) : null,
+      lng: body && body.lng != null && isFinite(Number(body.lng)) ? Number(body.lng) : null,
+      createdAt: Date.now(), notifiedAt: null };
+    db.waitlist.push(rec);
+    await saveDb();
+    return sendJson(res, 201, { ok: true, waitlist: rec,
+      note: 'Você entrou na lista de espera de ' + ([neighborhood, city].filter(Boolean).join(', ')) + '. Sem promessa de prazo: a Gestora vê sua região em Finanças e divulga onde falta cuidador.' });
+  }
+  // ---- 23 Lojinha de produtos de idoso (parceiro) ----------------------------
+  if (method === 'GET' && pathname === '/api/shop') {
+    const u = needAuth(); if (!u) return;
+    const enabled = !!(db.settings.shop && db.settings.shop.enabled);
+    const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (enabled && pr.active));
+    return sendJson(res, 200, { enabled, products: list.sort((a,b)=>b.createdAt-a.createdAt).map(pr => shopProductView(pr, u)),
+      note: 'Loja de parceiros: a compra e a entrega são do parceiro. O CuidaGo só mostra a vitrine.' });
+  }
+  if (method === 'POST' && pathname.startsWith('/api/shop/') && (pathname.endsWith('/click') || pathname.endsWith('/order'))) {
+    const u = needRole(['family','caregiver']); if (!u) return;
+    const prodId = pathname.split('/')[3];
+    const prod = (db.shopProducts || []).find(pr => pr.id === prodId && pr.active);
+    if (!prod || !(db.settings.shop && db.settings.shop.enabled)) return sendErr(res, 404, 'Produto não está na vitrine.');
+    const isOrder = pathname.endsWith('/order');
+    const quantity = isOrder ? Math.min(99, Math.max(1, Math.round(Number(body && body.quantity) || 1))) : 1;
+    const ev = { id: nextId('shop'), productId: prod.id, productName: prod.name, partner: prod.partner || '',
+      userId: u.id, role: u.role, kind: isOrder ? 'order' : 'click', quantity,
+      unitPrice: prod.price, totalEstimated: round2(prod.price * quantity),
+      commissionPct: prod.commissionPct || 0,
+      commissionEstimated: round2(prod.price * quantity * (prod.commissionPct || 0) / 100),
+      note: isOrder ? String((body && body.note) || '').slice(0, 500) : '',
+      status: isOrder ? 'registered' : 'clicked', createdAt: Date.now() };
+    db.shopEvents.push(ev);
+    await saveDb();
+    return sendJson(res, 201, { ok: true, event: { id: ev.id, kind: ev.kind, quantity, totalEstimated: ev.totalEstimated },
+      link: prod.link || null,
+      note: isOrder
+        ? 'Pedido registrado para a Gestora/parceiro conferir. Pagamento e entrega são combinados com o parceiro — o CuidaGo não cobra este produto.'
+        : 'Abrindo a loja do parceiro. Compra e entrega são do parceiro.' });
+  }
+  if (method === 'POST' && pathname === '/api/manager/shop/products') {
+    const u = needRole(['manager']); if (!u) return;
+    const b = body || {};
+    const name = String(b.name || '').trim().slice(0, 160);
+    const partner = String(b.partner || '').trim().slice(0, 120);
+    const price = round2(Number(b.price));
+    const commissionPct = Math.min(100, Math.max(0, Number(b.commissionPct) || 0));
+    const link = String(b.link || '').trim().slice(0, 600);
+    const photo = String(b.photo || '').trim();
+    if (!name || !partner) return sendErr(res, 400, 'Informe nome do produto e parceiro.');
+    if (!(price > 0)) return sendErr(res, 400, 'Informe o preço do produto.');
+    if (link && !/^https:\/\//i.test(link)) return sendErr(res, 400, 'O link do parceiro precisa começar com https://');
+    if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
+    if (/home\s*care/i.test(name + ' ' + partner + ' ' + String(b.description || ''))) {
+      return sendErr(res, 400, 'Produto de home care concorrente não entra na lojinha.');
+    }
+    const prod = { id: nextId('prod'), name, partner, price, commissionPct, link: link || null,
+      photo: photo || null, description: String(b.description || '').slice(0, 600),
+      active: b.active !== false, createdAt: Date.now() };
+    db.shopProducts.push(prod);
+    // Cadastrar produto e a acao explicita da Gestora que abre a vitrine.
+    if (prod.active) db.settings.shop = { enabled: true, activatedByManager: true };
+    await saveDb();
+    return sendJson(res, 201, prod);
+  }
+  if (method === 'POST' && pathname.startsWith('/api/manager/shop/products/') && pathname.endsWith('/deactivate')) {
+    const u = needRole(['manager']); if (!u) return;
+    const prod = (db.shopProducts || []).find(pr => pr.id === pathname.split('/')[5]);
+    if (!prod) return sendErr(res, 404, 'Produto não encontrado.');
+    prod.active = false;
+    await saveDb();
+    return sendJson(res, 200, prod);
+  }
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
@@ -2275,7 +2548,7 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share|favorite))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share|favorite|tip|tip-check))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -2309,6 +2582,59 @@ async function handleApi(req, res, pathname, body) {
       if (!u.favoriteCaregiverIds.includes(order.caregiverId)) u.favoriteCaregiverIds.push(order.caregiverId);
       await saveDb();
       return sendJson(res, 200, { ok: true, caregiver: publicCaregiver(findUserById(order.caregiverId)) });
+    }
+    if (method === 'POST' && action === 'tip') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família deste plantão pode deixar gorjeta.');
+      if (order.status !== 'completed' || !order.caregiverId) return sendErr(res, 409, 'A gorjeta é depois do plantão concluído. É opcional, sem constrangimento.');
+      const amount = round2(Number(body && body.amount));
+      const methodPay = body && ['pix','card'].includes(body.method) ? body.method : 'pix';
+      if (!(amount >= 1) || amount > 1000) return sendErr(res, 400, 'Informe uma gorjeta entre R$ 1 e R$ 1.000.');
+      const tip = { id: nextId('tip'), orderId: order.id, familyId: u.id, caregiverId: order.caregiverId,
+        amount, method: methodPay, status: 'pending', chargeId: null, invoiceUrl: null,
+        pixPayload: null, pixQrImage: null, credited: false, createdAt: Date.now(), paidAt: null, error: null };
+      db.tips.push(tip);
+      if (!pagamentoReal()) {
+        tip.status = 'paid'; tip.paidAt = Date.now(); tip.simulated = true;
+        await creditTipIfPaid(tip);
+        await saveDb();
+        return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u),
+          note: 'Gorjeta registrada (sem provedor real conectado) — 100% do cuidador, sem taxa da casa.' });
+      }
+      try {
+        const customer = await ensureFamilyCustomer(u);
+        const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+        const charge = await asaasRequest('POST', '/payments', {
+          customer, billingType: methodPay === 'card' ? 'CREDIT_CARD' : 'PIX',
+          value: amount, dueDate: due,
+          description: 'CuidaGo — gorjeta de agradecimento (100% do cuidador)',
+          externalReference: 'tip:' + tip.id,
+        });
+        tip.chargeId = charge.id; tip.invoiceUrl = charge.invoiceUrl || null;
+        if (methodPay === 'pix') {
+          try {
+            const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
+            tip.pixPayload = qr.payload || null; tip.pixQrImage = qr.encodedImage || null;
+          } catch { /* invoiceUrl continua valendo */ }
+        }
+      } catch (e) {
+        tip.status = 'failed';
+        tip.error = isPixUnavailable(e.message) ? PIX_AGUARDANDO_MSG : ('Gorjeta não gerada: ' + e.message + ' Nada foi cobrado nem creditado. Tente de novo ou pague com cartão.');
+        await saveDb();
+        return sendErr(res, 502, tip.error, { tip: tipView(tip, u) });
+      }
+      await saveDb();
+      return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u),
+        note: 'Pague a gorjeta para ela cair na carteira do cuidador — 100% dele, sem taxa da casa.' });
+    }
+    if (method === 'POST' && action === 'tip-check') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      const tipId = body && body.tipId;
+      const tip = (db.tips || []).find(t => t.orderId === order.id && (!tipId || t.id === tipId) && t.status !== 'failed');
+      if (tip) await refreshTipStatus(tip, true);
+      await saveDb();
+      return sendJson(res, 200, orderView(order, u));
     }
     if (method === 'POST' && action === 'payment-check') {
       const u = needRole(['family']); if (!u) return;
@@ -2458,8 +2784,9 @@ async function handleApi(req, res, pathname, body) {
       if(!loc) return sendErr(res,400,'envie sua localização (lat/lng)');
       order.caregiverLat=loc.lat; order.caregiverLng=loc.lng; order.caregiverLocAt=loc.at;
       rememberCaregiverLocation(u, loc);
+      evaluateGeofence(order, loc);
       await saveDb();
-      return sendJson(res,200,{ok:true,caregiverLocAt:order.caregiverLocAt});
+      return sendJson(res,200,{ok:true,caregiverLocAt:order.caregiverLocAt,geofenceState:geofenceState(order)});
     }
 
     if (method === 'POST' && action === 'arrive') {

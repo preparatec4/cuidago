@@ -17,7 +17,7 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null },
-  extras: null, demand: null,
+  extras: null, demand: null, shop: null, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
@@ -164,9 +164,9 @@ function setTabbar(){
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
   roleEl.textContent = A.user.role === 'family' ? 'Família' : A.user.role === 'caregiver' ? 'Cuidador(a)' : 'Gestora';
   const tabs = A.user.role === 'family'
-    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['tutorial','Tutorial','▶'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['prime','Plantão Prime','✦'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
     : [['monitoring','Monitorar','◎'],['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
@@ -445,7 +445,7 @@ A.submitManagerRecovery = async function(ev){
 async function loadCommon(){
   try { A.settings = await api('GET','/settings'); } catch(e){}
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
-  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){} try { A.wallet = await api('GET','/wallet'); } catch(e){} try { A.extras = await api('GET','/family/extras'); } catch(e){} }
+  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){} try { A.wallet = await api('GET','/wallet'); } catch(e){} try { A.extras = await api('GET','/family/extras'); } catch(e){} try { A.shop = await api('GET','/shop'); } catch(e){} }
   if (A.user && A.user.role === 'caregiver') {
     try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){}
     try { A.orders = await api('GET','/orders/available'); } catch(e){}
@@ -455,6 +455,7 @@ async function loadCommon(){
     try { A.inbox = await api('GET','/messages'); } catch(e){}
     try { const al = await api('GET','/alerts'); A.alerts = al.alerts || al || []; } catch(e){ A.alerts = []; }
     try { A.demand = await api('GET','/caregiver/demand'); } catch(e){}
+    try { A.shop = await api('GET','/shop'); } catch(e){}
   }
   if (A.user && A.user.role === 'manager') {
     try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
@@ -577,8 +578,102 @@ function maybeAlert(){
 }
 function stopAlert(){ if (A.alertTimer) clearInterval(A.alertTimer); A.alertTimer = null; try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch(e){} }
 
+/* ---------- 14 perto agora / 23 lojinha ---------- */
+function nearbyHtml(){
+  const n = A.nearby;
+  let h = `<div class="card"><h3>📍 Cuidadores online perto de você agora</h3>`;
+  if (!n) {
+    h += `<p class="small muted">Veja quantos cuidadores estão online perto do endereço e o tempo estimado de chegada. Sem mostrar nome nem local de ninguém antes de aceitar.</p>
+    <button class="btn btn-blue btn-sm" ${A.nearbyBusy?'disabled':''} onclick="A.checkNearbyGps()">${A.nearbyBusy?'Procurando…':'Usar meu GPS e ver perto de mim'}</button>
+    <button class="btn btn-ghost btn-sm" ${A.nearbyBusy?'disabled':''} onclick="A.checkNearbyAddress()">Ver pelo endereço do pedido / salvo</button>`;
+  } else if (n.count > 0) {
+    h += `<p style="font-size:18px"><b>${n.count} cuidador(es) online</b> num raio de ${n.radiusKm} km</p>
+    <p class="small">⏱️ Chegada estimada: <b>${n.eta ? n.eta.minMinutes + '–' + n.eta.maxMinutes + ' min' : '—'}</b> <span class="muted">(aproximado, sem garantia — depende de quem aceitar)</span></p>
+    <button class="btn btn-ghost btn-sm" onclick="A.nearby=null;render()">Atualizar</button>`;
+  } else {
+    h += `<p><b>Nenhum cuidador online perto deste endereço agora</b> (raio de ${n.radiusKm} km).</p>
+    <p class="small muted">${esc(n.note||'')} Você pode pedir mesmo assim: pagando, o chamado fica aguardando quem ficar online.</p>
+    <button class="btn btn-blue btn-sm" onclick="A.joinWaitlist()">Entrar na lista de espera da minha região</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.nearby=null;render()">Atualizar</button>`;
+  }
+  return h + `</div>`;
+}
+A.checkNearbyGps = function(){
+  if (!navigator.geolocation) { A.err='Seu aparelho não liberou o GPS. Use o endereço do pedido.'; render(); return; }
+  A.nearbyBusy = true; render();
+  navigator.geolocation.getCurrentPosition(async pos => {
+    A.lastGps = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+    try { A.nearby = await api('POST','/family/nearby',{lat:pos.coords.latitude,lng:pos.coords.longitude}); }
+    catch(e){ A.err=e.message; }
+    A.nearbyBusy = false; render();
+  }, () => { A.nearbyBusy=false; A.err='GPS não autorizado. Use o endereço do pedido/salvo.'; render(); },
+  { enableHighAccuracy:true, timeout:10000 });
+};
+A.checkNearbyAddress = async function(){
+  captureOrderFields();
+  const street = String(A.orderFields['of-street']||'').trim();
+  const saved = ((A.extras||{}).savedAddresses||[])[0];
+  const address = street ? { street, number:String(A.orderFields['of-number']||''), neighborhood:String(A.orderFields['of-neighborhood']||''), city:String(A.orderFields['of-city']||'Contagem') }
+    : saved;
+  const geo = A.hospitalGeo || A.lastGps;
+  if (!address && !geo) { A.err='Preencha o endereço do pedido (ou salve um endereço) ou use o GPS.'; render(); return; }
+  A.nearbyBusy = true; render();
+  try { A.nearby = await api('POST','/family/nearby', geo && !street ? {lat:geo.lat,lng:geo.lng} : {address}); }
+  catch(e){ A.err=e.message; }
+  A.nearbyBusy = false; render();
+};
+A.joinWaitlist = async function(){
+  captureOrderFields();
+  const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
+  const neighborhood = String(A.orderFields['of-neighborhood']||saved.neighborhood||'').trim();
+  const city = String(A.orderFields['of-city']||saved.city||'Contagem').trim();
+  try {
+    const r = await api('POST','/family/waitlist',{neighborhood, city,
+      lat: A.lastGps?A.lastGps.lat:undefined, lng: A.lastGps?A.lastGps.lng:undefined});
+    A.msg = r.note; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+function viewShop(){
+  const shop = A.shop || { enabled:false, products:[] };
+  let h = `<h1>🛒 Loja do idoso</h1>${banner()}
+  <p class="small muted">Produtos de <b>parceiros</b> para o cuidado do idoso. A compra, o pagamento e a entrega são do parceiro — o CuidaGo só mostra a vitrine e registra seu interesse/pedido para a Gestora acompanhar.</p>`;
+  if (!shop.enabled || !(shop.products||[]).length) {
+    return h + `<div class="empty">A lojinha ainda está vazia.<br>Quando a Gestora cadastrar produtos de parceiros, eles aparecem aqui.</div>`;
+  }
+  h += shop.products.map(pr=>`<div class="card">
+    ${pr.photo ? `<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">` : ''}
+    <h3>${esc(pr.name)}</h3>
+    <p class="small muted">Parceiro: ${esc(pr.partner||'')}</p>
+    ${pr.description?`<p>${esc(pr.description)}</p>`:''}
+    <div class="price-big">${BRL(pr.price)}</div>
+    <div class="row"><div><label>Quantidade</label><input id="shop-qty-${pr.id}" type="number" min="1" max="99" value="1"></div></div>
+    <label>Observação do pedido (opcional)</label><input id="shop-note-${pr.id}" placeholder="Ex.: tamanho G, entregar à tarde">
+    ${pr.link?`<button class="btn btn-blue" onclick="A.shopClick('${pr.id}')">Comprar na loja do parceiro</button>`:''}
+    <button class="btn btn-green" onclick="A.shopOrder('${pr.id}')">Pedir pelo app (registra p/ Gestora/parceiro)</button>
+    <p class="small muted">Pedir pelo app não cobra nada aqui: a Gestora/parceiro confere e combina pagamento e entrega com você.</p>
+  </div>`).join('');
+  return h;
+}
+A.shopClick = async function(id){
+  try {
+    const r = await api('POST','/shop/'+id+'/click',{});
+    if (r.link) window.open(r.link, '_blank', 'noopener');
+    A.msg = r.note; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.shopOrder = async function(id){
+  const quantity = Number((document.getElementById('shop-qty-'+id)||{}).value || 1);
+  const note = ((document.getElementById('shop-note-'+id)||{}).value || '').trim();
+  try {
+    const r = await api('POST','/shop/'+id+'/order',{quantity, note});
+    A.msg = 'Pedido registrado: ' + quantity + ' item(ns), total estimado ' + BRL(r.event.totalEstimated) + '. ' + r.note;
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
+
 /* ---------- family views ---------- */
 function viewFamily(){
+  if (A.tab==='shop') return viewShop();
   if (A.tab==='order') return viewOrderForm();
   if (A.tab==='tutorial') return viewTutorial();
   if (A.tab==='reports') return viewFamilyReports();
@@ -690,6 +785,7 @@ function viewFamilyHome(){
   act.forEach(o => { h += orderCard(o, true); });
   const done = A.mine.filter(o=>o.status==='completed');
   if (done.length) { h += `<h2>Últimos concluídos</h2>`; done.slice(0,3).forEach(o => { h += orderCard(o, true); }); }
+  h += nearbyHtml();
   h += familyExtrasHtml();
   return h;
 }
@@ -865,6 +961,7 @@ function viewOrderForm(){
   if (savedAddrs.length) h += `<label>Endereços salvos (toque para preencher)</label><div class="row" style="flex-wrap:wrap">` +
     savedAddrs.map((a,i)=>`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.useSavedAddress(${i})">📍 ${esc(a.label||'Casa')} — ${esc(a.street)}, ${esc(a.number||'')}</button>`).join('') + `</div>`;
   if (A.extras && A.extras.elderProfile && A.extras.elderProfile.name) h += `<button type="button" class="btn btn-ghost btn-sm" onclick="A.useElderProfile()">👵 Usar ficha salva de ${esc(A.extras.elderProfile.name)}</button>`;
+  h += nearbyHtml();
   h += `<h2>Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do hospital'}</h2>
   <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
   <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro" value="${ofVal('of-neighborhood')}"></div></div>
@@ -1134,6 +1231,7 @@ function certBannerHtml(){
   return `<div class="cert-banner ok">✅ Documentos enviados — você já pode ficar online e receber pedidos. A Gestora confere os documentos depois, sem travar seu cadastro.</div>` + backgroundWarning;
 }
 function viewCaregiver(){
+  if (A.tab==='shop') return viewShop();
   if (A.tab==='agenda') return viewCaregiverAgenda();
   if (A.tab==='prime') return viewPrime();
   if (A.tab==='reports') return viewCaregiverReports();
@@ -1304,7 +1402,7 @@ function viewCaregiverAccount(){
   <p class="small muted">O pedido vai para a Gestora aprovar e pagar — não é saque instantâneo.</p>
   ${(w.withdrawRequests||[]).length?'<h3>Meus pedidos de saque</h3>'+w.withdrawRequests.slice(0,8).map(r=>`<div class="kv"><span>${dt(r.createdAt)} · ${esc(r.status)}</span><b>${BRL(r.amount)}</b></div>${r.note?'<p class="small muted">'+esc(r.note)+'</p>':''}`).join(''):''}
   <h3>Extrato</h3>
-  ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':'Recebimento')} · ${dt(e.createdAt)}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${esc(e.status||'')}</span></b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
+  ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':e.kind==='tip'?'💝 Gorjeta (100% sua)':'Recebimento')} · ${dt(e.createdAt)}${e.note?'<br><span class="small muted">'+esc(e.note)+'</span>':''}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${esc(e.status||'')}</span></b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
   </div>`;
   h += `<div class="card"><h3>📄 Certificado</h3>
   <div class="kv"><span>Status</span><b>${esc(c.certReview || A.user.certReview || '—')}</b></div>
@@ -1792,6 +1890,39 @@ function viewOrderDetail(){
   }
   if (o.readOnlyShare) h += `<div class="cert-banner ok">👀 Você está acompanhando este plantão: vê localização, relatório e sinais vitais. Cancelar e pagar é só com a família que pediu.</div>`;
   if (o.insurance && o.insurance.enabled && o.insurance.text) h += `<div class="cert-banner ok">🛡️ ${esc(o.insurance.text)}</div>`;
+  if (o.status === 'in_progress' && o.geofenceState) {
+    const g = o.geofenceState;
+    const gTxt = g.status === 'dentro' ? '✅ GPS dentro do raio do endereço (' + g.radiusM + ' m).'
+      : g.status === 'fora_alertado' ? '📍 Alerta: GPS fora do raio de ' + g.radiusM + ' m há alguns minutos' + (g.distanceM!=null ? ' (cerca de ' + g.distanceM + ' m do endereço)' : '') + '. É só um alerta, sem punição — confira pelo chat.'
+      : g.status === 'fora_aguardando' ? '📍 GPS fora do raio agora; aguardando alguns minutos para confirmar antes de alertar (evita erro de GPS).'
+      : '📍 Sem GPS recente do cuidador (app fechado, GPS desligado ou sem internet). Isso não quer dizer que ele saiu do local.';
+    h += `<div class="card"><h3>📍 Localização no plantão</h3><p>${gTxt}</p>
+    ${(g.events||[]).slice(-5).map(ev=>`<p class="small muted">${ev.type==='saiu'?'📍 Saiu do raio':'✅ Voltou ao raio'} · ${dt(ev.at)}${ev.distanceM!=null?' · ~'+ev.distanceM+' m':''}</p>`).join('')}
+    <p class="small muted">O alerta só funciona com o app do cuidador aberto e GPS ligado durante o plantão.</p></div>`;
+  }
+  if (isFamily && !o.readOnlyShare && o.status === 'completed' && o.caregiverId) {
+    const tips = o.tips || [];
+    const pendingTip = tips.find(t=>t.status==='pending' || t.status==='overdue');
+    const paidTips = tips.filter(t=>t.status==='paid');
+    h += `<div class="card"><h3>💝 Gorjeta de agradecimento (opcional)</h3>
+    <p class="small muted">Se o cuidado foi bom e você quiser agradecer, a gorjeta é <b>100% do cuidador, sem taxa da casa</b>. Sem obrigação e sem constrangimento — só se quiser.</p>
+    ${paidTips.map(t=>`<p class="small">💝 Gorjeta de <b>${BRL(t.amount)}</b> enviada — obrigado pelo carinho!</p>`).join('')}
+    ${pendingTip ? `<p><b>Gorjeta de ${BRL(pendingTip.amount)} aguardando pagamento.</b></p>
+      ${pendingTip.pixQrImage?`<img class="preview" alt="QR Code Pix da gorjeta" src="data:image/png;base64,${pendingTip.pixQrImage}">`:''}
+      ${pendingTip.pixPayload?`<label>Pix copia e cola da gorjeta</label><textarea readonly rows="3" onclick="this.select()">${esc(pendingTip.pixPayload)}</textarea>`:''}
+      ${pendingTip.invoiceUrl?`<a class="btn btn-blue" href="${esc(pendingTip.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da gorjeta</a>`:''}
+      <button class="btn btn-green" onclick="A.checkTip('${o.id}','${pendingTip.id}')">Já paguei a gorjeta — conferir</button>`
+    : `<div class="seg">${[10,20,50].map(v=>`<button class="${A.tipAmount===v?'on':''}" onclick="A.tipAmount=${v};render()">${BRL(v)}</button>`).join('')}</div>
+    <label>Outro valor (R$)</label><input id="tip-amount" type="number" min="1" max="1000" step="0.01" placeholder="Ex.: 30" oninput="A.tipAmount=Number(this.value)||0">
+    <label>Pagar com</label><div class="seg">
+      <button class="${A.tipMethod==='pix'?'on':''}" onclick="A.tipMethod='pix';render()">Pix</button>
+      <button class="${A.tipMethod==='card'?'on':''}" onclick="A.tipMethod='card';render()">Cartão</button></div>
+    <button class="btn btn-green" onclick="A.sendTip('${o.id}')">Enviar gorjeta ${A.tipAmount>0?'de '+BRL(A.tipAmount):''}</button>`}
+    </div>`;
+  }
+  if (isCaregiver && o.status === 'completed' && (o.tips||[]).some(t=>t.status==='paid')) {
+    h += `<div class="cert-banner ok">💝 Você recebeu gorjeta neste plantão: <b>${BRL((o.tips||[]).filter(t=>t.status==='paid').reduce((a,t)=>a+t.amount,0))}</b> — 100% sua, na sua carteira.</div>`;
+  }
   if (isFamily || isCaregiver) h += supportHtml([]);
   if (o.status === 'completed') {
     const mine = isFamily, theirs = isCaregiver;
@@ -1925,6 +2056,24 @@ A.sendRating = async function(id){
   catch(e){ A.err=e.message; render(); }
 };
 
+A.sendTip = async function(id){
+  const amount = Number(A.tipAmount || 0);
+  if (!(amount >= 1)) { A.err='Escolha o valor da gorjeta.'; render(); return; }
+  if (!confirm('Enviar gorjeta de ' + BRL(amount) + '? É 100% do cuidador, sem taxa da casa.')) return;
+  try {
+    const r = await api('POST','/orders/'+id+'/tip',{amount, method:A.tipMethod||'pix'});
+    A.currentOrder = r.order; A.mine = await api('GET','/orders/mine');
+    A.msg = r.note; render();
+  } catch(e){ A.err=e.message; try { A.currentOrder = await api('GET','/orders/'+id); } catch(_){} render(); }
+};
+A.checkTip = async function(id, tipId){
+  try {
+    A.currentOrder = await api('POST','/orders/'+id+'/tip-check',{tipId});
+    const t = (A.currentOrder.tips||[]).find(x=>x.id===tipId);
+    A.msg = t && t.status==='paid' ? '💝 Gorjeta confirmada e creditada na carteira do cuidador. Obrigado!' : 'Ainda não confirmou. Se já pagou, aguarde alguns segundos e confira de novo.';
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
 A.sosType = 'queda';
 A.sendSos = async function(id){
   const descEl = document.getElementById('sos-desc');
@@ -2295,6 +2444,36 @@ function managerExtrasHtml(){
     <label style="display:block;margin:8px 0"><input type="checkbox" name="insuranceEnabled" ${ins.enabled?'checked':''} style="width:auto;margin-right:8px">Mostrar texto de cobertura/seguro (só ligue se tiver cobertura de verdade)</label>
     <label>Texto da cobertura</label><textarea name="insuranceText" placeholder="Ex.: Plantão com cobertura contratada…">${esc(ins.text||'')}</textarea>
     <button class="btn btn-blue" type="submit">Salvar</button></form>`;
+  const near = st.nearbyCaregivers || {}, geo = st.geofence || {}, shopCfg = st.shop || {};
+  h += `<form class="card" onsubmit="return A.saveNearbyGeofence(event)"><h3 style="margin-top:0">📍 Perto agora + alerta de saída do local</h3>
+    <div class="row"><div><label>Raio “cuidadores perto agora” (km)</label><input name="radiusKm" type="number" min="1" max="100" step="1" value="${near.radiusKm||10}"></div>
+    <div><label>Raio do plantão p/ alerta de saída (metros)</label><input name="radiusM" type="number" min="50" max="5000" step="10" value="${geo.radiusM||300}"></div>
+    <div><label>Minutos fora antes de alertar</label><input name="minMinutes" type="number" min="0" max="60" step="1" value="${geo.minMinutes!=null?geo.minMinutes:3}"></div></div>
+    <p class="small muted">Perto agora mostra só quantidade e tempo estimado, sem nome/local de ninguém. Saída do local é só alerta para família e Gestora, sem punição; sem GPS recente aparece “sem GPS”, sem acusar ninguém.</p>
+    <button class="btn btn-blue" type="submit">Salvar</button></form>`;
+  h += `<form class="card" onsubmit="return A.createShopProduct(event)"><h3 style="margin-top:0">🛒 Lojinha do idoso — cadastrar produto de parceiro</h3>
+    <p class="small muted">A loja nasce vazia/desativada. Cadastrar um produto ativo abre a vitrine para família e cuidador. Compra/entrega são do parceiro; aqui ficam registrados clique/pedido e a comissão estimada. Nada de home care concorrente.</p>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="shopEnabled" ${shopCfg.enabled?'checked':''} style="width:auto;margin-right:8px">${shopCfg.enabled?'✅ Loja ATIVADA — desmarque e salve no botão abaixo para esconder a vitrine':'Loja DESATIVADA — cadastrar produto ativo abre a vitrine'}</label>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="A.saveShopToggle(this.form)">Salvar ativar/desativar loja</button>
+    <label>Nome do produto</label><input name="name" required placeholder="Ex.: Fralda geriátrica pacote G">
+    <label>Parceiro / loja</label><input name="partner" required placeholder="Ex.: Farmácia Bem Cuidar">
+    <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" min="0.01" required placeholder="49,90"></div>
+    <div><label>Sua comissão (%)</label><input name="commissionPct" type="number" step="0.01" min="0" max="100" value="10"></div></div>
+    <label>Link do parceiro (https, opcional)</label><input name="link" placeholder="https://loja-do-parceiro...">
+    <label>Foto (link https, opcional)</label><input name="photo" placeholder="https://.../foto.jpg">
+    <label>Descrição</label><textarea name="description" placeholder="Tamanhos, entrega, observação…"></textarea>
+    <button class="btn btn-green" type="submit">Cadastrar produto na lojinha</button>
+    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.name)}</b> · ${esc(pr.partner||'')} · ${BRL(pr.price)} · comissão ${pr.commissionPct||0}% · ${pr.active?'ativo':'desativado'}</span>
+    ${pr.active?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.deactivateShopProduct('${pr.id}')">Desativar</button>`:''}</div>`).join('')}
+    <p class="small"><b>Comissão estimada registrada: ${BRL(fin.shopCommissionEstimatedTotal||0)}</b> (cliques/pedidos; receber é combinado com o parceiro)</p>
+    ${(fin.shopEvents||[]).slice(0,12).map(e=>`<div class="kv"><span>${e.kind==='order'?'🧾 Pedido':'👆 Clique'} · ${esc(e.productName||'')} x${e.quantity||1} · ${esc(e.userName||'')} · ${dt(e.createdAt)}${e.note?' · '+esc(e.note):''}</span><b>${BRL(e.totalEstimated||0)} · comissão ${BRL(e.commissionEstimated||0)}</b></div>`).join('') || '<p class="small muted">Nenhum clique/pedido na lojinha ainda.</p>'}
+  </form>`;
+  if ((fin.waitlist||[]).length) h += `<div class="card"><h3>⏳ Lista de espera por região</h3>
+    <p class="small muted">Famílias onde não havia cuidador online perto. Use para saber onde divulgar/recrutar.</p>
+    ${fin.waitlist.slice(0,15).map(w=>`<div class="kv"><span>${esc(w.familyName||'')} · ${esc([w.neighborhood,w.city].filter(Boolean).join(', '))}</span><b>${dt(w.createdAt)}</b></div>`).join('')}</div>`;
+  if ((fin.tips||[]).length) h += `<div class="card"><h3>💝 Gorjetas</h3>
+    <p class="small muted">100% do cuidador, sem taxa da casa.</p>
+    ${fin.tips.slice(0,10).map(t=>`<div class="kv"><span>${esc(t.familyName||'')} → ${esc(t.caregiverName||'')} · ${esc(t.status)} · ${dt(t.createdAt)}</span><b>${BRL(t.amount)}</b></div>`).join('')}</div>`;
   const tickets = fin.supportTickets || [];
   h += `<h2>🆘 Suporte / disputas</h2>`;
   h += tickets.length ? tickets.slice(0,15).map(t=>`<div class="card"><b>${esc(t.subject)}</b>
@@ -2348,6 +2527,26 @@ A.saveGrowthSettings = async function(ev){ ev.preventDefault(); const f=new Form
     insurance:{enabled:!!f.get('insuranceEnabled'),text:f.get('insuranceText')||''}});
     await reloadFinances(); A.msg='Promoções automáticas salvas do jeito que você deixou.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
+A.saveNearbyGeofence = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  try { A.settings = await api('PUT','/settings',{
+    nearbyCaregivers:{radiusKm:Number(f.get('radiusKm')||10)},
+    geofence:{radiusM:Number(f.get('radiusM')||300), minMinutes:Number(f.get('minMinutes')||0)}});
+    await reloadFinances(); A.msg='Perto agora e alerta de saída salvos.'; render(); }
+  catch(e){ A.err=e.message; render(); } return false; };
+A.saveShopToggle = async function(form){
+  const on = !!(form && form.querySelector('[name=shopEnabled]') && form.querySelector('[name=shopEnabled]').checked);
+  try { A.settings = await api('PUT','/settings',{shop:{enabled:on}});
+    await reloadFinances(); A.msg = on ? 'Lojinha ativada.' : 'Lojinha desativada — vitrine escondida.'; render(); }
+  catch(e){ A.err=e.message; render(); } };
+A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  try { await api('POST','/manager/shop/products',{name:f.get('name'),partner:f.get('partner'),
+    price:Number(f.get('price')),commissionPct:Number(f.get('commissionPct')||0),
+    link:f.get('link')||'',photo:f.get('photo')||'',description:f.get('description')||''});
+    await reloadFinances(); A.msg='Produto cadastrado — lojinha aberta na vitrine.'; render(); }
+  catch(e){ A.err=e.message; render(); } return false; };
+A.deactivateShopProduct = async function(id){
+  try { await api('POST','/manager/shop/products/'+id+'/deactivate'); await reloadFinances(); render(); }
+  catch(e){ A.err=e.message; render(); } };
 A.managerReplySupport = async function(id){
   const text=(($('#mgr-sup-'+id)||{}).value||'').trim(); if(!text) return;
   try { await api('POST','/support/'+id+'/reply',{text}); await reloadFinances(); render(); } catch(e){ A.err=e.message; render(); } };
