@@ -319,8 +319,8 @@ function viewAuth(){
   }
   return h;
 }
-A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); if(m==='managerForgot') refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); };
-A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); };
+A.setAuthMode = function(m){ A.authMode=m; if(m==='register'&&!A.termsText) api('GET','/terms').then(d=>{A.termsText=d.text;render();}).catch(()=>{}); A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
+A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); window.scrollTo(0,0); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); window.scrollTo(0,0); };
 async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
@@ -419,17 +419,20 @@ A.submitManagerRecovery = async function(ev){
   const newPassword = String(f.get('newPassword') || '');
   const confirmPassword = String(f.get('confirmPassword') || '');
   A.managerEmail = email;
-  if (newPassword.length < 8) { A.err='A nova senha da Gestora precisa ter pelo menos 8 caracteres.'; render(); return false; }
-  if (newPassword !== confirmPassword) { A.err='A nova senha e a repetição não são iguais. Confira e tente de novo.'; render(); return false; }
+  if (newPassword.length < 8) { A.err='A nova senha da Gestora precisa ter pelo menos 8 caracteres.'; render(); window.scrollTo(0,0); return false; }
+  if (newPassword !== confirmPassword) { A.err='A nova senha e a repetição não são iguais. Confira e tente de novo.'; render(); window.scrollTo(0,0); return false; }
+  const submitBtn = ev.target.querySelector('button[type="submit"]');
+  if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Redefinindo a senha…'; }
   try {
     await api('POST','/manager/recover-password',{email, recoverySecret:String(f.get('recoverySecret') || ''), newPassword});
     A.authMode='login';
     A.msg='Senha da Gestora redefinida. Entre agora com o mesmo e-mail e a nova senha.';
-    render();
+    render(); window.scrollTo(0,0);
   } catch(e){
+    A.msg='';
     A.err=e.message;
     if (e.status === 503) A.managerRecoveryConfigured = false;
-    render();
+    render(); window.scrollTo(0,0);
   }
   return false;
 };
