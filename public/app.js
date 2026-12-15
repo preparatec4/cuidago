@@ -747,9 +747,10 @@ function shopOrderHtml(o){
     h += paymentDeclinedHtml(o, `A.retryShopPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde. O estoque só baixa depois do pagamento confirmado.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.paymentMethod==='pix' && o.payment && o.payment.chargeId && !o.payment.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${o.payment.pixQrError ? ' Motivo: '+esc(o.payment.pixQrError) : ''} Não pague de novo e não precisa entrar no Asaas: toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkShopPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix da lojinha" src="data:image/png;base64,${pay.pixQrImage}">`;
     if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
-    if (pay.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(pay.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+    if (pay.invoiceUrl && o.paymentMethod==='card') h += `<a class="btn btn-blue" href="${esc(pay.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento com cartão</a>`;
     h += `<button class="btn btn-green" onclick="A.checkShopPayment('${o.id}')">Já paguei — conferir</button>`;
     if (!pay.chargeId) {
       if (pay.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.checkShopPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
@@ -924,9 +925,10 @@ function deliveryPayHtml(o){
     h += `<p class="muted small">${esc(asaasStatusLabel(o))}</p>` + paymentDeclinedHtml(o, `A.retryDeliveryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.paymentMethod==='pix' && o.payment && o.payment.chargeId && !o.payment.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${o.payment.pixQrError ? ' Motivo: '+esc(o.payment.pixQrError) : ''} Não pague de novo e não precisa entrar no Asaas: toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkDeliveryPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${pay.pixQrImage}">`;
     if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
-    if (pay.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(pay.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+    if (pay.invoiceUrl && o.paymentMethod==='card') h += `<a class="btn btn-blue" href="${esc(pay.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento com cartão</a>`;
     h += `<button class="btn btn-green" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei — conferir</button>`;
     if (!pay.chargeId && pay.provider!=='simulado') h += `<button class="btn btn-blue" onclick="A.retryDeliveryPayment('${o.id}','card')">💳 Pagar com cartão agora</button>
       <button class="btn btn-ghost" onclick="A.retryDeliveryPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
@@ -948,7 +950,7 @@ function deliveryPayHtml(o){
         h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Valor extra de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento.'}
         ${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}
         ${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}
-        ${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento extra</a>`:''}
+        ${o.extraPayment.invoiceUrl&&o.extraPayment.method==='card'?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento extra com cartão</a>`:''}
         <button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei o extra — conferir</button></div>`;
       }
     } else {
@@ -973,7 +975,7 @@ function deliveryOrderHtml(o, viewerRole){
     h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
     if (o.waitAuthorizationRequired) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⚠️ <b>Tempo de espera pago acabou.</b> Autorize e pague +1h agora para o motorista continuar esperando.</div>`;
     if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
-      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
+      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl&&o.extraPayment.method==='card'?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão com cartão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
       else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
     }
   }
@@ -2716,9 +2718,10 @@ function viewOrderDetail(){
     h += paymentDeclinedHtml(o, `A.retryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> O Pix só libera com a conta aprovada, prova de vida feita e chave Pix cadastrada no Asaas. Seu pedido <b>não foi cancelado</b>: pague com cartão agora para liberar o chamado, ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.paymentMethod==='pix' && o.payment && o.payment.chargeId && !o.payment.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${o.payment.pixQrError ? ' Motivo: '+esc(o.payment.pixQrError) : ''} Não pague de novo e não precisa entrar no Asaas: toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
     if (o.payment && o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
     if (o.payment && o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
-    if (o.payment && o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
+    if (o.payment && o.payment.invoiceUrl && o.paymentMethod==='card') h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento com cartão</a>`;
     h += `<p class="muted small">${esc(asaasStatusLabel(o))}</p>` + payCheckHtml(o) + payCheckButton(o);
     if (!o.payment || !o.payment.chargeId) {
       if (o.payment && o.payment.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.retryPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
@@ -2858,7 +2861,7 @@ function viewOrderDetail(){
     ${pendingTip ? `<p><b>${pendingTip.status==='declined'?'❌ Cartão NEGADO na gorjeta — tente outro cartão ou Pix.':'Gorjeta de '+BRL(pendingTip.amount)+' aguardando pagamento.'}</b></p>
       ${pendingTip.pixQrImage?`<img class="preview" alt="QR Code Pix da gorjeta" src="data:image/png;base64,${pendingTip.pixQrImage}">`:''}
       ${pendingTip.pixPayload?`<label>Pix copia e cola da gorjeta</label><textarea readonly rows="3" onclick="this.select()">${esc(pendingTip.pixPayload)}</textarea>`:''}
-      ${pendingTip.invoiceUrl?`<a class="btn btn-blue" href="${esc(pendingTip.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da gorjeta</a>`:''}
+      ${pendingTip.invoiceUrl&&pendingTip.method==='card'?`<a class="btn btn-blue" href="${esc(pendingTip.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da gorjeta com cartão</a>`:''}
       <button class="btn btn-green" onclick="A.checkTip('${o.id}','${pendingTip.id}')">Já paguei a gorjeta — conferir</button>`
     : `<div class="seg">${[10,20,50].map(v=>`<button class="${A.tipAmount===v?'on':''}" onclick="A.tipAmount=${v};render()">${BRL(v)}</button>`).join('')}</div>
     <label>Outro valor (R$)</label><input id="tip-amount" type="number" min="1" max="1000" step="0.01" placeholder="Ex.: 30" oninput="A.tipAmount=Number(this.value)||0">

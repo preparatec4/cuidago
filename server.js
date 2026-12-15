@@ -231,8 +231,25 @@ async function ensureFamilyCustomer(user) {
 // conta mae e a parte do cuidador e transferida p/ subconta dele no fim
 // do plantao (payoutCaregiver). Familia nunca ve a divisao.
 function isPixUnavailable(msg) {
-  return /pix/i.test(String(msg || '')) && /(aprovad|dispon|indispon|prova de vida|chave)/i.test(String(msg || ''));
+  return /pix/i.test(String(msg || '')) && /(aprovad|dispon|indispon|prova de vida|chave|habilit|ativ|configur|não possui|nao possui|sem chave)/i.test(String(msg || ''));
 }
+
+// QR Pix: se o Asaas recusar gerar (ex.: sem chave Pix cadastrada na conta
+// recebedora / prova de vida pendente), o erro NUNCA some em silencio:
+// fica em payment.pixQrError, a tela mostra o motivo, e o "Ja paguei -
+// conferir" tenta gerar o QR de novo (depois de cadastrar a chave, o QR
+// aparece sem precisar criar outro pedido nem pagar de novo).
+async function ensurePixQr(payment) {
+  if (!pagamentoReal() || !payment || !payment.chargeId || payment.pixPayload) return payment;
+  try {
+    const qr = await asaasRequest('GET', '/payments/' + payment.chargeId + '/pixQrCode');
+    payment.pixPayload = qr.payload || null;
+    payment.pixQrImage = qr.encodedImage || null;
+    payment.pixQrError = payment.pixPayload ? null : 'Asaas não devolveu o QR Pix desta cobrança.';
+  } catch (e) { payment.pixQrError = e.message; }
+  return payment;
+}
+
 const PIX_AGUARDANDO_MSG = 'O Pix ainda está aguardando a aprovação da conta no Asaas (conta aprovada + prova de vida + chave Pix). Você pode pagar com cartão agora, ou tentar o Pix de novo mais tarde — seu pedido não foi cancelado.';
 
 
@@ -425,13 +442,7 @@ async function createOrderCharge(order) {
     amount, invoiceUrl: charge.invoiceUrl || null, splitApplied: false,
     createdAt: Date.now(), paidAt: null, lastCheckedAt: null,
   };
-  if (payload.billingType === 'PIX') {
-    try {
-      const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
-      order.payment.pixPayload = qr.payload || null;
-      order.payment.pixQrImage = qr.encodedImage || null;
-    } catch { /* invoiceUrl continua valendo */ }
-  }
+  if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
 
@@ -468,6 +479,7 @@ async function refreshPaymentStatus(order, force) {
   if (order.payment.status === 'paid') return false;
   if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
   order.payment.lastCheckedAt = Date.now();
+  if (order.paymentMethod === 'pix' && !order.payment.pixPayload) await ensurePixQr(order.payment);
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
     const state = syncAsaasPayment(order.payment, pay);
@@ -1783,6 +1795,7 @@ async function refreshTipStatus(tip, force) {
   if (!pagamentoReal() || !tip || !tip.chargeId || tip.status === 'paid') return false;
   if (!force && tip.lastCheckedAt && Date.now() - tip.lastCheckedAt < 10000) return false;
   tip.lastCheckedAt = Date.now();
+  if (tip.method === 'pix' && !tip.pixPayload) await ensurePixQr(tip);
   try {
     const pay = await asaasRequest('GET', '/payments/' + tip.chargeId);
     const state = syncAsaasPayment(tip, pay);
@@ -2000,13 +2013,7 @@ async function createShopCharge(order, user) {
   order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
     amount: round2(order.total), invoiceUrl: charge.invoiceUrl || null,
     pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
-  if (order.paymentMethod === 'pix') {
-    try {
-      const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
-      order.payment.pixPayload = qr.payload || null;
-      order.payment.pixQrImage = qr.encodedImage || null;
-    } catch { /* invoiceUrl continua valendo */ }
-  }
+  if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
 function markShopOrderPaid(order, via) {
@@ -2078,6 +2085,7 @@ async function refreshShopPaymentStatus(order, force) {
   if (order.payment.status === 'paid') return false;
   if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
   order.payment.lastCheckedAt = Date.now();
+  if (order.paymentMethod === 'pix' && order.payment && !order.payment.pixPayload) await ensurePixQr(order.payment);
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
     const state = syncAsaasPayment(order.payment, pay);
@@ -2377,13 +2385,7 @@ async function createDeliveryCharge(order, user) {
   order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
     amount: round2(order.total), invoiceUrl: charge.invoiceUrl || null,
     pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
-  if (order.paymentMethod === 'pix') {
-    try {
-      const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
-      order.payment.pixPayload = qr.payload || null;
-      order.payment.pixQrImage = qr.encodedImage || null;
-    } catch { /* invoiceUrl continua valendo */ }
-  }
+  if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
 function markDeliveryOrderPaid(order, via) {
@@ -2447,6 +2449,7 @@ async function refreshDeliveryPaymentStatus(order, force) {
   if (order.payment.status === 'paid') return false;
   if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
   order.payment.lastCheckedAt = Date.now();
+  if (order.paymentMethod === 'pix' && order.payment && !order.payment.pixPayload) await ensurePixQr(order.payment);
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
     const state = syncAsaasPayment(order.payment, pay);
@@ -2483,10 +2486,7 @@ async function createDeliveryExtraCharge(order, user, amount, method, purpose) {
   const extra = { chargeId: charge.id, amount: round2(amount), method, purpose,
     status: 'pending', invoiceUrl: charge.invoiceUrl || null, pixPayload: null, pixQrImage: null,
     createdAt: Date.now(), paidAt: null };
-  if (method === 'pix') {
-    try { const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
-      extra.pixPayload = qr.payload || null; extra.pixQrImage = qr.encodedImage || null; } catch {}
-  }
+  if (method === 'pix') await ensurePixQr(extra);
   return extra;
 }
 function applyDeliveryExtra(order, extra) {
@@ -4932,12 +4932,7 @@ async function handleApi(req, res, pathname, body) {
           externalReference: 'tip:' + tip.id,
         });
         tip.chargeId = charge.id; tip.invoiceUrl = charge.invoiceUrl || null;
-        if (methodPay === 'pix') {
-          try {
-            const qr = await asaasRequest('GET', '/payments/' + charge.id + '/pixQrCode');
-            tip.pixPayload = qr.payload || null; tip.pixQrImage = qr.encodedImage || null;
-          } catch { /* invoiceUrl continua valendo */ }
-        }
+        if (methodPay === 'pix') await ensurePixQr(tip);
       } catch (e) {
         tip.status = 'failed';
         tip.error = isPixUnavailable(e.message) ? PIX_AGUARDANDO_MSG : ('Gorjeta não gerada: ' + e.message + ' Nada foi cobrado nem creditado. Tente de novo ou pague com cartão.');
