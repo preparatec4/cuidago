@@ -1304,6 +1304,7 @@ function orderView(order, viewer) {
     if (viewer.role === 'caregiver' && o.payment) {
       o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
     }
+    if (viewer.role === 'family' && order.familyId === viewer.id) o.shares = (db.orderShares || []).filter(x => x.orderId === order.id).slice(-10).reverse().map(shareView);
     o.tips = (db.tips || []).filter(t => t.orderId === order.id).map(t => tipView(t, viewer));
     o.geofenceState = geofenceState(order);
     // Phones are never included in order payloads.
@@ -1455,8 +1456,15 @@ function afterOrderCompleted(order) {
     }
   }
 }
+function shareValid(x) { return x && !x.revokedAt && (!x.expiresAt || x.expiresAt > Date.now()); }
 function shareForOrder(orderId, userId) {
-  return (db.orderShares || []).find(x => x.orderId === orderId && x.claimedBy === userId && !x.revokedAt) || null;
+  return (db.orderShares || []).find(x => x.orderId === orderId && x.claimedBy === userId && shareValid(x)) || null;
+}
+function shareView(x) {
+  const claimed = x.claimedBy ? findUserById(x.claimedBy) : null;
+  return { id: x.id, code: x.code, contact: x.contact || '', claimedByName: claimed ? claimed.name : null,
+    claimedAt: x.claimedAt || null, revokedAt: x.revokedAt || null, expiresAt: x.expiresAt || null,
+    createdAt: x.createdAt, valid: shareValid(x) };
 }
 function canViewOrder(order, u) {
   return u && (u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id
@@ -3135,7 +3143,7 @@ async function handleApi(req, res, pathname, body) {
       loyalty: db.settings.loyalty, referral: db.settings.referral,
       vouchers: (db.vouchers || []).filter(v => v.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
       recurrences: (db.recurrences || []).filter(r => r.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
-      sharedOrders: (db.orderShares || []).filter(x => x.claimedBy === u.id && !x.revokedAt)
+      sharedOrders: (db.orderShares || []).filter(x => x.claimedBy === u.id && shareValid(x))
         .map(x => { const o = findOrder(x.orderId); return o ? orderView(o, u) : null; }).filter(Boolean),
       supportTickets: (db.supportTickets || []).filter(t => t.userId === u.id).sort((a,b)=>b.createdAt-a.createdAt),
       insurance: db.settings.insurance,
@@ -3215,7 +3223,8 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['family']); if (!u) return;
     const code = String((body && body.code) || '').trim().toUpperCase();
     const share = (db.orderShares || []).find(x => x.code === code && !x.revokedAt);
-    if (!share) return sendErr(res, 404, 'Código de acompanhamento não encontrado.');
+    if (!share) return sendErr(res, 404, 'Código de acompanhamento não encontrado ou revogado.');
+    if (share.expiresAt && share.expiresAt <= Date.now()) return sendErr(res, 410, 'Este código de acompanhamento venceu. Peça um novo código para a família.');
     const order = findOrder(share.orderId);
     if (!order) return sendErr(res, 404, 'Plantão não encontrado.');
     if (order.familyId === u.id) return sendErr(res, 400, 'Você já é a família deste plantão.');
@@ -4470,7 +4479,7 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share|favorite|tip|tip-check))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share-revoke|share|favorite|tip|tip-check))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -4489,13 +4498,28 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && action === 'share') {
       const u = needRole(['family']); if (!u) return;
       if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família do plantão pode convidar acompanhantes.');
-      const code = 'ACOMP-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+      // Regenerar: revoga códigos ainda não usados deste pedido.
+      if (body && body.regenerate) for (const x of (db.orderShares || [])) if (x.orderId === order.id && !x.claimedBy && !x.revokedAt) x.revokedAt = Date.now();
+      let code; do { code = 'ACOMP-' + crypto.randomBytes(3).toString('hex').toUpperCase(); }
+      while ((db.orderShares || []).some(x => x.code === code && shareValid(x)));
+      const endsMs = order.endsAt ? Date.parse(order.endsAt) : NaN;
+      const expiresAt = Math.max(Date.now() + 7 * 86400000, Number.isFinite(endsMs) ? endsMs + 86400000 : 0);
       const share = { id: nextId('shr'), orderId: order.id, code,
         contact: String((body && body.contact) || '').slice(0, 120),
-        claimedBy: null, claimedAt: null, revokedAt: null, createdAt: Date.now() };
+        claimedBy: null, claimedAt: null, revokedAt: null, expiresAt, createdAt: Date.now() };
       db.orderShares.push(share);
       await saveDb();
-      return sendJson(res, 201, { code, note: 'Passe este código para o outro filho/familiar. Ele entra como família no app e usa Acompanhar plantão. Ele vê localização, relatório e sinais, mas não cancela nem paga.' });
+      return sendJson(res, 201, { share: shareView(share), code, expiresAt,
+        note: 'Envie este código para o outro filho/familiar. Ele entra como família no app e usa Acompanhar plantão. Ele só vê localização, relatório e sinais vitais — não cancela nem paga.' });
+    }
+    if (method === 'POST' && action === 'share-revoke') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família do plantão pode revogar acompanhantes.');
+      const share = (db.orderShares || []).find(x => x.id === (body && body.shareId) && x.orderId === order.id);
+      if (!share) return sendErr(res, 404, 'Código não encontrado.');
+      share.revokedAt = Date.now();
+      await saveDb();
+      return sendJson(res, 200, { ok: true, order: orderView(order, u), note: 'Código revogado. Quem tinha esse código não acompanha mais este plantão.' });
     }
     if (method === 'POST' && action === 'favorite') {
       const u = needRole(['family']); if (!u) return;

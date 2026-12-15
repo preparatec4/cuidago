@@ -42,7 +42,7 @@ const A = {
   managerRecoveryConfigured: null, // null = ainda conferindo; true/false vem de /manager/status
   managerEmailHint: '', // dica mascarada (ex.: p***@gmail.com) de /manager/status
   managerEmail: '',
-  payStatus: null, // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
+  payStatus: null, shareResult: null, pendingShareCode: '', // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
 };
@@ -1507,7 +1507,7 @@ function familyExtrasHtml(){
   }
   h += `<div class="card"><h3>👀 Acompanhar plantão de um familiar</h3>
     <p class="small muted">Recebeu um código de outro filho/familiar? Digite aqui para ver localização, relatório e sinais vitais (sem cancelar nem pagar).</p>
-    <div class="row"><input id="share-code" placeholder="ACOMP-XXXXXX" style="margin:0"><button class="btn btn-blue" style="width:auto;margin:0" onclick="A.claimShare()">Acompanhar</button></div></div>`;
+    <div class="row"><input id="share-code" placeholder="ACOMP-XXXXXX" style="margin:0" value="${esc(A.pendingShareCode||'')}"><button class="btn btn-blue" style="width:auto;margin:0" onclick="A.claimShare()">Acompanhar</button></div></div>`;
   if (x.referral && x.referral.enabled) h += `<div class="card"><h3>🎉 Indique e ganhe</h3>
     <p class="small">Seu código: <b style="font-size:18px">${esc(x.referralCode||'')}</b><br>
     <span class="muted">Quem você indicar ganha desconto no primeiro plantão e, quando ela concluir, você ganha crédito no app.</span></p>
@@ -2723,13 +2723,24 @@ function viewOrderDetail(){
     if (o.vitals && o.vitals.length) h += `<div class="card"><h3>Sinais vitais (ao vivo)</h3>` + o.vitals.map(v=>`<div class="kv"><span>${dt(v.at)}</span><span>PA ${esc(v.pressao||'—')} · FC ${esc(v.freqCardiaca||'—')} · T ${esc(v.temperatura||'—')}°C · Sat ${esc(v.saturacao||'—')}%</span></div>`).join('') + `</div>`;
     if (o.report) h += `<div class="card"><h3>Relatório</h3><p>${esc(o.report.descricao||'')}</p><p class="small muted">Medicação: ${esc(o.report.medicacao||'—')} · Alimentação: ${esc(o.report.alimentacao||'—')} · Higiene: ${esc(o.report.higiene||'—')} · Humor/sono: ${esc(o.report.humorSono||'—')} · Ocorrências: ${esc(o.report.ocorrencias||'—')}</p></div>`;
   }
-  if (isFamily && !o.readOnlyShare && o.caregiverId) {
-    h += `<div class="card"><h3>⭐ Favorito e acompanhamento</h3>
-    <button class="btn btn-blue btn-sm" onclick="A.favoriteFromOrder('${o.id}')">⭐ Favoritar ${esc((o.caregiverName||'cuidador').split(' ')[0])} para pedir de novo</button>
-    <label>Convidar outro filho/familiar para acompanhar (e-mail ou telefone, só para você lembrar)</label>
+  if (isFamily && !o.readOnlyShare) {
+    const shares = o.shares || [];
+    const sr = (A.shareResult && A.shareResult.orderId===o.id) ? A.shareResult : null;
+    h += `<div class="card"><h3>👀 Acompanhamento da família</h3>
+    <p class="muted small">Gere um código e envie para outro filho/familiar acompanhar este plantão. Quem entra com o código <b>só vê</b> localização, relatório e sinais vitais — não cancela, não paga e não muda nada.</p>
+    ${o.caregiverId ? `<button class="btn btn-blue btn-sm" onclick="A.favoriteFromOrder('${o.id}')">⭐ Favoritar ${esc((o.caregiverName||'cuidador').split(' ')[0])} para pedir de novo</button>` : ''}
+    <label>Para quem é? (só para você lembrar, opcional)</label>
     <input id="share-contact" placeholder="Ex.: minha filha Ana">
-    <button class="btn btn-ghost btn-sm" onclick="A.shareOrder('${o.id}')">Gerar código de acompanhamento</button>
-    <div id="share-result"></div></div>`;
+    <button class="btn btn-green" onclick="A.shareOrder('${o.id}')">${shares.some(x=>x.valid&&!x.claimedByName)?'Gerar novo código':'Gerar código de acompanhamento'}</button>
+    ${sr ? `<div class="ok"><p>Código: <b style="font-size:24px;letter-spacing:1px">${esc(sr.code)}</b></p>
+      <p class="small">Válido até <b>${dt(sr.expiresAt)}</b>. Copie e envie pelo WhatsApp:</p>
+      <textarea readonly rows="4" onclick="this.select()">${esc(sr.message)}</textarea>
+      <button class="btn btn-blue btn-sm" onclick="A.copyText('${esc(sr.code)}')">📋 Copiar código</button>
+      <button class="btn btn-ghost btn-sm" onclick="A.copyShareMessage('${o.id}')">📋 Copiar mensagem pronta</button>
+      <a class="btn btn-green btn-sm" style="display:block;text-align:center;text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(sr.message)}" target="_blank" rel="noopener">💬 Enviar pelo WhatsApp</a>
+      <button class="btn btn-ghost btn-sm" onclick="A.nativeShare('${o.id}')">Compartilhar…</button></div>` : ''}
+    ${shares.length ? `<h4>Códigos deste plantão</h4>` + shares.map(x=>`<div class="kv"><span><b>${esc(x.code)}</b>${x.contact?' · '+esc(x.contact):''}<br><span class="small muted">${x.revokedAt?'revogado':x.claimedByName?'usado por '+esc(x.claimedByName):x.valid?'aguardando uso':'vencido'}${x.expiresAt?' · válido até '+dt(x.expiresAt):''}</span></span>${x.valid?`<button class="btn btn-red btn-sm" style="width:auto" onclick="A.revokeShare('${o.id}','${x.id}')">Revogar</button>`:''}</div>`).join('') : ''}
+    </div>`;
   }
   if (o.readOnlyShare) h += `<div class="cert-banner ok">👀 Você está acompanhando este plantão: vê localização, relatório e sinais vitais. Cancelar e pagar é só com a família que pediu.</div>`;
   if (o.insurance && o.insurance.enabled && o.insurance.text) h += `<div class="cert-banner ok">🛡️ ${esc(o.insurance.text)}</div>`;
@@ -2789,9 +2800,30 @@ A.favoriteFromOrder = async function(id){
 };
 A.shareOrder = async function(id){
   const contact=(($('#share-contact')||{}).value||'').trim();
-  try { const r=await api('POST','/orders/'+id+'/share',{contact});
-    const box=document.getElementById('share-result');
-    if (box) box.innerHTML='<div class="ok">Código: <b style="font-size:20px">'+esc(r.code)+'</b><br><span class="small">'+esc(r.note)+'</span></div>';
+  try { const r=await api('POST','/orders/'+id+'/share',{contact, regenerate:true});
+    const link=location.origin+'/?acomp='+encodeURIComponent(r.code);
+    const message='Oi! Você pode acompanhar o plantão do CuidaGo comigo.\n\nCódigo: '+r.code+'\n\nAbra o app: '+link+'\nEntre como família e toque em Acompanhar plantão, colando esse código. Você só vê localização, relatório e sinais vitais.';
+    A.shareResult={orderId:id, code:r.code, expiresAt:r.expiresAt, message};
+    A.currentOrder=await api('GET','/orders/'+id);
+    A.msg='Código gerado! Copie ou envie pelo WhatsApp.'; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.copyShareMessage = async function(id){
+  const sr=A.shareResult; if(!sr||sr.orderId!==id) return;
+  try { await navigator.clipboard.writeText(sr.message); A.msg='Mensagem pronta copiada — cole no WhatsApp.'; }
+  catch(e){ A.msg='Selecione o texto da mensagem e copie.'; }
+  render();
+};
+A.nativeShare = async function(id){
+  const sr=A.shareResult; if(!sr||sr.orderId!==id) return;
+  if (navigator.share) { try { await navigator.share({title:'Acompanhar plantão CuidaGo', text:sr.message}); } catch(e){} }
+  else A.copyShareMessage(id);
+};
+A.revokeShare = async function(id, shareId){
+  if(!confirm('Revogar este código? Quem já entrou com ele deixa de acompanhar este plantão.')) return;
+  try { const r=await api('POST','/orders/'+id+'/share-revoke',{shareId});
+    A.currentOrder=r.order; if(A.shareResult&&A.shareResult.orderId===id) A.shareResult=null;
+    A.msg=r.note; render();
   } catch(e){ A.err=e.message; render(); }
 };
 A.checkPayment = async function(id){
@@ -3961,8 +3993,11 @@ if ('serviceWorker' in navigator) {
 }
 function handleDeepLink(){
   try {
-    const abrir = new URLSearchParams(location.search).get('abrir');
-    if (!abrir) return;
+    const params = new URLSearchParams(location.search);
+    const acomp = params.get('acomp');
+    if (acomp) { A.pendingShareCode = acomp.trim().toUpperCase(); A.msg='Código de acompanhamento recebido: '+A.pendingShareCode+'. Entre como família e toque em Acompanhar.'; }
+    const abrir = params.get('abrir');
+    if (!abrir) { if (acomp) history.replaceState(null,'',location.pathname); return; }
     history.replaceState(null,'',location.pathname);
     if (!A.user) return;
     if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; }
