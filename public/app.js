@@ -2054,7 +2054,7 @@ function viewTutorial(){
   <h2>Alertas e emergência</h2>
   <div class="card">
     <p>🔔 Na tela <b>Início</b>, ative os <b>alertas fora do app</b> para receber aviso no celular mesmo com o app fechado.</p>
-    <p>🚨 Durante o plantão, se acontecer uma emergência, a cuidadora aperta o <b>SOS Família</b> e seu celular toca o alarme com a tela vermelha. Risco de vida: ligue <b>192 (SAMU)</b>.</p>
+    <p>🚨 Desde que o cuidador aceita o plantão e durante todo o plantão, mesmo fora da casa, se acontecer uma emergência ele aperta o <b>SOS Família</b> e seu celular toca o alarme com a tela vermelha. Risco de vida: ligue <b>192 (SAMU)</b>.</p>
     <p>💬 Toda conversa com a cuidadora passa pelo app, na aba <b>Mensagens</b> — não compartilhamos telefone de ninguém.</p>
   </div>
   <button class="btn btn-red" onclick="A.goTab('order')">Pedir cuidador agora</button>`;
@@ -2186,9 +2186,7 @@ function activeShiftPanelHtml(){
     <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : (o.hospital ? o.hospital.name||'' : ''))}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="emergency-row">
       <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
-      ${arrived
-        ? `<button type="button" class="btn-emergency btn-sos" onclick="A.openOrderAt('${o.id}','sos-box')">🚨 SOS Família<span>avisar a família</span></button>`
-        : `<button type="button" class="btn-emergency btn-sos" disabled style="opacity:.55">🚨 SOS Família<span>libera ao chegar</span></button>`}
+      <button type="button" class="btn-emergency btn-sos" onclick="A.openOrderAt('${o.id}','sos-box')">🚨 SOS Família<span>liberado a qualquer momento</span></button>
     </div>
     <h3 style="margin:8px 0 4px">Atividades do plantão</h3>
     <div class="activity-grid">
@@ -2757,9 +2755,9 @@ function viewOrderDetail(){
   }
   // caregiver actions
   if (isCaregiver && active) {
-    if (['arrived','in_progress'].includes(o.status)) h += `<div class="emergency-row">
+    h += `<div class="emergency-row">
       <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
-      <button type="button" class="btn-emergency btn-sos" onclick="document.getElementById('sos-box').scrollIntoView({behavior:'smooth',block:'center'})">🚨 SOS Família<span>avisar a família</span></button>
+      <button type="button" class="btn-emergency btn-sos" onclick="document.getElementById('sos-box').scrollIntoView({behavior:'smooth',block:'center'})">🚨 SOS Família<span>liberado a qualquer momento</span></button>
     </div>`;
     if (o.status === 'accepted') {
       h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço — sua posição é compartilhada com a família no mapa. Chegada e início só na casa ou a até 300 m (GPS).</p>
@@ -2797,7 +2795,7 @@ function viewOrderDetail(){
       <label>Ocorrências</label><input id="r-ocor" placeholder="Algo fora do normal?">
       <button class="btn btn-blue" onclick="A.sendReport('${o.id}')">Enviar relatório</button></div>`;
     }
-    if (['arrived','in_progress'].includes(o.status)) h += `<div class="card red" id="sos-box"><h3>🚨 SOS Família</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone.</p>
+    h += `<div class="card red" id="sos-box"><h3>🚨 SOS Família — liberado a qualquer momento</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone. O SOS fica liberado desde que você aceita o plantão e durante todo o plantão, mesmo se precisar sair da casa para comprar alguma coisa.</p>
     <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosType='${t}';render()">${l}</button>`).join('')}</div>
     <label>O que ocorreu? Descreva para a família${(A.sosType==='outro')?' (obrigatório)':''}</label><input id="sos-desc" placeholder="Ex.: caiu no banheiro, está consciente, sem sangramento">
     <button class="btn btn-red" onclick="A.sendSos('${o.id}')">🚨 Enviar SOS para a família</button>

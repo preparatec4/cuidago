@@ -5264,7 +5264,7 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && action === 'sos') {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
-      if (!['arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'SOS disponível após chegar ao local ou durante o plantão');
+      if (!['accepted','arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'SOS disponível a qualquer momento após aceitar o plantão e durante todo o plantão');
       const types = { queda:'Queda', falta_de_ar:'Falta de ar', mal_estar:'Mal-estar', sangramento:'Sangramento', outro:'Outro' };
       const type = body && body.type;
       if (!types[type]) return sendErr(res, 400, 'escolha o tipo de emergência');
