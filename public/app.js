@@ -42,7 +42,7 @@ const A = {
   managerRecoveryConfigured: null, // null = ainda conferindo; true/false vem de /manager/status
   managerEmailHint: '', // dica mascarada (ex.: p***@gmail.com) de /manager/status
   managerEmail: '',
-  payStatus: null, shareResult: null, pendingShareCode: '', // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
+  payStatus: null, lastSavedCardRefreshAt: 0, shareResult: null, pendingShareCode: '', // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
 };
@@ -175,6 +175,29 @@ async function api(method, path, body){
   return data;
 }
 function saveToken(t){ A.token = t; if (t) localStorage.setItem('cuidago_token', t); else localStorage.removeItem('cuidago_token'); }
+function savedCardFromUser(){
+  const c=A.user&&A.user.savedCard;
+  return c&&(c.hasSavedCard||c.last4||c.savedAt||c.brand)?c:null;
+}
+function legacyDeviceCard(){
+  try { const c=JSON.parse(localStorage.getItem('cuidago_card')||'null'); return c&&c.last4?c:null; } catch(e){ return null; }
+}
+async function refreshSavedCard(force){
+  if(!A.token||!A.user) return false;
+  const now=Date.now();
+  if(!force&&now-(A.lastSavedCardRefreshAt||0)<15000) return false;
+  A.lastSavedCardRefreshAt=now;
+  try{
+    const me=await api('GET','/me');
+    const fresh=me.user||me;
+    if(!fresh||fresh.id!==A.user.id) return false;
+    const before=JSON.stringify(A.user.savedCard||null);
+    A.user.savedCard=fresh.savedCard||null;
+    const changed=before!==JSON.stringify(A.user.savedCard||null);
+    if(changed&&!isEditing()) render();
+    return changed;
+  }catch(e){ return false; }
+}
 
 /* ---------- app shell ---------- */
 function setTabbar(){
@@ -195,7 +218,7 @@ function setTabbar(){
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
-A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); if (tab==='monitoring') A.refreshMonitoring(true); };
+A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); refreshSavedCard(true); if (tab==='monitoring') A.refreshMonitoring(true); };
 A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
@@ -516,6 +539,7 @@ A.submitManagerRecovery = async function(ev){
 
 /* ---------- common loads / polling ---------- */
 async function loadCommon(){
+  await refreshSavedCard(true);
   try { A.settings = await api('GET','/settings'); } catch(e){}
   try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
   if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){} try { A.wallet = await api('GET','/wallet'); } catch(e){} try { A.extras = await api('GET','/family/extras'); } catch(e){} try { A.shop = await api('GET','/shop'); } catch(e){} try { A.delivery = await api('GET','/delivery'); } catch(e){} }
@@ -561,6 +585,7 @@ function isEditing(){
 }
 async function pollOnce(){
   if (!A.user || !A.token) return;
+  refreshSavedCard(false);
   try {
     if (A.user.role === 'caregiver') {
       const avail = await api('GET','/orders/available');
@@ -1525,7 +1550,7 @@ function paymentResultBanner(payment, label){
   if (payment.asaasStatus==='AWAITING_RISK_ANALYSIS') return `<div role="status" style="background:#b45309;color:#fff;border-radius:12px;padding:14px 16px;margin:0 0 14px;font-size:17px;font-weight:800">⏳ Cartão em análise — toque em “Já paguei — conferir”</div>`;
   return '';
 }
-function savedCardLabel(c){ return c ? `${esc(c.brand||'Cartão')} •••• ${esc(c.last4||'')}` : ''; }
+function savedCardLabel(c){ return c ? `${esc(c.brand||'Cartão salvo')}${c.last4?' •••• '+esc(c.last4):''}` : ''; }
 function cardFieldsHtml(prefix){
   const u=A.user||{};
   return `<label>Número do cartão</label>
@@ -1544,13 +1569,15 @@ function cardFieldsHtml(prefix){
 }
 function cardFormHtml(prefix, kind, id, amount, tipId){
   const u=A.user||{};
-  const saved=u.savedCard&&u.savedCard.last4?u.savedCard:null;
+  const saved=savedCardFromUser();
   const maxInst=Math.max(1,Math.min(12,Math.floor(Number(amount||0)/5)||1));
   const inst=Array.from({length:maxInst},(_,i)=>i+1).map(n=>`<option value="${n}">${n}x de ${BRL(Number(amount||0)/n)}${n===1?' (à vista)':''}</option>`).join('');
   const tipArg=tipId?`,'${tipId}'`:'';
   let h=`<div class="card" style="border:2px solid #2563eb;margin:12px 0">
     <h3 style="margin-top:0">💳 Pagar com cartão — ${BRL(amount)}</h3>
     <p class="small muted">Resultado na hora: <b style="color:#15803d">tarja verde = liberado</b>, <b style="color:#b91c1c">tarja vermelha = negado</b>.</p>`;
+  const legacy=!saved?legacyDeviceCard():null;
+  if(legacy) h+=`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400">💳 Encontrei o cartão antigo final <b>${esc(legacy.last4)}</b> neste aparelho, mas ele era só uma demonstração e <b>não tinha token para cobrar</b>. Preencha uma última vez abaixo com “Salvar este cartão” marcado; depois disso fica um toque, sem formulário.</div>`;
   if(saved){
     h+=`<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:14px;margin:10px 0">
       <div style="font-size:18px;font-weight:800">💳 ${savedCardLabel(saved)}</div>
@@ -1577,7 +1604,7 @@ async function afterCardPayment(prefix, kind, r){
   if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
   if (kind==='shop') await reloadShop();
   if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
-  if (r.result==='declined') A.err=r.message; else A.msg=r.message;
+  if (r.result==='declined') A.err=r.message+(r.savedCardError?' '+r.savedCardError:''); else A.msg=r.message+(r.savedCardError?' '+r.savedCardError:'');
   render(); window.scrollTo({top:0,behavior:'smooth'});
 }
 A.paySavedCard = async function(prefix, kind, id, tipId){
@@ -1613,16 +1640,18 @@ A.payCard = async function(prefix, kind, id, tipId){
 };
 
 function savedCardAccountHtml(){
-  const c=A.user&&A.user.savedCard&&A.user.savedCard.last4?A.user.savedCard:null;
+  const c=savedCardFromUser();
+  const legacy=!c?legacyDeviceCard():null;
   return `<div class="card"><h3>💳 Cartão salvo para pagar com um toque</h3>
   ${c?`<p style="font-size:18px;font-weight:800">${savedCardLabel(c)}</p>
   <p class="small muted">Nas próximas compras, o CuidaGo mostra este cartão e você só toca em pagar — sem digitar número, validade ou CVV de novo.</p>
-  <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button>
-  <h4>Trocar de cartão</h4>`:'<p class="muted small">Nenhum cartão salvo. Cadastre uma vez e depois pague com um toque, igual Uber e 99.</p>'}
+  <div class="row" style="gap:8px"><button class="btn btn-ghost btn-sm" onclick="document.getElementById('acc-card-swap').style.display='block';this.style.display='none'">Trocar de cartão</button>
+  <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button></div>
+  <div id="acc-card-swap" style="display:none"><h4>Trocar de cartão</h4>`:(legacy?`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400">💳 O cartão antigo final <b>${esc(legacy.last4)}</b> estava só neste aparelho, sem token para cobrar. Ative uma última vez abaixo; depois fica um toque, sem formulário.</div>`:'<p class="muted small">Nenhum cartão salvo. Cadastre uma vez e depois pague com um toque, igual Uber e 99.</p>')}
   ${cardFieldsHtml('acc-card')}
   <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="acc-card-consent" type="checkbox" checked style="width:auto;margin-top:3px">
     <span><b>Autorizo salvar este cartão</b><br><span class="small muted">O Asaas guarda um token seguro; o CuidaGo não guarda número nem CVV. Posso remover quando quiser.</span></span></label>
-  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':'Salvar cartão'}</button></div>`;
+  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':'Salvar cartão'}</button>${c?'</div>':''}</div>`;
 }
 A.saveCardAccount = async function(){
   const prefix='acc-card';
@@ -1806,7 +1835,7 @@ function orderCard(o, clickable){
   </div>`;
 }
 A.openOrder = async function(id){
-  try { A.currentOrder = await api('GET','/orders/'+id); A.screen='order'; render(); }
+  try { await refreshSavedCard(true); A.currentOrder = await api('GET','/orders/'+id); A.screen='order'; render(); }
   catch(e){ A.err = e.message; render(); }
 };
 A.openOrderAt = async function(id, anchor){

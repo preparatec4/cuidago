@@ -549,7 +549,7 @@ function ensureDeclinedPayment(ctx, reason, last4) {
 
 function savedCardMeta(user) {
   const c = user && user.savedCard;
-  return c && c.token ? { brand: c.brand || 'Cartão', last4: c.last4 || null, savedAt: c.savedAt || null } : null;
+  return c && c.token ? { hasSavedCard: true, brand: c.brand || 'Cartão salvo', last4: c.last4 || null, savedAt: c.savedAt || null } : null;
 }
 async function tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge) {
   let token = charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken));
@@ -564,7 +564,7 @@ async function tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge) {
     last4 = onlyDigits(r.creditCardNumber).slice(-4) || last4;
   }
   if (!token) throw new Error('Asaas não retornou o token do cartão.');
-  user.savedCard = { token, brand: brand || 'Cartão', last4, savedAt: Date.now(), consentAt: Date.now() };
+  user.savedCard = { token, customerId: customer || null, brand: brand || 'Cartão salvo', last4, savedAt: Date.now(), consentAt: Date.now() };
   return savedCardMeta(user);
 }
 async function processCardCheckout(ctx, user, body, remoteIp) {
@@ -605,18 +605,33 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard };
   }
   const customer = await ensureFamilyCustomer(user);
+  if (useSavedCard && user.savedCard.customerId && user.savedCard.customerId !== customer) {
+    throw Object.assign(new Error('O cartão salvo pertence a outro cadastro de cliente no Asaas. Remova e salve o cartão novamente nesta conta.'), { statusCode: 409 });
+  }
+  let savedCard = savedCardMeta(user);
+  let savedCardError = null;
+  let tokenizedNow = false;
+  if (!useSavedCard && body && body.saveCard) {
+    try {
+      savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, null);
+      tokenizedNow = true;
+    } catch (e) {
+      savedCardError = '⚠️ O pagamento foi processado, mas o Asaas não salvou o cartão para um toque: ' + e.message;
+    }
+  }
+  const payWithToken = useSavedCard || tokenizedNow;
   const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   let charge;
   try {
     if (parsed.installments === 1 && oldChargeId && ctx.method === 'card') {
       charge = await asaasRequest('POST', '/payments/' + oldChargeId + '/payWithCreditCard',
-        useSavedCard ? { creditCardToken: user.savedCard.token, remoteIp }
+        payWithToken ? { creditCardToken: user.savedCard.token, remoteIp }
           : { creditCard: parsed.creditCard, creditCardHolderInfo: parsed.creditCardHolderInfo, remoteIp },
         null, 65000);
     } else {
       const payload = { customer, billingType: 'CREDIT_CARD', dueDate: due,
         description: ctx.description, externalReference: ctx.externalReference, remoteIp };
-      if (useSavedCard) payload.creditCardToken = user.savedCard.token;
+      if (payWithToken) payload.creditCardToken = user.savedCard.token;
       else { payload.creditCard = parsed.creditCard; payload.creditCardHolderInfo = parsed.creditCardHolderInfo; }
       if (parsed.installments > 1) { payload.installmentCount = parsed.installments; payload.totalValue = ctx.amount; }
       else payload.value = ctx.amount;
@@ -626,7 +641,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     const msg = String(e.message || '');
     if (/não autorizada|nao autorizada|recusad|negad|invalid_creditcard|cartão de crédito inválido|cartao de credito invalido/i.test(msg) || e.asaasCode === 'invalid_creditCard') {
       ensureDeclinedPayment(ctx, 'Cartão negado pelo banco/operadora. Confira limite e dados ou tente outro cartão ou Pix.', parsed.last4);
-      return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.' };
+      return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError };
     }
     throw Object.assign(new Error('Não foi possível processar o cartão agora: ' + msg + ' Confira em “Já paguei — conferir” antes de tentar de novo para não duplicar.'), { statusCode: 502 });
   }
@@ -643,18 +658,16 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   if (oldChargeId && charge.id && oldChargeId !== charge.id) {
     try { await asaasRequest('DELETE', '/payments/' + oldChargeId); } catch { /* cobrança antiga não paga expira */ }
   }
-  let savedCard = savedCardMeta(user);
-  if (!useSavedCard && body && body.saveCard && state !== 'declined') {
-    try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); }
-    catch { /* pagamento vale mesmo se salvar falhar; pessoa pode cadastrar na Conta */ }
+  if (!savedCard && charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken))) {
+    try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); } catch {}
   }
-  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard }; }
-  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard }; }
+  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard, savedCardError }; }
+  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError }; }
   if (state === 'risk_analysis') {
     if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
-    return { result: 'risk_analysis', savedCard, message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
+    return { result: 'risk_analysis', savedCard, savedCardError, message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
   }
-  return { result: 'pending', savedCard, message: '⏳ Pagamento enviado ao Asaas. Toque em “Já paguei — conferir” para ver se liberou ou foi negado.' };
+  return { result: 'pending', savedCard, savedCardError, message: '⏳ Pagamento enviado ao Asaas. Toque em “Já paguei — conferir” para ver se liberou ou foi negado.' };
 }
 
 async function createOrderCharge(order) {
@@ -1180,7 +1193,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
     rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
   }
   if (!includeBackgroundCheck) delete rest.lastLocation;
-  if (rest.savedCard) { const { token, ...cardMeta } = rest.savedCard; rest.savedCard = cardMeta; }
+  if (rest.savedCard) { const { token, customerId, ...cardMeta } = rest.savedCard; rest.savedCard = { hasSavedCard: !!token, ...cardMeta }; if (!token) rest.savedCard = null; }
   delete rest.asaasCustomerId;
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
