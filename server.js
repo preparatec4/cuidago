@@ -235,6 +235,84 @@ function isPixUnavailable(msg) {
 }
 const PIX_AGUARDANDO_MSG = 'O Pix ainda está aguardando a aprovação da conta no Asaas (conta aprovada + prova de vida + chave Pix). Você pode pagar com cartão agora, ou tentar o Pix de novo mais tarde — seu pedido não foi cancelado.';
 
+
+// Antecipacao automatica Asaas (Bruno 2026-12-14): toda cobranca de CARTAO
+// confirmada solicita antecipacao p/ o dinheiro cair em ate 2 dias uteis
+// (sem antecipar, cartao so libera em D+32). A taxa da antecipacao sai da
+// conta mae (parte da Gestora/Bruno): o cuidador recebe o valor CHEIO dele.
+// Antecipacao depende de analise do Asaas: falha/negativa fica registrada e
+// visivel na Gestora, nunca some nem vira promessa indevida.
+let anticipationConfigCheckedAt = 0;
+async function ensureAutomaticAnticipation(force) {
+  if (!pagamentoReal()) return null;
+  if (!force && Date.now() - anticipationConfigCheckedAt < 6 * 3600000) {
+    return db && db.settings ? db.settings.asaasAnticipation || null : null;
+  }
+  anticipationConfigCheckedAt = Date.now();
+  try {
+    const r = await asaasRequest('PUT', '/anticipations/configurations', { creditCardAutomaticEnabled: true });
+    const cfg = { enabled: r.creditCardAutomaticEnabled !== false, checkedAt: Date.now(), error: null };
+    if (db && db.settings) { db.settings.asaasAnticipation = cfg; saveDb(); }
+    return cfg;
+  } catch (e) {
+    const cfg = { enabled: false, checkedAt: Date.now(), error: e.message };
+    if (db && db.settings) { db.settings.asaasAnticipation = cfg; saveDb(); }
+    return cfg;
+  }
+}
+function anticipationFeeOf(obj, gross) {
+  if (!obj) return null;
+  for (const k of ['anticipationFee', 'fee', 'totalFee', 'feeValue']) {
+    if (obj[k] != null && isFinite(Number(obj[k]))) return round2(Number(obj[k]));
+  }
+  if (gross > 0 && obj.netValue != null && isFinite(Number(obj.netValue))) {
+    return round2(Math.max(0, gross - Number(obj.netValue)));
+  }
+  return null;
+}
+// Solicita antecipacao de uma cobranca de cartao ja confirmada. Idempotente:
+// payment.anticipation guarda status/fee/erro p/ Gestora e carteira.
+async function requestCardAnticipation(payment, method) {
+  if (!pagamentoReal() || !payment || !payment.chargeId) return null;
+  const isCard = method === 'card' || payment.asaasBillingType === 'CREDIT_CARD';
+  if (!isCard) return null;
+  if (payment.anticipation && ['requested','credited','denied','documentation_required'].includes(payment.anticipation.status)) {
+    return payment.anticipation;
+  }
+  payment.anticipation = { status: 'requesting', requestedAt: Date.now(), fee: null, feePayer: 'gestora', error: null };
+  try {
+    await ensureAutomaticAnticipation();
+    let sim = null;
+    try { sim = await asaasRequest('POST', '/anticipations/simulate', { payment: payment.chargeId }); } catch (e) { sim = { simulateError: e.message }; }
+    if (sim && sim.isDocumentationRequired) {
+      payment.anticipation = { status: 'documentation_required', requestedAt: Date.now(),
+        fee: anticipationFeeOf(sim, payment.amount), feePayer: 'gestora',
+        error: 'Asaas pede documentação (nota fiscal/contrato) para antecipar esta cobrança. Gestora precisa enviar no Asaas.' };
+      return payment.anticipation;
+    }
+    const ant = await asaasRequest('POST', '/anticipations', { payment: payment.chargeId });
+    payment.anticipation = {
+      status: /credit/i.test(String(ant.status || '')) ? 'credited' : 'requested',
+      id: ant.id || null, requestedAt: Date.now(),
+      fee: anticipationFeeOf(ant, payment.amount) != null ? anticipationFeeOf(ant, payment.amount) : anticipationFeeOf(sim, payment.amount),
+      feePayer: 'gestora', error: null,
+      estimatedCreditDays: 2,
+    };
+    if (payment.anticipation.status === 'credited') payment.anticipation.creditedAt = Date.now();
+  } catch (e) {
+    payment.anticipation = { status: 'failed', requestedAt: Date.now(), fee: null, feePayer: 'gestora',
+      error: 'Antecipação não aprovada/solicitada no Asaas: ' + e.message };
+  }
+  return payment.anticipation;
+}
+function cardMoneyReleased(payment, method) {
+  // Pix libera na hora. Cartao so quando antecipacao creditada (ou sem
+  // provedor real). Sem isso, repasse fica "a receber" (ate 2 dias uteis).
+  if (!pagamentoReal()) return true;
+  if (method !== 'card') return true;
+  return !!(payment && payment.anticipation && payment.anticipation.status === 'credited');
+}
+
 async function createOrderCharge(order) {
   if (!pagamentoReal() || (order.payment && order.payment.chargeId)) return order.payment || null;
   const family = findUserById(order.familyId);
@@ -274,6 +352,7 @@ function markOrderPaid(order, via) {
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
+  requestCardAnticipation(order.payment, order.paymentMethod).then(() => saveDb()).catch(() => {});
   if (order.status === 'awaiting_payment') {
     order.status = 'pending';
     order.dispatchedAt = Date.now();
@@ -417,10 +496,19 @@ function expireOrders() {
 // Split pos-plantao: transfere a parte do cuidador da conta mae p/ subconta
 // dele (transferencia interna Asaas por walletId). Falha nao some: fica
 // registrado e a entrada da carteira fica pendente p/ Gestora resolver.
-async function payoutCaregiver(order, amount, kind) {
+async function payoutCaregiver(order, amount, kind, paymentOverride) {
   const now = Date.now();
   let status = 'available', transferId = null, error = null;
-  if (pagamentoReal() && amount > 0) {
+  const payObj = paymentOverride || order.payment;
+  const payMethod = paymentOverride ? paymentOverride.method : order.paymentMethod;
+  if (pagamentoReal() && amount > 0 && payMethod === 'card' && !cardMoneyReleased(payObj, 'card')) {
+    // Cartao ainda nao liberado: fica "a receber" (antecipacao ate 2 dias
+    // uteis). Valor CHEIO do cuidador; taxa da antecipacao e da Gestora.
+    status = 'pending';
+    error = payObj && payObj.anticipation && payObj.anticipation.error
+      ? payObj.anticipation.error
+      : 'Pagamento em cartão: a receber em até 2 dias úteis (antecipação Asaas solicitada).';
+  } else if (pagamentoReal() && amount > 0) {
     try {
       const cg = findUserById(order.caregiverId);
       const sub = cg ? await ensureCaregiverSubaccount(cg) : null;
@@ -429,16 +517,21 @@ async function payoutCaregiver(order, amount, kind) {
       transferId = t.id || null;
     } catch (e) { status = 'pending'; error = e.message; }
   }
-  const entry = { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: round2(amount), status, kind: kind || 'shift', paymentMethod: order.paymentMethod || null, transferId, payoutError: error, createdAt: now };
+  const entry = { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: round2(amount), status, kind: kind || 'shift', paymentMethod: payMethod || null, chargeId: payObj ? payObj.chargeId || null : null, transferId, payoutError: error, createdAt: now };
   db.walletEntries.push(entry);
   return entry;
 }
 
-async function payoutToUser(userId, amount, kind, refId, description, paymentMethod) {
+async function payoutToUser(userId, amount, kind, refId, description, paymentMethod, paymentObj) {
   amount = round2(amount);
   if (!(amount > 0)) return null;
   let status = 'available', transferId = null, error = null;
-  if (pagamentoReal()) {
+  if (pagamentoReal() && paymentMethod === 'card' && paymentObj && !cardMoneyReleased(paymentObj, 'card')) {
+    status = 'pending';
+    error = paymentObj.anticipation && paymentObj.anticipation.error
+      ? paymentObj.anticipation.error
+      : 'Pagamento em cartão: a receber em até 2 dias úteis (antecipação Asaas solicitada).';
+  } else if (pagamentoReal()) {
     try {
       const target = findUserById(userId);
       const sub = target ? await ensureCaregiverSubaccount(target) : null;
@@ -447,10 +540,38 @@ async function payoutToUser(userId, amount, kind, refId, description, paymentMet
       transferId = t.id || null;
     } catch (e) { status = 'pending'; error = e.message; }
   }
-  const entry = { id: nextId('w'), userId, orderId: null, deliveryOrderId: refId || null, type: 'credit', amount, status, kind: kind || 'delivery', paymentMethod: paymentMethod || null, transferId, payoutError: error, createdAt: Date.now() };
+  const entry = { id: nextId('w'), userId, orderId: null, deliveryOrderId: refId || null, type: 'credit', amount, status, kind: kind || 'delivery', paymentMethod: paymentMethod || null, chargeId: paymentObj ? paymentObj.chargeId || null : null, transferId, payoutError: error, createdAt: Date.now() };
   db.walletEntries.push(entry);
   return entry;
 }
+
+// Re-tenta repasses pendentes de cartao quando a antecipacao creditou
+// (webhook RECEIVABLE_ANTICIPATION_CREDITED ou conferencia na Gestora).
+async function retryPendingCardPayouts() {
+  if (!pagamentoReal()) return 0;
+  let done = 0;
+  const payments = [];
+  for (const o of db.orders) if (o.payment && o.payment.chargeId) payments.push(o.payment);
+  for (const o of (db.shopOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
+  for (const o of (db.deliveryOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
+  for (const t of (db.tips || [])) if (t.chargeId) payments.push(t);
+  const byCharge = new Map(payments.map(x => [x.chargeId, x]));
+  for (const e of db.walletEntries) {
+    if (e.type !== 'credit' || e.status !== 'pending' || e.paymentMethod !== 'card' || !e.chargeId) continue;
+    const pay = byCharge.get(e.chargeId);
+    if (!pay || !cardMoneyReleased(pay, 'card')) continue;
+    try {
+      const target = findUserById(e.userId);
+      const sub = target ? await ensureCaregiverSubaccount(target) : null;
+      if (!sub || !sub.walletId) throw new Error((target && target.asaas && target.asaas.error) || 'sem conta de recebimento');
+      const t = await asaasRequest('POST', '/transfers', { value: round2(e.amount), walletId: sub.walletId, description: 'CuidaGo repasse cartão liberado' });
+      e.status = 'available'; e.transferId = t.id || null; e.payoutError = null; e.releasedAt = Date.now(); done++;
+    } catch (err) { e.payoutError = err.message; }
+  }
+  if (done) await saveDb();
+  return done;
+}
+
 // Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
 async function asaasPixWithdraw(user, amount, pixKey) {
   const key = ['caregiver','courier','driver','pharmacy'].includes(user.role) && user.asaas && user.asaas.apiKey
@@ -1551,7 +1672,8 @@ async function creditTipIfPaid(tip) {
   const order = findOrder(tip.orderId);
   if (!order) return false;
   tip.credited = true; tip.creditedAt = Date.now();
-  const entry = await payoutCaregiver(order, tip.amount, 'tip');
+  await requestCardAnticipation(tip, tip.method);
+  const entry = await payoutCaregiver(order, tip.amount, 'tip', tip);
   entry.note = 'Gorjeta da família — 100% sua, sem taxa da casa.';
   tip.walletEntryId = entry.id;
   db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: tip.familyId, fromRole: 'family',
@@ -1800,6 +1922,7 @@ function markShopOrderPaid(order, via) {
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
+  requestCardAnticipation(order.payment, order.paymentMethod).then(() => saveDb()).catch(() => {});
   // Estoque baixa SO agora, com pagamento confirmado.
   if (!order.stockDecremented) {
     for (const it of (order.items || [])) {
@@ -2141,6 +2264,7 @@ function markDeliveryOrderPaid(order, via) {
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
+  requestCardAnticipation(order.payment, order.paymentMethod).then(() => saveDb()).catch(() => {});
   if (!order.stockDecremented && order.kind === 'pharmacy') {
     for (const it of (order.items || [])) {
       const pr = (db.pharmacyProducts || []).find(x => x.id === it.productId);
@@ -2266,11 +2390,11 @@ async function settleDeliveryOrder(order) {
   const ph = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
   if (ph && order.pharmacyAmount > 0) {
     await payoutToUser(ph.ownerUserId, order.pharmacyAmount, 'pharmacy_sale', order.id,
-      'CuidaGo farmácia ' + order.id, order.paymentMethod);
+      'CuidaGo farmácia ' + order.id, order.paymentMethod, order.payment);
   }
   if (order.courierId && order.courierAmount > 0) {
     await payoutToUser(order.courierId, order.courierAmount, 'delivery_ride', order.id,
-      'CuidaGo corrida ' + order.id, order.paymentMethod);
+      'CuidaGo corrida ' + order.id, order.paymentMethod, order.payment);
   }
   if (order.commissionAmount > 0 || order.platformAmount > 0) {
     const mgr = db.users.find(x => x.role === 'manager' && !x.deletedAt);
@@ -2562,6 +2686,34 @@ async function handleApi(req, res, pathname, body) {
     }
     const event = body && body.event;
     const pay = body && body.payment;
+    if (event && event.startsWith('RECEIVABLE_ANTICIPATION_')) {
+      const ant = body.anticipation || {};
+      const chargeId = ant.payment || (pay && pay.id) || null;
+      const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || [])];
+      for (const o of all) {
+        if (o.payment && chargeId && o.payment.chargeId === chargeId) {
+          o.payment.anticipation = { ...(o.payment.anticipation || {}),
+            status: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited'
+              : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
+            id: ant.id || (o.payment.anticipation && o.payment.anticipation.id) || null,
+            fee: anticipationFeeOf(ant, o.payment.amount) != null ? anticipationFeeOf(ant, o.payment.amount) : (o.payment.anticipation && o.payment.anticipation.fee) || null,
+            feePayer: 'gestora',
+            creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : (o.payment.anticipation && o.payment.anticipation.creditedAt) || null,
+            error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas ' + (event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'negada na análise' : 'cancelada') + ' — cartão libera no prazo normal (até 32 dias) ou Gestora adianta do caixa.' };
+        }
+      }
+      for (const t of (db.tips || [])) {
+        if (chargeId && t.chargeId === chargeId) {
+          t.anticipation = { ...(t.anticipation || {}),
+            status: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited' : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
+            feePayer: 'gestora', creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : null,
+            error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas negada/cancelada.' };
+        }
+      }
+      await retryPendingCardPayouts();
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
     const shopOrder = pay && ((db.shopOrders || []).find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference && String(pay.externalReference).startsWith('shop:')
         ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
@@ -2999,11 +3151,16 @@ async function handleApi(req, res, pathname, body) {
       if (e.type === 'credit' && e.status === 'available') available += e.amount;
       else if (e.type === 'withdraw') available -= e.amount;
     }
+    await retryPendingCardPayouts();
+    const anticipationOrders = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || [])]
+      .filter(o => o.payment && o.payment.anticipation)
+      .map(o => ({ orderId: o.id, amount: o.payment.amount, ...o.payment.anticipation }))
+      .sort((a,b)=>(b.requestedAt||0)-(a.requestedAt||0)).slice(0, 30);
     const pendingPayouts = db.walletEntries.filter(e => e.type === 'credit' && e.status === 'pending')
       .map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' }));
     const houseObligations = db.orders.filter(o => (o.houseObligation || 0) > 0 && ['pending','accepted','arrived','in_progress','completed'].includes(o.status))
       .map(o => ({ orderId: o.id, amount: o.houseObligation, status: o.status, voucher: !!o.voucherId, bonusAmount: o.bonusAmount || 0, discountAmount: o.discountAmount || 0, date: o.date }));
-    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts,
+    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts, anticipationConfig: db.settings.asaasAnticipation || null, anticipations: anticipationOrders, anticipationFeeTotal: round2(anticipationOrders.reduce((a,x)=>a+(x.fee||0),0)),
       pendingPayoutTotal: round2(pendingPayouts.reduce((a,e)=>a+e.amount,0)),
       houseObligations, houseObligationTotal: round2(houseObligations.reduce((a,e)=>a+e.amount,0)),
       withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
@@ -5386,6 +5543,9 @@ const server = http.createServer(async (req, res) => {
 initDb()
   .then((where) => {
     ensureVapid();
+    ensureAutomaticAnticipation(true).then(cfg => {
+      if (cfg) console.log('Antecipacao automatica Asaas:', cfg.enabled ? 'LIGADA' : 'nao ligou: ' + cfg.error);
+    }).catch(() => {});
     server.listen(PORT, () => {
       console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);
     });

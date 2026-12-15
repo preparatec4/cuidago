@@ -3385,6 +3385,11 @@ function managerExtrasHtml(){
   if ((fin.pendingPayouts||[]).length) h += `<div class="card red"><h3>⚠️ Repasses pendentes ao cuidador: ${BRL(fin.pendingPayoutTotal||0)}</h3>
     <p class="small">Estes valores NÃO sumiram: o Asaas recusou ou falta conta de recebimento. Resolva e pague o cuidador.</p>
     ${fin.pendingPayouts.map(e=>`<div class="kv"><span>${esc(e.userName||'')} · ${dt(e.createdAt)}</span><b>${BRL(e.amount)}</b></div><p class="small muted">${esc(e.payoutError||'pendente')}</p>`).join('')}</div>`;
+  const antCfg = fin.anticipationConfig;
+  h += `<div class="card"><h3>💳 Antecipação automática do cartão (Asaas)</h3>
+    <p class="small">${antCfg ? (antCfg.enabled ? '✅ <b>Ligada</b> — cobrança de cartão confirmada solicita antecipação sozinha; dinheiro em até 2 dias úteis. A taxa sai da sua parte, o cuidador recebe cheio.' : '⚠️ <b>Não ligou</b>: '+esc(antCfg.error||'verifique a conta Asaas')+' — cartão sem antecipar só libera em até 32 dias.') : 'Aguardando primeira verificação no Asaas.'}</p>
+    ${(fin.anticipations||[]).length?`<p class="small muted">Taxas de antecipação registradas (sua parte): <b>${BRL(fin.anticipationFeeTotal||0)}</b></p>`+fin.anticipations.slice(0,10).map(a=>`<div class="kv"><span>${esc(a.status==='credited'?'✅ creditada':a.status==='requested'?'⏳ solicitada (até 2 dias úteis)':a.status==='denied'?'⛔ negada na análise':a.status==='documentation_required'?'📄 pede documentação':esc(a.status||''))} · cobrança ${BRL(a.amount||0)}${a.error?'<br><span class="small muted">'+esc(a.error)+'</span>':''}</span><b>${a.fee!=null?'taxa '+BRL(a.fee):''}</b></div>`).join(''):'<p class="small muted">Nenhuma antecipação solicitada ainda.</p>'}
+  </div>`;
   if ((fin.houseObligations||[]).length) h += `<div class="card"><h3>🏠 Obrigações da casa (voucher/bônus/desconto): ${BRL(fin.houseObligationTotal||0)}</h3>
     <p class="small muted">É o que a Prepara Téc banca para o cuidador receber normal quando a família usa voucher, cupom ou há bônus.</p>
     ${fin.houseObligations.slice(0,10).map(o=>`<div class="kv"><span>${esc(o.date||'')} · ${o.voucher?'voucher':''}${o.bonusAmount?' bônus '+BRL(o.bonusAmount):''}${o.discountAmount?' desconto '+BRL(o.discountAmount):''}</span><b>${BRL(o.amount)}</b></div>`).join('')}</div>`;
