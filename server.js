@@ -3663,6 +3663,13 @@ async function handleApi(req, res, pathname, body) {
     if (/trist|chor|sozinh/.test(q)) answer = 'Sinto muito que esteja assim. Você não está sozinha: ligue 188 (CVV) para conversar com uma pessoa, a qualquer hora. Aqui, tente nomear o que sente e dar um passo pequeno de cada vez.';
     return sendJson(res, 200, { answer });
   }
+  if (method === 'GET' && pathname === '/api/geocode') {
+    const u = needAuth(); if (!u) return;
+    const q = new URL(req.url, 'http://localhost').searchParams.get('q') || '';
+    if (q.trim().length < 8) return sendJson(res, 200, { lat: null, lng: null });
+    const geo = await geocode(q.trim());
+    return sendJson(res, 200, geo || { lat: null, lng: null });
+  }
   if (method === 'GET' && pathname === '/api/hospitals/search') {
     const u = needAuth(); if (!u) return;
     const q = new URL(req.url, 'http://localhost').searchParams.get('q') || '';

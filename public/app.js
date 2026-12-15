@@ -23,7 +23,7 @@ const A = {
   cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
-  orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
+  orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '', addressConfirmed: '', addressNote: '', confirmedGeo: null,
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
   currentChat: null,
@@ -1863,44 +1863,17 @@ function viewOrderForm(){
     ? (f.h24Mode==='proportional' ? '24h proporcional · agora ('+q24.startTxt+') até 07h · '+q24.hoursTxt : f.h24Mode==='full_now' ? '24h cheias · agora ('+q24.startTxt+') até '+q24.startTxt+' de amanhã' : '24h agendado · 07h–07h')
     : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
   let h = `<h1>Pedir cuidador</h1>${banner()}`;
-  // 1) Data (+ faixa discreta da trava, uma linha só)
-  h += `<label>📅 Data do plantão</label>
-  <input type="date" id="of-date" required min="${av.minDate}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
-  ${av.note ? `<div class="shift-lock-bar" role="status">${esc(av.note)}</div>` : ''}`;
   // 2) Local
-  h += `<label>Onde vai ser?</label><div class="seg" role="tablist">
+  h += `<label>1️⃣ Onde vai ser o cuidado?</label><div class="seg" role="tablist">
     <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">🏠 Em casa</button>
     <button class="${f.place==='hospital'?'on':''}" onclick="A.setPlace('hospital')">🏥 Hospital</button>
   </div>`;
-  // 3) Nivel (casa) ou hospital
-  if (f.place==='home') {
-    const levels = [['independente','Independente','Se vira sozinho(a); companhia e ajuda leve.'],['semi','Semi-dependente','Ajuda para banho, vestir, andar ou comer.'],['dependente','Dependente','Ajuda total e cuidados constantes.']];
-    h += `<label>Como está o(a) idoso(a)?</label><div class="levels">` + levels.map(([k,t,d])=>{
-      const p = priceFor('home', k, f.duration);
-      return `<button type="button" class="level-card ${f.level===k?'sel':''}" onclick="A.setLevel('${k}')"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${p!=null?BRL(p):'—'}</span></button>`;
-    }).join('') + `</div>`;
-  } else {
-    h += `<label>1️⃣ Nome do hospital, UPA ou clínica</label><input id="of-hosp-name" required placeholder="Ex.: UPA JK, Hospital Municipal de Contagem" value="${ofVal('of-hosp-name')}" oninput="A.hospitalInput(this.value)" autocomplete="off">
-    <div id="hosp-results">${A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')}</div>
-    <div id="hosp-note" class="small" style="color:var(--green,#15803d)">${esc(A.hospitalNote||'')}</div>
-    <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica" value="${ofVal('of-hosp-sector')}"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar" value="${ofVal('of-hosp-floor')}"></div></div>
-    <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305" value="${ofVal('of-hosp-bed')}">`;
-  }
-  // 2) Endereco logo abaixo do nome do local
-  const savedAddrs = (A.extras && A.extras.savedAddresses) || [];
-  if (savedAddrs.length) h += `<label>Endereços salvos (toque para preencher)</label><div class="row" style="flex-wrap:wrap">` +
-    savedAddrs.map((a,i)=>`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.useSavedAddress(${i})">📍 ${esc(a.label||'Casa')} — ${esc(a.street)}, ${esc(a.number||'')}</button>`).join('') + `</div>`;
-  if (A.extras && A.extras.elderProfile && A.extras.elderProfile.name) h += `<button type="button" class="btn btn-ghost btn-sm" onclick="A.useElderProfile()">👵 Usar ficha salva de ${esc(A.extras.elderProfile.name)}</button>`;
-  h += nearbyHtml();
-  h += `<h2>2️⃣ Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do local (confira ou digite)'}</h2><p class="small muted">${f.place==='hospital'?'Se o endereço não aparecer sozinho pelo nome, digite aqui — funciona do mesmo jeito.':'Digite o endereço onde o cuidado vai acontecer.'}</p>
-  <label>Rua / avenida</label><input id="of-street" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
-  <div class="row"><div><label>Número</label><input id="of-number" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" required placeholder="Ex.: Centro" value="${ofVal('of-neighborhood')}"></div></div>
-  <label>Cidade</label><input id="of-city" required value="${ofVal('of-city')}" placeholder="Contagem">
-  <p class="small muted" style="margin-top:10px">3️⃣ GPS (opcional): <b>use só se você estiver agora no local do cuidado</b>. Se você está em outro lugar (ex.: em casa e o cuidado é no hospital), <b>não use</b> — vale o endereço digitado acima.</p>
-  <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>
-  <div id="gps-note" class="small muted">${A.lastGps ? '✅ GPS do local capturado. Confira o endereço digitado acima.' : ''}</div>`;
+  // 1) Data (+ faixa discreta da trava, uma linha só)
+  h += `<label>2️⃣ Data e turno do plantão</label>
+  <input type="date" id="of-date" required min="${av.minDate}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  ${av.note ? `<div class="shift-lock-bar" role="status">${esc(av.note)}</div>` : ''}`;
   // 4) Duracao / turno (travados discretos)
-  h += `<label>Duração</label><div class="seg seg-shift">
+  h += `<label>Duração do plantão</label><div class="seg seg-shift">
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
     <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)"><span>24 horas</span></button>
   </div>`;
@@ -1936,6 +1909,35 @@ function viewOrderForm(){
     </select>
     <div class="shift-info">🕐 <b>${f.duration===24?'Plantão de 24h: 7h às 7h do dia seguinte.':(f.shift==='night'?'Plantão da NOITE: 19h às 7h.':'Plantão do DIA: 7h às 19h.')} Chegou depois? Sai às ${f.duration===24?'7h da manhã seguinte':endH} do mesmo jeito.</b>${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> — não estica depois.`:''} Valor cheio do plantão, mesmo chegando depois — sem desconto proporcional. Plantão fixo por segurança: ninguém sai de madrugada fora do horário.</div>`;
   }
+  // 3) Nivel (casa) ou hospital
+  if (f.place==='home') {
+    const levels = [['independente','Independente','Se vira sozinho(a); companhia e ajuda leve.'],['semi','Semi-dependente','Ajuda para banho, vestir, andar ou comer.'],['dependente','Dependente','Ajuda total e cuidados constantes.']];
+    h += `<label>3️⃣ Como está o(a) idoso(a)?</label><div class="levels">` + levels.map(([k,t,d])=>{
+      const p = priceFor('home', k, f.duration);
+      return `<button type="button" class="level-card ${f.level===k?'sel':''}" onclick="A.setLevel('${k}')"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${p!=null?BRL(p):'—'}</span></button>`;
+    }).join('') + `</div>`;
+  } else {
+    h += `<label>3️⃣ Nome do hospital, UPA ou clínica</label><input id="of-hosp-name" required placeholder="Ex.: UPA JK, Hospital Municipal de Contagem" value="${ofVal('of-hosp-name')}" oninput="A.hospitalInput(this.value)" autocomplete="off">
+    <div id="hosp-results">${A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')}</div>
+    <div id="hosp-note" class="small" style="color:var(--green,#15803d)">${esc(A.hospitalNote||'')}</div>
+    <div class="row"><div><label>Setor / ala</label><input id="of-hosp-sector" placeholder="Ex.: Clínica médica" value="${ofVal('of-hosp-sector')}"></div><div><label>Andar</label><input id="of-hosp-floor" placeholder="Ex.: 3º andar" value="${ofVal('of-hosp-floor')}"></div></div>
+    <label>Leito / quarto</label><input id="of-hosp-bed" placeholder="Ex.: Leito 12, quarto 305" value="${ofVal('of-hosp-bed')}">`;
+  }
+  // 2) Endereco logo abaixo do nome do local
+  const savedAddrs = (A.extras && A.extras.savedAddresses) || [];
+  if (savedAddrs.length) h += `<label>Endereços salvos (toque para preencher)</label><div class="row" style="flex-wrap:wrap">` +
+    savedAddrs.map((a,i)=>`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.useSavedAddress(${i})">📍 ${esc(a.label||'Casa')} — ${esc(a.street)}, ${esc(a.number||'')}</button>`).join('') + `</div>`;
+  if (A.extras && A.extras.elderProfile && A.extras.elderProfile.name) h += `<button type="button" class="btn btn-ghost btn-sm" onclick="A.useElderProfile()">👵 Usar ficha salva de ${esc(A.extras.elderProfile.name)}</button>`;
+  h += nearbyHtml();
+  h += `<h2>4️⃣ Endereço ${f.place==='home'?'onde o(a) cuidador(a) deve ir':'do local'}</h2><p class="small muted">Digite tudo com calma: <b>nada muda sozinho enquanto você digita</b>. Quando terminar, aperte <b>Prosseguir — achar e confirmar o local</b> para conferir exatamente para onde o(a) cuidador(a) vai.</p>
+  <label>Rua / avenida</label><input id="of-street" oninput="A.addressTyped()" required placeholder="Ex.: Rua das Flores" value="${ofVal('of-street')}">
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Centro" value="${ofVal('of-neighborhood')}"></div></div>
+  <label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required value="${ofVal('of-city')}" placeholder="Contagem">
+  <button type="button" class="btn btn-blue" id="of-confirm-address" onclick="A.confirmAddress()">Prosseguir — achar e confirmar o local</button>
+  <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
+  <p class="small muted" style="margin-top:10px">GPS (opcional): <b>use só se você estiver agora no local do cuidado</b>. Se você está em outro lugar (ex.: em casa e o cuidado é no hospital), <b>não use</b> — vale o endereço digitado acima.</p>
+  <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>
+  <div id="gps-note" class="small muted">${A.lastGps ? '✅ GPS do local capturado. Confira o endereço digitado acima.' : ''}</div>`;
   h += `<h2>Quem vai receber o cuidado</h2>
   <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria" value="${ofVal('of-elder-name')}">
   <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78" value="${ofVal('of-elder-age')}"></div></div>
@@ -1968,13 +1970,13 @@ function viewOrderForm(){
   return h;
 }
 A.useSavedAddress = function(i){ captureOrderFields(); const a=((A.extras||{}).savedAddresses||[])[i]; if(!a)return;
-  A.orderFields['of-street']=a.street; A.orderFields['of-number']=a.number; A.orderFields['of-neighborhood']=a.neighborhood; A.orderFields['of-city']=a.city; render(); };
+  A.orderFields['of-street']=a.street; A.orderFields['of-number']=a.number; A.orderFields['of-neighborhood']=a.neighborhood; A.orderFields['of-city']=a.city; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null; render(); };
 A.useElderProfile = function(){ captureOrderFields(); const e=(A.extras||{}).elderProfile||{};
   if(e.name)A.orderFields['of-elder-name']=e.name; if(e.age)A.orderFields['of-elder-age']=String(e.age);
   if(e.notes)A.orderFields['of-elder-notes']=e.notes; if(e.level)A.orderForm.level=e.level; render(); };
 A.toggleWeekday = function(d){ captureOrderFields(); const w=A.orderForm.weekdays;
   A.orderForm.weekdays = w.includes(d) ? w.filter(x=>x!==d) : [...w,d].sort(); render(); };
-A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
+A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null; A.hospitalResults=[]; A.hospitalNote=''; A.hospitalGeo=null; render(); };
 A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; if(d===24 && !A.orderForm.h24Mode) A.orderForm.h24Mode='proportional'; render(); };
 A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.orderForm.arrival=''; if(m!=='scheduled') A.orderForm.recurrence=false; render(); };
 A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
@@ -1990,22 +1992,53 @@ A.useMyLocation = function(){
     render();
   }, ()=>{ orderError('Não foi possível obter sua localização. Digite o endereço manualmente.'); }, {enableHighAccuracy:true, timeout:10000});
 };
-let hospTimer = null;
+A.addressSnapshot = function(){
+  const v=id=>String(A.orderFields[id]||'').trim().toLowerCase();
+  return [A.orderForm.place,v('of-hosp-name'),v('of-street'),v('of-number'),v('of-neighborhood'),v('of-city')].join('|');
+};
+A.addressTyped = function(){
+  captureOrderFields();
+  if (A.addressConfirmed && A.addressConfirmed !== A.addressSnapshot()) {
+    A.addressConfirmed=''; A.confirmedGeo=null;
+    const note=document.getElementById('address-note');
+    if(note){ note.style.display=''; note.textContent='Você alterou o endereço. Aperte “Prosseguir — achar e confirmar o local” para confirmar de novo.'; }
+  }
+};
 A.hospitalInput = function(q){
   A.orderFields['of-hosp-name'] = q;
-  clearTimeout(hospTimer);
-  if (!q || q.trim().length < 3) { A.hospitalResults = []; const box=document.getElementById('hosp-results'); if (box) box.innerHTML=''; return; }
-  hospTimer = setTimeout(async () => {
+  A.hospitalResults = [];
+  const box=document.getElementById('hosp-results'); if(box) box.innerHTML='';
+  A.addressTyped();
+};
+A.confirmAddress = async function(){
+  captureOrderFields();
+  const f=A.orderForm, v=id=>String(A.orderFields[id]||'').trim();
+  const street=v('of-street'), number=v('of-number'), neighborhood=v('of-neighborhood'), city=v('of-city');
+  if (f.place==='hospital' && !v('of-hosp-name')) return orderError('Digite o nome do hospital, UPA ou clínica e depois aperte Prosseguir.');
+  if (f.place==='hospital' && (!street || !city)) {
     try {
-      const results = await api('GET', '/hospitals/search?q=' + encodeURIComponent(q.trim()));
+      const results = await api('GET','/hospitals/search?q='+encodeURIComponent(v('of-hosp-name')));
       A.hospitalResults = results || [];
-      const box = document.getElementById('hosp-results');
-      if (box) box.innerHTML = A.hospitalResults.map((r,i)=>`<button type="button" class="btn btn-ghost" style="text-align:left" onclick="A.pickHospital(${i})">🏥 ${esc(r.name)}<br><span class="small muted">${esc([r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', '))}</span></button>`).join('')
-        || '<p class="small muted">Não achamos pelo nome — sem problema: digite o endereço do local logo abaixo, funciona do mesmo jeito.</p>';
-      // Um único resultado exato: já preenche o endereço automático.
-      if (A.hospitalResults.length === 1) A.pickHospital(0, true);
-    } catch(e){ /* busca é ajuda; endereço manual continua possível */ }
-  }, 450);
+      if (!A.hospitalResults.length) return orderError('Não achamos esse local pelo nome. Digite o endereço completo abaixo e aperte Prosseguir de novo — vale exatamente o que você digitou.');
+      A.addressNote='Achamos opções pelo nome. Toque na opção certa para confirmar o local — nada foi trocado sozinho.';
+      render();
+      const box=document.getElementById('hosp-results'); if(box) box.scrollIntoView({behavior:'smooth',block:'center'});
+      return;
+    } catch(e){ return orderError('Não foi possível buscar o local agora. Digite o endereço completo e aperte Prosseguir.'); }
+  }
+  if (f.place==='home' && (!street || !number || !neighborhood || !city))
+    return orderError('Digite o endereço completo: rua, número, bairro e cidade. Depois aperte Prosseguir.');
+  let geo = f.place==='hospital' ? A.hospitalGeo : null;
+  if (!geo) {
+    try { const r=await api('GET','/geocode?q='+encodeURIComponent([street,number,neighborhood,city].filter(Boolean).join(', '))); if(r&&r.lat!=null) geo={lat:r.lat,lng:r.lng}; } catch(e){}
+  }
+  A.confirmedGeo = geo;
+  A.addressConfirmed = A.addressSnapshot();
+  const localTxt = f.place==='hospital' ? v('of-hosp-name')+' — ' : '';
+  A.addressNote = '✅ Local confirmado: '+localTxt+[street,number,neighborhood,city].filter(Boolean).join(', ')+'. É para esse endereço que o(a) cuidador(a) vai.'+(geo?'':' (O mapa não achou o ponto exato, mas vale o endereço digitado; confira rua, número, bairro e cidade.)');
+  A.hospitalNote='';
+  render();
+  const note=document.getElementById('address-note'); if(note) note.scrollIntoView({behavior:'smooth',block:'center'});
 };
 A.pickHospital = function(i, silent){
   const r = A.hospitalResults[i]; if (!r) return;
@@ -2016,7 +2049,7 @@ A.pickHospital = function(i, silent){
   A.orderFields['of-neighborhood'] = r.address.neighborhood || '';
   A.orderFields['of-city'] = r.address.city || '';
   A.hospitalGeo = (r.lat != null && r.lng != null) ? { lat: r.lat, lng: r.lng } : null;
-  A.hospitalNote = '✅ Endereço encontrado: ' + [r.address.street, r.address.number, r.address.neighborhood, r.address.city].filter(Boolean).join(', ');
+  A.hospitalNote=''; A.confirmedGeo=A.hospitalGeo; A.addressConfirmed=A.addressSnapshot(); A.addressNote='✅ Local confirmado: '+r.name+' — '+[r.address.street,r.address.number,r.address.neighborhood,r.address.city].filter(Boolean).join(', ')+'. É para esse endereço que o(a) cuidador(a) vai.';
   A.hospitalResults = [];
   render();
 };
@@ -2046,19 +2079,13 @@ A.submitOrder = async function(){
   if (f.place==='hospital') {
     const hName = val('of-hosp-name');
     if (!hName) return orderError('Informe o nome do hospital, UPA ou clínica (ex.: UPA JK).');
-    if (!street || !city) {
-      // Última tentativa automática pelo nome antes de pedir endereço manual.
-      try {
-        const results = await api('GET', '/hospitals/search?q=' + encodeURIComponent(hName));
-        if (results && results.length) {
-          A.hospitalResults = results; A.pickHospital(0, true);
-          street=val('of-street'); number=val('of-number'); neighborhood=val('of-neighborhood'); city=val('of-city');
-        }
-      } catch(e){}
-    }
-    if (!street || !city) return orderError('Preencha o endereço do local logo abaixo do nome (rua e cidade). Se não achamos pelo nome, o endereço digitado funciona do mesmo jeito.');
+    if (!street || !city) return orderError('Digite o endereço do local e aperte “Prosseguir — achar e confirmar o local”.');
   } else if (!street || !number || !neighborhood || !city) {
     return orderError('Preencha o endereço completo onde o(a) cuidador(a) deve ir: rua, número, bairro e cidade.');
+  }
+  if (!A.addressConfirmed || A.addressConfirmed !== A.addressSnapshot()) {
+    const btn=document.getElementById('of-confirm-address'); if(btn) btn.scrollIntoView({behavior:'smooth',block:'center'});
+    return orderError('Antes de pagar, aperte “Prosseguir — achar e confirmar o local” e confira o endereço para onde o(a) cuidador(a) vai.');
   }
   if (!elderName) return orderError('Informe o nome do(a) idoso(a).');
   const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', h24Mode: f.duration===24?f.h24Mode:undefined, date: f.duration===24&&f.h24Mode!=='scheduled'?saoPauloNow().date:(val('of-date') || f.date), level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.duration===24 ? (f.h24Mode==='scheduled'?'07:00':undefined) : (f.arrival || undefined) };
@@ -2069,7 +2096,7 @@ A.submitOrder = async function(){
   if (f.preferredCaregiverId) body.preferredCaregiverId = f.preferredCaregiverId;
   const saveEl = document.getElementById('of-save');
   body.saveAddress = !saveEl || saveEl.checked; body.saveElder = body.saveAddress;
-  const geo = f.place==='hospital' ? A.hospitalGeo : A.lastGps;
+  const geo = A.confirmedGeo || (f.place==='hospital' ? A.hospitalGeo : A.lastGps);
   if (geo) { body.lat = geo.lat; body.lng = geo.lng; }
   try {
     if (f.recurrence) {
@@ -2084,7 +2111,7 @@ A.submitOrder = async function(){
     }
     const o = await api('POST','/orders', body);
     A.msg = o.status==='awaiting_payment' ? 'Falta pagar: assim que o pagamento confirmar, o chamado libera para os cuidadores.' : 'Pagamento confirmado! Chamado liberado para os cuidadores.';
-    A.orderFields = {}; A.hospitalGeo = null; A.hospitalNote = '';
+    A.orderFields = {}; A.hospitalGeo = null; A.hospitalNote = ''; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null;
     A.mine = await api('GET','/orders/mine'); try { A.extras = await api('GET','/family/extras'); } catch(e){}
     A.currentOrder = o; A.screen='order'; A.tab='home'; render();
   } catch(e){ orderError(e.message || 'Não foi possível enviar o pedido. Confira os dados e tente de novo.'); }
@@ -2096,11 +2123,11 @@ function viewTutorial(){
   <h2>Passo a passo</h2>
   <div class="card">
     <p><b>1.</b> Toque em <b>Pedir cuidador</b> aqui embaixo.</p>
-    <p><b>2.</b> Escolha a <b>data</b> e onde vai ser: <b>em casa</b> ou no <b>hospital</b>.</p>
+    <p><b>2.</b> Escolha onde vai ser: <b>em casa</b> ou no <b>hospital</b>. Logo depois escolha a <b>data e o turno</b>.</p>
     <p><b>3.</b> Em casa, escolha como está o(a) idoso(a): independente, semi-dependente ou dependente — o preço aparece na hora.</p>
     <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h</b>. No 24h você escolhe: <b>entrar agora com 24h cheias</b> (pedindo até às 22h, sai no mesmo horário amanhã), <b>entrar agora proporcional</b> até às 7h da manhã (ex.: pediu 16h, fica 15h e paga 15/24), ou <b>agendar 24h inteiras</b> começando às 7h. No 12h o valor é o cheio do plantão.</p>
     <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
-    <p><b>6.</b> Preencha o <b>endereço</b>, o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
+    <p><b>6.</b> Digite o <b>endereço completo</b> e aperte <b>Prosseguir — achar e confirmar o local</b>. Confira o local confirmado, depois preencha o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
     <p><b>7.</b> Toque em <b>Pagar e pedir cuidador</b> e pague Pix ou cartão. <b>Primeiro você paga, depois o chamado libera</b> para os cuidadores. Se não conseguir cuidador, você escolhe <b>estorno</b> ou <b>crédito no app</b> para o próximo plantão.</p>
   </div>
   <h2>Alertas e emergência</h2>
