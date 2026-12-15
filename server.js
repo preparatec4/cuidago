@@ -148,7 +148,7 @@ function pushNewOrder(order, onlyUserId) {
   const onde = [order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ');
   sendPushToUsers(targets, {
     title: 'Preciso de cuidador',
-    body: 'Plantao de ' + order.duration + 'h' + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
+    body: 'Plantao de ' + durationLabel(order) + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
     tag: 'pedido-' + order.id, url: '/?abrir=pedidos', kind: 'order', orderId: order.id,
   }, { urgency: 'high', ttl: 3600 }).then(r => {
     const last = order.dispatchLog[order.dispatchLog.length - 1];
@@ -246,7 +246,7 @@ async function createOrderCharge(order) {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
     value: amount, dueDate: due,
-    description: 'CuidaGo — plantão de cuidador(a) ' + order.duration + 'h (' + order.date + ')',
+    description: 'CuidaGo — plantão de cuidador(a) ' + durationLabel(order) + ' (' + order.date + ')',
     externalReference: order.id,
   };
   const charge = await asaasRequest('POST', '/payments', payload);
@@ -859,6 +859,48 @@ function computePrice(settings, place, duration, level, shift) {
   if (!lvl) return null;
   return settings.home[lvl][key];
 }
+// 24h em DOIS modos (Bruno 2026-12-14):
+// A) scheduled: agendado, 24h inteiras 07h->07h dia seguinte, preco tabela.
+// B) proportional: entra agora e fica ate 07h da manha seguinte, pagando
+//    a fracao do preco 24h pelas horas reais (ex.: 16h->07h = 15h).
+// 12h continua valor cheio, sem proporcional.
+function spDateMs(date, hour) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
+  if (!m) return null;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], hour + 3, 0, 0); // SP = UTC-3
+}
+function addDaysStr(date, days) {
+  return new Date(Date.parse(date + 'T12:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+}
+function fmtHours(minutes) {
+  const h = minutes / 60;
+  const txt = (Math.round(h * 10) / 10).toString().replace('.', ',').replace(',0', '');
+  return txt + 'h';
+}
+function h24Plan(mode, date, ms) {
+  const now = ms == null ? nowMs() : ms;
+  const parts = saoPauloParts(now);
+  if (mode === 'proportional') {
+    const endDate = parts.minutes < 7 * 60 ? parts.date : addDaysStr(parts.date, 1);
+    const endsAt = spDateMs(endDate, 7);
+    const minutes = Math.max(1, Math.round((endsAt - now) / 60000));
+    return { mode, date: parts.date, startsAt: now, endsAt, minutes,
+      windowLabel: '24h proporcional · agora até 07h (' + fmtHours(minutes) + ')' };
+  }
+  const startsAt = spDateMs(date, 7);
+  if (startsAt == null) return { error: 'escolha a data do plantão de 24h agendado' };
+  if (startsAt <= now) return { error: '🕐 O 24h agendado começa às 7h da manhã. Para hoje esse horário já passou — escolha amanhã ou use o 24h proporcional entrando agora.' };
+  return { mode: 'scheduled', date, startsAt, endsAt: startsAt + 24 * 3600000, minutes: 1440,
+    windowLabel: '24h agendado · 07:00–07:00 (24h inteiras)' };
+}
+function effectiveMinutes(order) {
+  return Number(order && order.effectiveMinutes) > 0 ? Number(order.effectiveMinutes) : Number(order.duration || 12) * 60;
+}
+function durationLabel(order) {
+  if (order && order.h24Mode === 'proportional') return fmtHours(effectiveMinutes(order)) + ' proporcional (até 07h)';
+  if (order && order.h24Mode === 'scheduled') return '24h agendado';
+  return Number(order && order.duration || 12) + 'h';
+}
 const TERMS_VERSION = '2026-12-14';
 const TERMS_COMMON = [
   'TERMOS DE USO DO CUIDAGO — versão 14/12/2026.',
@@ -925,6 +967,7 @@ function haversineKm(lat1, lon1, lat2, lon2) {
 // Fim FIXO do turno (America/Sao_Paulo = UTC-3): dia 19h, noite/24h 07h
 // do dia seguinte — independente da hora em que o cuidador iniciou.
 function shiftEndsAt(order){
+  if (order.plannedEndsAt) return order.plannedEndsAt;
   const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(order.date||''));
   if(!m) return Date.now()+Number(order.duration||12)*3600000;
   const startHour = order.shift==='night'?19:7;
@@ -1124,7 +1167,7 @@ function familyCancelPreview(order) {
   }
   if (order.status === 'in_progress' && order.startedAtReal) {
     const elapsedMin = Math.max(0, (Date.now() - order.startedAtReal) / 60000);
-    const totalMin = order.duration * 60;
+    const totalMin = effectiveMinutes(order);
     const proportional = round2(Math.min(order.total, order.total * elapsedMin / totalMin));
     return { phase: 'durante', feePct: pctFee, fee: 0, proportional, elapsedMin: Math.round(elapsedMin), refundable: round2(order.total - proportional), total: order.total };
   }
@@ -1158,7 +1201,7 @@ function managerCancelPreview(order, keepFee) {
   } else { // in_progress
     phase = 'durante';
     elapsedMin = order.startedAtReal ? Math.max(0, Math.round((Date.now() - order.startedAtReal) / 60000)) : 0;
-    const frac = Math.min(1, elapsedMin / (order.duration * 60));
+    const frac = Math.min(1, elapsedMin / effectiveMinutes(order));
     kept = round2(total * frac);
     refundable = round2(total - kept);
   }
@@ -1166,7 +1209,7 @@ function managerCancelPreview(order, keepFee) {
   // voucher (total 0): proporcional da parte dele, bancado pela casa.
   let caregiverPart = 0;
   if (order.caregiverId && phase === 'durante') {
-    const frac = Math.min(1, (elapsedMin || 0) / (order.duration * 60));
+    const frac = Math.min(1, (elapsedMin || 0) / effectiveMinutes(order));
     caregiverPart = round2(((order.split && order.split.caregiver) || total * pct / 100) * frac);
   } else if (order.caregiverId && kept > 0 && total > 0) {
     caregiverPart = round2(((order.split && order.split.caregiver) || total * pct / 100) * kept / total);
@@ -1238,7 +1281,7 @@ async function executeManagerCancel(order, manager, opts) {
 }
 
 function orderView(order, viewer) {
-  const o = { ...order };
+  const o = { ...order, durationLabel: durationLabel(order) };
   if (viewer) {
     const fam = findUserById(order.familyId);
     const cg = order.caregiverId ? findUserById(order.caregiverId) : null;
@@ -1446,7 +1489,10 @@ async function materializeRecurrences(familyId) {
       const order = {
         id: nextId('o'), familyId: rec.familyId, caregiverId: null, place: rec.place,
         duration: rec.duration, shift: rec.shift, date, arrivalTime: rec.arrivalTime || null,
-        windowLabel: rec.duration === 24 ? '24h · 07:00–07:00' : rec.shift === 'night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00',
+        h24Mode: rec.duration === 24 ? 'scheduled' : null, effectiveMinutes: rec.duration * 60,
+        plannedStartsAt: rec.duration === 24 ? spDateMs(date, 7) : null,
+        plannedEndsAt: rec.duration === 24 ? spDateMs(date, 7) + 24 * 3600000 : null,
+        windowLabel: rec.duration === 24 ? '24h agendado · 07:00–07:00 (24h inteiras)' : rec.shift === 'night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00',
         level: rec.place === 'home' ? rec.level : null, address: rec.address, hospital: rec.hospital || null,
         elder: rec.elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount: 0, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
         total: listTotal, creditApplied, chargeAmount, refundableAmount: listTotal,
@@ -3134,6 +3180,7 @@ async function handleApi(req, res, pathname, body) {
     if (![12,24].includes(Number(b.duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     const shiftNorm = Number(b.duration) === 24 ? 'h24' : b.shift;
     if (Number(b.duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha DIA ou NOITE.');
+    if (Number(b.duration) === 24 && b.h24Mode === 'proportional') return sendErr(res, 400, 'O 24h proporcional é para entrar agora e não repete toda semana. Para repetir, use o 24h agendado começando às 7h.');
     if (!b.address || !b.address.street || !b.address.city) return sendErr(res, 400, 'Preencha o endereço do plantão recorrente.');
     if (b.place === 'home' && !['independente','semi','dependente'].includes(b.level)) return sendErr(res, 400, 'Escolha o nível de dependência.');
     const rec = { id: nextId('rec'), familyId: u.id, active: true, weekdays,
@@ -4244,7 +4291,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, couponCode, referralCode, voucherId, preferredCaregiverId, saveAddress, saveElder } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, saveAddress, saveElder } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
@@ -4263,15 +4310,25 @@ async function handleApi(req, res, pathname, body) {
     if (!date) return sendErr(res, 400, 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
-    const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
-    if (lockErr) return sendErr(res, 400, lockErr);
+    let plan24 = null;
+    if (Number(duration) === 24) {
+      if (!['scheduled','proportional'].includes(h24Mode)) return sendErr(res, 400, 'Escolha como quer o 24h: agendar as 24h inteiras começando às 7h, ou entrar agora pagando proporcional até às 7h da manhã seguinte.');
+      plan24 = h24Plan(h24Mode, date);
+      if (plan24.error) return sendErr(res, 400, plan24.error);
+    } else {
+      const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
+      if (lockErr) return sendErr(res, 400, lockErr);
+    }
+    const orderDate = plan24 ? plan24.date : date;
     // Horario de chegada opcional DENTRO do turno fixo, a qualquer hora.
     // Valor CHEIO sempre, sem proporcional: chegando depois, sai no fim
     // do turno (19h dia / 07h noite e 24h) — nunca estica p/ madrugada.
     const startHour = shiftNorm === 'night' ? 19 : 7;
     const endLabel = shiftNorm === 'night' ? '07h' : (Number(duration) === 24 ? '07h do dia seguinte' : '19h');
     let arrival = null;
-    if (arrivalTime) {
+    if (plan24) {
+      arrival = plan24.mode === 'scheduled' ? '07:00' : null; // proporcional: o quanto antes
+    } else if (arrivalTime) {
       const mArr = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(arrivalTime));
       if (!mArr) return sendErr(res, 400, 'horário de chegada inválido');
       const mins = Number(mArr[1]) * 60 + Number(mArr[2]);
@@ -4283,9 +4340,11 @@ async function handleApi(req, res, pathname, body) {
     if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
     }
-    const baseTotal = computePrice(db.settings, place, Number(duration), level, shiftNorm);
-    if (baseTotal == null) return sendErr(res, 400, 'preço não configurado para este plantão');
-    const dynP = applyDynamic(baseTotal, date, shiftNorm, Number(duration));
+    const fullPrice = computePrice(db.settings, place, Number(duration), level, shiftNorm);
+    if (fullPrice == null) return sendErr(res, 400, 'preço não configurado para este plantão');
+    const baseTotal = plan24 && plan24.mode === 'proportional'
+      ? round2(fullPrice * plan24.minutes / 1440) : fullPrice;
+    const dynP = applyDynamic(baseTotal, orderDate, shiftNorm, Number(duration));
     const listTotal = dynP.listTotal; // preco final (dinamico se Gestora ativou)
     ensureUserExtras(u);
     // Cupom da Gestora OU codigo de indicacao (desconto p/ indicado).
@@ -4316,7 +4375,7 @@ async function handleApi(req, res, pathname, body) {
       discountAmount = listTotal; discountLabel = 'Voucher de plantão grátis';
     }
     const total = round2(listTotal - discountAmount);
-    const bonus = bonusForOrder(date, shiftNorm, Number(duration), addr);
+    const bonus = bonusForOrder(orderDate, shiftNorm, Number(duration), addr);
     const pct = db.settings.caregiverPct || 80;
     const caregiverShare = round2(listTotal * pct / 100 + bonus.amount);
     // Favorito recebe primeiro (30 min); depois abre p/ todos.
@@ -4341,7 +4400,13 @@ async function handleApi(req, res, pathname, body) {
     const chargeAmount = round2(total - creditApplied);
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
-      duration: Number(duration), shift: shiftNorm, date, arrivalTime: arrival, windowLabel: Number(duration)===24 ? '24h · 07:00–07:00' : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
+      duration: Number(duration), shift: shiftNorm, date: orderDate, arrivalTime: arrival,
+      h24Mode: plan24 ? plan24.mode : null,
+      effectiveMinutes: plan24 ? plan24.minutes : Number(duration) * 60,
+      plannedStartsAt: plan24 ? plan24.startsAt : null,
+      plannedEndsAt: plan24 ? plan24.endsAt : null,
+      full24Price: plan24 ? fullPrice : null,
+      windowLabel: plan24 ? plan24.windowLabel : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
       elder: elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
       voucherId: voucher ? voucher.id : null, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
@@ -4734,7 +4799,10 @@ async function handleApi(req, res, pathname, body) {
         // cuidador. Quem saiu não pode pegar o próprio substituto.
         substitute = {
           id: nextId('o'), familyId: order.familyId, caregiverId: null, place: order.place,
-          duration: order.duration, shift: order.shift, date: saoPauloParts(now).date, arrivalTime: order.arrivalTime || null,
+          duration: order.duration, shift: order.shift, date: order.date, arrivalTime: order.arrivalTime || null,
+          h24Mode: order.h24Mode || null, effectiveMinutes: effectiveMinutes(order),
+          plannedStartsAt: order.plannedStartsAt || null, plannedEndsAt: order.plannedEndsAt || shiftEndsAt(order),
+          full24Price: order.full24Price || null,
           windowLabel: order.windowLabel, level: order.level,
           address: order.address, hospital: order.hospital, elder: order.elder,
           total: order.total, creditApplied: 0, chargeAmount: 0,

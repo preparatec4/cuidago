@@ -22,7 +22,7 @@ const A = {
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
-  orderForm: { place: 'home', duration: 12, shift: 'day', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
+  orderForm: { place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [] },
   orderFields: {}, hospitalResults: [], hospitalGeo: null, hospitalNote: '',
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
@@ -1627,14 +1627,28 @@ function priceFor(place, level, dur, shift){
   const q = dynamicQuote(dateStr, dur, shift);
   return Math.round(base * (1 + q.pct/100) * 100) / 100;
 }
+// 24h dois modos (Bruno 2026-12-14): agendado inteiro 07h->07h preco tabela;
+// proporcional entrando agora ate 07h da manha seguinte, fracao do preco 24h.
+function fmtHoursTxt(minutes){
+  const h = Math.round(minutes/60*10)/10;
+  return h.toString().replace('.',',').replace(',0','') + 'h';
+}
+function h24Quote(place, level){
+  const now = saoPauloNow();
+  const minutes = Math.max(1, Math.round((now.minutes < 7*60 ? 7*60 - now.minutes : 1440 - (now.minutes - 7*60))));
+  const full = priceFor(place, level, 24);
+  const prop = full==null ? null : Math.round(full * minutes / 1440 * 100) / 100;
+  const hh = String(Math.floor(now.minutes/60)).padStart(2,'0'), mm = String(Math.floor(now.minutes%60)).padStart(2,'0');
+  return { minutes, hoursTxt: fmtHoursTxt(minutes), full, prop, startTxt: hh+':'+mm };
+}
 /* Trava de horário fixo (America/Sao_Paulo): diurno 07–19, noturno 19–07, 24h 07–07.
    Hoje, depois das 07:00, diurno e 24h de hoje travam (só noturno);
    depois das 19:00, tudo de hoje trava (só a partir de amanhã). */
 function saoPauloNow(){
   try {
-    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date());
+    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(new Date());
     const p={}; parts.forEach(x=>p[x.type]=x.value);
-    return { date: p.year+'-'+p.month+'-'+p.day, minutes: (Number(p.hour)%24)*60 + Number(p.minute) };
+    return { date: p.year+'-'+p.month+'-'+p.day, minutes: (Number(p.hour)%24)*60 + Number(p.minute) + Number(p.second||0)/60 };
   } catch(e){ const d=new Date(); return { date: d.toISOString().slice(0,10), minutes: d.getHours()*60+d.getMinutes() }; }
 }
 function shiftAvailability(dateStr){
@@ -1689,12 +1703,16 @@ function viewOrderForm(){
     : spNow.date;
   const effDate = f.date || A.orderFields['of-date'] || defaultDate;
   const av = shiftAvailability(effDate);
-  if (f.duration===24 && !av.h24 && av.night) { f.duration=12; f.shift='night'; }
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
   if (f.duration===12 && f.shift==='night' && !av.night && av.day) f.shift='day';
-  const price = f.place==='hospital' ? priceFor('hospital', null, f.duration)
-    : (f.level ? priceFor('home', f.level, f.duration) : null);
-  const shiftLabel = f.duration===24 ? '24h · 07h–07h' : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
+  const q24 = f.duration===24 ? h24Quote(f.place, f.level) : null;
+  const price = f.duration===24
+    ? (f.h24Mode==='proportional' ? q24.prop : q24.full)
+    : (f.place==='hospital' ? priceFor('hospital', null, f.duration)
+      : (f.level ? priceFor('home', f.level, f.duration) : null));
+  const shiftLabel = f.duration===24
+    ? (f.h24Mode==='proportional' ? '24h proporcional · agora ('+q24.startTxt+') até 07h · '+q24.hoursTxt : '24h agendado · 07h–07h')
+    : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
   let h = `<h1>Pedir cuidador</h1>${banner()}`;
   // 1) Data (+ faixa discreta da trava, uma linha só)
   h += `<label>📅 Data do plantão</label>
@@ -1735,27 +1753,37 @@ function viewOrderForm(){
   // 4) Duracao / turno (travados discretos)
   h += `<label>Duração</label><div class="seg seg-shift">
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
-    <button class="${f.duration===24?'on':''}" ${av.h24?'':'disabled'} onclick="A.setDuration(24)"><span>24 horas${av.h24?'':' 🔒'}</span>${av.reasons.h24?`<small class="lock-reason">${esc(av.reasons.h24)}</small>`:''}</button>
+    <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)"><span>24 horas</span></button>
+  </div>`;
+  if (f.duration===24) h += `<label>Como você quer o plantão de 24h?</label><div class="levels">
+    <button type="button" class="level-card ${f.h24Mode==='proportional'?'sel':''}" onclick="A.setH24Mode('proportional')"><span class="level-main"><b>⚡ Entrar agora — proporcional</b><small>Começa agora (${q24.startTxt}) e fica até às 7h da manhã seguinte: <b>${q24.hoursTxt}</b>. Você paga só essas horas, proporcional ao preço de 24h.</small></span><span class="price">${q24.prop!=null?BRL(q24.prop):'—'}</span></button>
+    <button type="button" class="level-card ${f.h24Mode==='scheduled'?'sel':''}" onclick="A.setH24Mode('scheduled')"><span class="level-main"><b>📅 Agendar 24h inteiras</b><small>Começa às 7h da manhã da data escolhida acima e fica 24h inteiras, até 7h do dia seguinte, com um cuidador só.</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
   </div>`;
   if (f.duration===12) h += `<label>Turno</label><div class="seg seg-shift">
     <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Dia · 07h–19h${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
     <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Noite · 19h–07h${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>`;
   // 4b) Chegada dentro do turno fixo + explicacao curta (seguranca)
-  const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
-  const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
-  const winSel = f.duration===24 ? av.windows.h24 : (f.shift==='night' ? av.windows.night : av.windows.day);
-  const arrivalOpts = [''];
-  for (let t = winSel.startAbs; t <= winSel.endAbs - 60; t += 60) {
-    if (t < av.nowAbs) continue; // horario que ja passou nao aparece
-    arrivalOpts.push(String(Math.floor((t % 1440) / 60)).padStart(2,'0') + ':00');
+  if (f.duration===24) {
+    h += f.h24Mode==='proportional'
+      ? `<div class="shift-info">🕐 <b>Proporcional: entra agora (${q24.startTxt}) e sai às 7h da manhã seguinte — ${q24.hoursTxt} de plantão.</b> Valor proporcional ao preço de 24h${q24.full!=null?' ('+BRL(q24.full)+')':''}: <b>${q24.prop!=null?BRL(q24.prop):'escolha o nível'}</b>, confirmado antes de pagar. O horário de saída é fixo às 7h, por segurança.</div>`
+      : `<div class="shift-info">🕐 <b>Agendado: 24h inteiras, das 7h da data escolhida até 7h do dia seguinte</b>, um cuidador só, pelo valor cheio de 24h${q24.full!=null?' (<b>'+BRL(q24.full)+'</b>)':''}. Se a data for hoje e já passou das 7h, escolha amanhã — ou use o proporcional entrando agora.</div>`;
+  } else {
+    const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
+    const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
+    const winSel = f.duration===24 ? av.windows.h24 : (f.shift==='night' ? av.windows.night : av.windows.day);
+    const arrivalOpts = [''];
+    for (let t = winSel.startAbs; t <= winSel.endAbs - 60; t += 60) {
+      if (t < av.nowAbs) continue; // horario que ja passou nao aparece
+      arrivalOpts.push(String(Math.floor((t % 1440) / 60)).padStart(2,'0') + ':00');
+    }
+    if (!arrivalOpts.includes(f.arrival||'')) f.arrival='';
+    const chegadaTxt = f.arrival ? f.arrival.replace(':00','h') : (startH+'h');
+    h += `<label>Horário de chegada da cuidadora</label>
+    <select id="of-arrival" onchange="captureOrderFields();A.orderForm.arrival=this.value;render()">
+      ${arrivalOpts.map(o=>`<option value="${o}" ${((f.arrival||'')===o)?'selected':''}>${o?o.replace(':00','h'):(av.nowAbs>=winSel.startAbs?'O quanto antes (agora)':'No início do plantão ('+startH+'h)')}</option>`).join('')}
+    </select>
+    <div class="shift-info">🕐 <b>${f.duration===24?'Plantão de 24h: 7h às 7h do dia seguinte.':(f.shift==='night'?'Plantão da NOITE: 19h às 7h.':'Plantão do DIA: 7h às 19h.')} Chegou depois? Sai às ${f.duration===24?'7h da manhã seguinte':endH} do mesmo jeito.</b>${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> — não estica depois.`:''} Valor cheio do plantão, mesmo chegando depois — sem desconto proporcional. Plantão fixo por segurança: ninguém sai de madrugada fora do horário.</div>`;
   }
-  if (!arrivalOpts.includes(f.arrival||'')) f.arrival='';
-  const chegadaTxt = f.arrival ? f.arrival.replace(':00','h') : (startH+'h');
-  h += `<label>Horário de chegada da cuidadora</label>
-  <select id="of-arrival" onchange="captureOrderFields();A.orderForm.arrival=this.value;render()">
-    ${arrivalOpts.map(o=>`<option value="${o}" ${((f.arrival||'')===o)?'selected':''}>${o?o.replace(':00','h'):(av.nowAbs>=winSel.startAbs?'O quanto antes (agora)':'No início do plantão ('+startH+'h)')}</option>`).join('')}
-  </select>
-  <div class="shift-info">🕐 <b>${f.duration===24?'Plantão de 24h: 7h às 7h do dia seguinte.':(f.shift==='night'?'Plantão da NOITE: 19h às 7h.':'Plantão do DIA: 7h às 19h.')} Chegou depois? Sai às ${f.duration===24?'7h da manhã seguinte':endH} do mesmo jeito.</b>${f.arrival?` Chegando às <b>${chegadaTxt}</b>, ela fica até às <b>${endH}</b> — não estica depois.`:''} Valor cheio do plantão, mesmo chegando depois — sem desconto proporcional. Plantão fixo por segurança: ninguém sai de madrugada fora do horário.</div>`;
   h += `<h2>Quem vai receber o cuidado</h2>
   <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria" value="${ofVal('of-elder-name')}">
   <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78" value="${ofVal('of-elder-age')}"></div></div>
@@ -1777,11 +1805,11 @@ function viewOrderForm(){
   ${A.extras.favorites.map(c=>`<option value="${c.id}" ${f.preferredCaregiverId===c.id?'selected':''}>${esc(c.name)}${c.verified?' ✔ verificado':''}</option>`).join('')}</select>
   <p class="small muted">Se o favorito recusar ou não responder em 30 minutos, o pedido abre para todos.</p>` : ''}
   <label style="display:block;margin:10px 0"><input type="checkbox" id="of-save" checked style="width:auto;margin-right:8px">Salvar endereço e ficha do idoso para pedir em poucos toques da próxima vez</label>
-  <label style="display:block;margin:10px 0"><input type="checkbox" id="of-recurrence" ${f.recurrence?'checked':''} style="width:auto;margin-right:8px" onchange="captureOrderFields();A.orderForm.recurrence=this.checked;render()">🔁 Repetir toda semana neste horário</label>
+  ${!(f.duration===24 && f.h24Mode==='proportional') ? `<label style="display:block;margin:10px 0"><input type="checkbox" id="of-recurrence" ${f.recurrence?'checked':''} style="width:auto;margin-right:8px" onchange="captureOrderFields();A.orderForm.recurrence=this.checked;render()">🔁 Repetir toda semana neste horário</label>
   ${f.recurrence ? `<label>Quais dias?</label><div class="row" style="flex-wrap:wrap">${['dom','seg','ter','qua','qui','sex','sáb'].map((d,i)=>`<button type="button" class="btn ${f.weekdays.includes(i)?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.toggleWeekday(${i})">${d}</button>`).join('')}</div>
-  <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}
+  <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">O 24h proporcional é para entrar agora, por isso não repete toda semana. Para repetir, escolha o 24h agendado.</p>'}
   ${insuranceHtml()}
-  ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); const base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null);
+  ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
     return q.pct>0 && base!=null ? `<div class="shift-info">📈 <b>Horário de maior procura:</b> neste dia/turno o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}% — ${esc(q.applied.map(x=>x.label).join(', '))}). O preço final é esse, confirmado antes de você pagar.</div>` : ''; })()}
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(price):'Escolha o nível'}</b></div>
   <button class="btn btn-red" onclick="A.submitOrder()">${f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(price):'')}</button>`;
@@ -1795,7 +1823,8 @@ A.useElderProfile = function(){ captureOrderFields(); const e=(A.extras||{}).eld
 A.toggleWeekday = function(d){ captureOrderFields(); const w=A.orderForm.weekdays;
   A.orderForm.weekdays = w.includes(d) ? w.filter(x=>x!==d) : [...w,d].sort(); render(); };
 A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
-A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; render(); };
+A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; if(d===24 && !A.orderForm.h24Mode) A.orderForm.h24Mode='proportional'; render(); };
+A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.orderForm.arrival=''; if(m==='proportional') A.orderForm.recurrence=false; render(); };
 A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
 A.setLevel = function(l){ captureOrderFields(); A.orderForm.level=l; render(); };
 A.setPay = function(m){ captureOrderFields(); A.orderForm.paymentMethod=m; render(); };
@@ -1847,7 +1876,13 @@ A.submitOrder = async function(){
   const elderName=val('of-elder-name');
   if (!val('of-date') && !f.date) return orderError('Escolha a data do plantão.');
   const avSubmit = shiftAvailability(val('of-date') || f.date);
-  if ((f.duration===24 && !avSubmit.h24) || (f.duration===12 && f.shift==='day' && !avSubmit.day) || (f.duration===12 && f.shift==='night' && !avSubmit.night)) {
+  if (f.duration===24 && f.h24Mode==='scheduled') {
+    const nowSP = saoPauloNow(); const chosen = val('of-date') || f.date;
+    if (chosen < nowSP.date || (chosen === nowSP.date && nowSP.minutes >= 7*60)) {
+      return orderError('O 24h agendado começa às 7h da manhã. Para essa data o horário já passou — escolha amanhã ou use o 24h proporcional entrando agora.');
+    }
+  }
+  if ((f.duration===12 && f.shift==='day' && !avSubmit.day) || (f.duration===12 && f.shift==='night' && !avSubmit.night)) {
     render();
     return orderError(avSubmit.note || 'Esse horário de plantão já passou para a data escolhida. Escolha outro turno ou outra data.');
   }
@@ -1870,7 +1905,7 @@ A.submitOrder = async function(){
     return orderError('Preencha o endereço completo onde o(a) cuidador(a) deve ir: rua, número, bairro e cidade.');
   }
   if (!elderName) return orderError('Informe o nome do(a) idoso(a).');
-  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', date: val('of-date') || f.date, level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.arrival || undefined };
+  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', h24Mode: f.duration===24?f.h24Mode:undefined, date: f.duration===24&&f.h24Mode==='proportional'?saoPauloNow().date:(val('of-date') || f.date), level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.duration===24 ? (f.h24Mode==='scheduled'?'07:00':undefined) : (f.arrival || undefined) };
   if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
   const couponVal = String(A.orderFields['of-coupon'] || '').trim().toUpperCase();
   if (couponVal) { if (couponVal.startsWith('CUIDA-')) body.referralCode = couponVal; else body.couponCode = couponVal; }
@@ -1907,7 +1942,7 @@ function viewTutorial(){
     <p><b>1.</b> Toque em <b>Pedir cuidador</b> aqui embaixo.</p>
     <p><b>2.</b> Escolha a <b>data</b> e onde vai ser: <b>em casa</b> ou no <b>hospital</b>.</p>
     <p><b>3.</b> Em casa, escolha como está o(a) idoso(a): independente, semi-dependente ou dependente — o preço aparece na hora.</p>
-    <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h (7h às 7h do dia seguinte)</b>. Pode pedir a qualquer hora dentro do plantão — o valor é o cheio do plantão e ela sai no horário fixo, por segurança.</p>
+    <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h</b>. No 24h você escolhe: <b>agendar as 24h inteiras</b> começando às 7h, ou <b>entrar agora pagando proporcional</b> até às 7h da manhã seguinte (ex.: pediu 16h, fica 15h e paga 15/24 do preço). No 12h o valor é o cheio do plantão.</p>
     <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
     <p><b>6.</b> Preencha o <b>endereço</b>, o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
     <p><b>7.</b> Toque em <b>Pagar e pedir cuidador</b> e pague Pix ou cartão. <b>Primeiro você paga, depois o chamado libera</b> para os cuidadores. Se não conseguir cuidador, você escolhe <b>estorno</b> ou <b>crédito no app</b> para o próximo plantão.</p>
@@ -2667,7 +2702,7 @@ function viewOrderDetail(){
     h += `<div class="card"><h3>❌ Cancelar plantão</h3>
     ${cp.phase==='antes_chegada'
       ? `<p class="muted small">Cancelando <b>antes do cuidador chegar</b>, você paga só a <b>taxa de atendimento de ${BRL(cp.fee)}</b> (${cp.feePct}% de ${BRL(cp.total)}). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>`
-      : `<p class="muted small">Cancelando <b>durante o plantão</b>, você paga o <b>proporcional ao tempo que o cuidador ficou: ${BRL(cp.proportional)}</b> (${cp.elapsedMin} min de ${o.duration}h). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>
+      : `<p class="muted small">Cancelando <b>durante o plantão</b>, você paga o <b>proporcional ao tempo que o cuidador ficou: ${BRL(cp.proportional)}</b> (${cp.elapsedMin} min de ${esc(o.durationLabel||o.duration+'h')}). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>
     <label style="display:block;margin:8px 0"><input type="checkbox" id="fam-cancel-not-alone" style="width:auto;margin-right:8px">Confirmo que o(a) idoso(a) <b>não vai ficar sozinho(a)</b></label>`}
     <button class="btn btn-blue" onclick="A.familyCancel('${o.id}','credit')">💰 Cancelar e ficar com crédito (${BRL(cp.refundable)})</button>
     <button class="btn btn-ghost" onclick="A.familyCancel('${o.id}','refund')">↩️ Cancelar e pedir estorno (${BRL(cp.refundable)})</button></div>`;
@@ -3226,8 +3261,8 @@ function viewManagerPrices(){
   const s = A.settings || {home:{independente:{h12:190,h24:340},semi:{h12:250,h24:440},dependente:{h12:320,h24:560}},hospital:{h12:240,h24:420},caregiverPct:80,primePrice:19.99};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
-  ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h fixo (R$)</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
-  <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>Diurno 12h (R$)</label><input name="hospDay" type="number" step="0.01" value="${s.hospital.day12}"></div><div><label>Noturno 12h (R$)</label><input name="hospNight" type="number" step="0.01" value="${s.hospital.night12}"></div><div><label>24h fixo (R$)</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
+  ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
+  <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>Diurno 12h (R$)</label><input name="hospDay" type="number" step="0.01" value="${s.hospital.day12}"></div><div><label>Noturno 12h (R$)</label><input name="hospNight" type="number" step="0.01" value="${s.hospital.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
   <div class="card"><h3>Repartição e Prime</h3>
   <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
