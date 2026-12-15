@@ -185,7 +185,7 @@ function setTabbar(){
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Transporte','🛵🚗'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
@@ -969,7 +969,7 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.kind==='elderly_ride' && o.roundTrip) {
     const elapsed = o.waitElapsedMinutes!=null ? o.waitElapsedMinutes : (o.waitActualMinutes||0);
     h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min.</div>`;
-    if (viewerRole==='family' && ['collected','waiting_destination'].includes(o.status)) {
+    if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
       if (o.extraPayment && o.extraPayment.status==='pending') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
       else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
     }
@@ -1045,13 +1045,14 @@ function readAddressFields(prefix){
   const v = id => { const el=document.getElementById(prefix+'-'+id); return el ? el.value.trim() : ''; };
   return { street:v('street'), number:v('number'), neighborhood:v('neighborhood'), city:v('city'), complement:v('complement') };
 }
-function viewDeliveryFamily(){
+function viewDeliveryFamily(opts){
+  opts = opts || {};
   const d = A.delivery || { pharmacies:[], products:[], myOrders:[], config:{} };
   const cfg = d.config || {};
-  let h = `<h1>🛵 CuidaGo Entrega</h1>${banner()}
+  let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — farmácias e encomendas</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
   <div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Só encomendas:</b> remédio, fralda, documento, exame. <b>Não transportamos pessoa/idoso de moto.</b> Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.</div>
   <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>`;
-  if ((d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o,'family')).join('');
+  if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   const pharmacies = (d.pharmacies||[]).filter(ph=>ph.status==='approved');
   h += `<h2>💊 Farmácias parceiras</h2>`;
   if (!pharmacies.length) h += `<div class="empty">Nenhuma farmácia parceira aprovada ainda.<br>Quando uma farmácia se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`;
@@ -1312,7 +1313,9 @@ function viewDeliveryCaregiver(){
   if (!accepted.length && !(d.myOrders||[]).length) h += `<div class="empty">Aceite um plantão para chamar o transporte aqui ou direto no plantão aceito.</div>`;
   accepted.forEach(o=>{ h += caregiverRideHtml(o); });
   const others = (d.myOrders||[]).filter(x=>!accepted.some(o=>o.id===x.shiftOrderId));
-  if (others.length) h += `<h2>Minhas corridas</h2>` + others.map(o=>deliveryOrderHtml(o,'caregiver')).join('');
+  if (others.length) h += `<h2>Meus pedidos e corridas</h2>` + others.map(o=>deliveryOrderHtml(o,'caregiver')).join('');
+  h += `<div class="cert-banner ok">🛵💊 <b>Você também pode pedir:</b> farmácias parceiras, busca/entrega de encomenda e carro para o idoso aqui embaixo — e produtos na aba <b>Loja</b> 🛒. Você paga Pix ou cartão, igual à família.</div>`;
+  h += viewDeliveryFamily({skipOrders:true});
   return h;
 }
 function viewCourier(){

@@ -3977,7 +3977,6 @@ async function handleApi(req, res, pathname, body) {
     let pickupAddress = null, dropoffAddress = null, description = String(b.description || '').slice(0, 600);
     let shiftOrder = null;
     if (kind === 'pharmacy') {
-      if (u.role !== 'family') return sendErr(res, 403, 'Compra em farmácia parceira é para a família.');
       pharmacy = (db.pharmacies || []).find(ph => ph.id === b.pharmacyId && ph.status === 'approved' && !ph.deletedAt);
       if (!pharmacy) return sendErr(res, 404, 'Farmácia não encontrada ou ainda não aprovada pela Gestora.');
       fulfillment = ['pharmacy_own','car'].includes(b.fulfillment) ? b.fulfillment : 'moto';
@@ -4002,7 +4001,6 @@ async function handleApi(req, res, pathname, body) {
       dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
       if (!dropoffAddress) return sendErr(res, 400, 'Informe o endereço de entrega com rua e cidade.');
     } else if (kind === 'elderly_ride') {
-      if (u.role !== 'family') return sendErr(res, 403, 'Carro para o idoso é pedido pela família.');
       pickupAddress = await ensureAddressGeo(cleanAddress(b.pickupAddress));
       dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
       if (!pickupAddress || !dropoffAddress) return sendErr(res, 400, 'Informe onde buscar o idoso e o destino (consulta, exame ou hospital), com rua e cidade.');
@@ -4025,7 +4023,6 @@ async function handleApi(req, res, pathname, body) {
         : { ...(shiftOrder.address || {}), lat: shiftOrder.lat, lng: shiftOrder.lng };
       description = 'Transportar o(a) cuidador(a) ' + u.name + ' até o plantão. Não é transporte do idoso.';
     } else {
-      if (u.role !== 'family') return sendErr(res, 403, 'Busca/entrega avulsa é para a família.');
       if (!description.trim()) return sendErr(res, 400, 'Descreva o que o motoqueiro vai buscar/levar (ex.: remédio na farmácia, exame, documento).');
       pickupAddress = kind === 'shop'
         ? { street: shopConfig().pickupAddress, number: '', neighborhood: '', city: 'Contagem', complement: '', lat: shopConfig().pickupLat, lng: shopConfig().pickupLng }
