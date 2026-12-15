@@ -5002,7 +5002,16 @@ async function handleApi(req, res, pathname, body) {
         lat: o.lat, lng: o.lng, total: o.total, createdAt: o.createdAt,
         familyName: (findUserById(o.familyId) || {}).name || null,
         paymentStatus: o.payment && o.payment.status || null,
+        payment: o.payment ? { status: o.payment.status || null, asaasStatus: o.payment.asaasStatus || null, chargeId: o.payment.chargeId ? '…' + String(o.payment.chargeId).slice(-4) : null } : null,
+        paymentMethod: o.paymentMethod || null,
         asaasStatus: o.payment && o.payment.asaasStatus || null,
+        asaasBillingType: o.payment && o.payment.asaasBillingType || null,
+        chargeIdTail: o.payment && o.payment.chargeId ? String(o.payment.chargeId).slice(-4) : null,
+        lastCheckedAt: o.payment && o.payment.lastCheckedAt || null,
+        checkError: o.payment && o.payment.checkError || null,
+        lastWebhookEvent: o.payment && o.payment.lastWebhookEvent || null,
+        lastWebhookAt: o.payment && o.payment.lastWebhookAt || null,
+        paymentExpiresAt: o.paymentExpiresAt || null,
         refundChoice: o.refundChoice || null,
       }));
     const openSos = (db.sosAlerts || [])

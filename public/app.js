@@ -1439,6 +1439,16 @@ function asaasStatusLabel(o){
   if (st) return 'Status no Asaas: '+st;
   return o.payment && o.payment.chargeId ? '⏳ Aguardando confirmação do Asaas' : 'Pagamento ainda não gerado';
 }
+function payCheckHtml(o){
+  const c=A.payCheck;
+  if(!c||c.id!==o.id) return '';
+  const cls=c.state==='ok'?'ok':c.state==='err'?'err':'cert-banner';
+  return `<div id="pay-check-feedback" class="${cls}" role="status" aria-live="polite" style="margin:10px 0">${esc(c.msg)}${c.at?' <span class="small">('+hm(c.at)+')</span>':''}</div>`;
+}
+function payCheckButton(o){
+  const loading=A.payCheck&&A.payCheck.id===o.id&&A.payCheck.state==='loading';
+  return `<button class="btn btn-green" ${loading?'disabled':''} onclick="A.checkPayment('${o.id}')">${loading?'⏳ Conferindo no Asaas…':'Já paguei — conferir'}</button>`;
+}
 function orderPaymentNote(o){
   if (o.status==='awaiting_payment') return asaasStatusLabel(o) + (o.paymentExpiresAt ? ' · pague até '+hm(o.paymentExpiresAt) : '');
   if (o.status==='expired_unpaid') return '⚠️ Pedido expirou sem confirmação — se você pagou, abra e toque em “Já paguei — conferir”. ' + asaasStatusLabel(o);
@@ -2615,7 +2625,7 @@ function viewOrderDetail(){
     if (o.payment && o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
     if (o.payment && o.payment.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.payment.pixPayload)}</textarea>`;
     if (o.payment && o.payment.invoiceUrl) h += `<a class="btn btn-blue" href="${esc(o.payment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento ${o.paymentMethod==='pix'?'Pix':'com cartão'}</a>`;
-    h += `<button class="btn btn-green" onclick="A.checkPayment('${o.id}')">Já paguei — conferir</button>`;
+    h += `<p class="muted small">${esc(asaasStatusLabel(o))}</p>` + payCheckHtml(o) + payCheckButton(o);
     if (!o.payment || !o.payment.chargeId) {
       if (o.payment && o.payment.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.retryPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
       else if (o.paymentMethod==='pix') h += `<button class="btn btn-blue" onclick="A.retryPayment('${o.id}','card')">💳 Pagar com cartão agora</button><button class="btn btn-ghost" onclick="A.retryPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
@@ -2627,13 +2637,13 @@ function viewOrderDetail(){
     <p class="muted small">O prazo de 30 minutos para pagar terminou e o chamado <b>não foi enviado aos cuidadores</b>. Seu pedido <b>não foi apagado</b> — ele fica em <b>Meus pedidos</b>.</p>
     <p class="muted small">${esc(asaasStatusLabel(o))}</p>
     <p class="muted small">Se você já pagou (o cartão pode ter descontado e o Asaas confirmar depois), toque abaixo para conferir. Se confirmar, você escolhe aqui mesmo <b>estorno ou crédito no app</b> de ${BRL(o.total)}. Se não pagou, é só fazer um novo pedido.</p>
-    <button class="btn btn-green" onclick="A.checkPayment('${o.id}')">Já paguei — conferir</button>
+    ${payCheckHtml(o)}${payCheckButton(o)}
     <button class="btn btn-blue" onclick="A.goTab('order')">Fazer novo pedido</button></div>`;
   } else if (isFamily && ['pending','no_caregiver'].includes(o.status) && !o.caregiverId) {
     const refundable = o.refundableAmount != null ? o.refundableAmount : o.total;
     h += `<div class="card"><h3>${o.status==='pending' ? '✅ Pago — buscando cuidador' : '😔 Não conseguimos cuidador para este plantão'}</h3>
     <p class="muted small">${o.status==='pending' ? 'Seu chamado está liberado para os cuidadores. Se ninguém aceitar até o fim do plantão, ou se você cancelar agora, escolha o que fazer com os '+BRL(refundable)+' pagos:' : 'Escolha o que fazer com os '+BRL(refundable)+' pagos:'}</p>
-    <button class="btn btn-blue" onclick="A.refundChoice('${o.id}','credit')">💰 Ficar com crédito no app (${BRL(refundable)})</button>
+    ${payCheckHtml(o)}<button class="btn btn-blue" onclick="A.refundChoice('${o.id}','credit')">💰 Ficar com crédito no app (${BRL(refundable)})</button>
     <button class="btn btn-ghost" onclick="A.refundChoice('${o.id}','refund')">↩️ Quero o estorno (${BRL(refundable)})</button></div>`;
   } else if (o.payment && o.payment.status === 'paid') {
     h += `<div class="cert-banner ok">✅ Pagamento confirmado.</div>`;
@@ -2784,7 +2794,30 @@ A.shareOrder = async function(id){
     if (box) box.innerHTML='<div class="ok">Código: <b style="font-size:20px">'+esc(r.code)+'</b><br><span class="small">'+esc(r.note)+'</span></div>';
   } catch(e){ A.err=e.message; render(); }
 };
-A.checkPayment = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-check'); A.mine = await api('GET','/orders/mine'); const o=A.currentOrder; A.msg = o.status==='pending' ? 'Pagamento confirmado! Chamado liberado para os cuidadores.' : o.status==='no_caregiver' ? 'Pagamento confirmado, mas o pedido já tinha expirado — escolha abaixo estorno ou crédito no app.' : (o.payment && o.payment.asaasStatus==='AWAITING_RISK_ANALYSIS' ? 'O Asaas ainda está analisando o cartão (análise de risco). O pedido fica em Meus pedidos e libera sozinho quando aprovar — confira de novo em alguns minutos.' : o.status==='expired_unpaid' ? 'Ainda não confirmou no Asaas'+(o.payment && o.payment.asaasStatus ? ' (status: '+o.payment.asaasStatus+')' : '')+'. O pedido expirado continua em Meus pedidos: se o pagamento confirmar depois, você escolhe estorno ou crédito.' : 'Ainda não confirmou no Asaas' + (o.payment && o.payment.asaasStatus ? ' (status: '+o.payment.asaasStatus+')' : '') + '. Se já pagou, aguarde alguns segundos e confira de novo.'); render(); } catch(e){ A.err=e.message; render(); } };
+A.checkPayment = async function(id){
+  if (A.payCheck && A.payCheck.id===id && A.payCheck.state==='loading') return;
+  A.payCheck={id,state:'loading',msg:'⏳ Conferindo seu pagamento no Asaas…',at:Date.now()}; A.err=''; A.msg=''; render();
+  const fb=document.getElementById('pay-check-feedback'); if(fb) fb.scrollIntoView({behavior:'smooth',block:'center'});
+  try {
+    A.currentOrder = await api('POST','/orders/'+id+'/payment-check');
+    try { A.mine = await api('GET','/orders/mine'); } catch(e){}
+    const o=A.currentOrder, st=o.payment&&o.payment.asaasStatus, checkErr=o.payment&&o.payment.checkError;
+    let msg,state='info';
+    if (o.status==='pending') { msg='✅ Pagamento confirmado! Chamado liberado para os cuidadores.'; state='ok'; }
+    else if (o.status==='no_caregiver') { msg='✅ Pagamento confirmado, mas o pedido já tinha expirado — escolha abaixo estorno ou crédito no app.'; state='ok'; }
+    else if (checkErr) { msg='⚠️ Não consegui consultar o Asaas agora ('+checkErr+'). Seu pedido continua aqui — toque em conferir de novo em alguns segundos.'; state='err'; }
+    else if (st==='AWAITING_RISK_ANALYSIS') msg='⏳ Conferi agora: o Asaas ainda está em análise de risco do cartão. Pode aparecer desconto/reserva no cartão antes da aprovação. O pedido fica em Meus pedidos e libera sozinho quando aprovar — confira de novo em alguns minutos.';
+    else if (st==='PENDING') msg='⏳ Conferi agora: o Asaas ainda mostra a cobrança como pendente (PENDING), sem confirmação. Se você pagou pelo link, aguarde alguns segundos e confira de novo; não pague outra vez.';
+    else if (st==='OVERDUE') { msg='⚠️ Conferi agora: a cobrança está vencida no Asaas (OVERDUE) e não foi confirmada. Não pague essa cobrança de novo — gere um novo pagamento ou faça novo pedido.'; state='err'; }
+    else if (['REFUNDED','CHARGEBACK_REQUESTED'].includes(st)) { msg='↩️ Conferi agora: o Asaas mostra '+st+' (estorno/chargeback). O chamado não foi liberado.'; state='err'; }
+    else if (!o.payment||!o.payment.chargeId) { msg='⚠️ Ainda não há cobrança gerada neste pedido. Use o botão de gerar pagamento acima.'; state='err'; }
+    else msg='⏳ Conferi agora: ainda não confirmou no Asaas'+(st?' (status: '+st+')':'')+'. Aguarde alguns segundos e confira de novo; não pague outra vez.';
+    A.payCheck={id,state,msg,at:Date.now()}; render();
+  } catch(e){
+    A.payCheck={id,state:'err',msg:'⚠️ Não consegui conferir agora: '+e.message+'. Seu pedido continua em Meus pedidos — tente de novo.',at:Date.now()}; render();
+  }
+  const fb2=document.getElementById('pay-check-feedback'); if(fb2) fb2.scrollIntoView({behavior:'smooth',block:'center'});
+};
 A.retryPayment = async function(id, method){ try { A.currentOrder = await api('POST','/orders/'+id+'/payment-retry', method?{method}:{}); if (A.currentOrder.pixUnavailable) A.err='Pix ainda aguardando aprovação do Asaas — pague com cartão ou tente o Pix mais tarde.'; else if (A.currentOrder.payment && A.currentOrder.payment.chargeId) A.msg='Cobrança gerada — pague para liberar o chamado.'; A.mine = await api('GET','/orders/mine'); render(); } catch(e){ A.err=e.message; render(); } };
 A.cancelOrder = async function(id){ try { A.currentOrder = await api('POST','/orders/'+id+'/cancel',{}); A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg='Pedido cancelado.'; render(); } catch(e){ A.err=e.message; render(); } };
 A.familyCancel = async function(id, choice){
@@ -3178,7 +3211,8 @@ function viewManagerMonitoring(){
       h += `<div class="card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
       <div class="meta">👵 ${esc(o.elderName||'Idoso(a)')} · 📍 ${esc(o.addressText||'—')}</div>
       <div class="meta">Família: <b>${esc(o.familyName||'—')}</b> · Pedido ${ageText(o.createdAt)} · ${BRL(o.total)}</div>
-      <div class="meta">${esc(orderPaymentNote(o))}${o.refundChoice==='pending'?' · aguardando família escolher estorno/crédito':''}</div></div>`;
+      <div class="meta">${esc(orderPaymentNote(o))}${o.refundChoice==='pending'?' · aguardando família escolher estorno/crédito':''}</div>
+      <div class="meta small">Diagnóstico cobrança: ${esc(o.paymentMethod==='pix'?'Pix':'Cartão')}${o.asaasBillingType?' · '+esc(o.asaasBillingType):''} · status Asaas <b>${esc(o.asaasStatus||'—')}</b>${o.chargeIdTail?' · cobrança …'+esc(o.chargeIdTail):' · sem cobrança'}${o.lastCheckedAt?' · última conferência '+hm(o.lastCheckedAt):''}${o.lastWebhookEvent?' · webhook '+esc(o.lastWebhookEvent)+(o.lastWebhookAt?' '+hm(o.lastWebhookAt):''):' · sem webhook registrado'}${o.checkError?' · <span class="err">erro consulta: '+esc(o.checkError)+'</span>':''}</div></div>`;
     });
   }
   h += `<p class="small muted">Limite do link: se o cuidador fechar o app, desligar o GPS ou ficar sem internet, a posição para de atualizar e aparece como atrasada/sem GPS. No app instalado da Play Store dá para reforçar esse rastreio em segundo plano.</p>`;
