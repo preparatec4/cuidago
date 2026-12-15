@@ -1251,6 +1251,7 @@ function caregiverRideHtml(o){
   else if (o.status==='accepted') {
     const q = A.rideQuote[o.id];
     h += `<p><b>Deseja chamar transporte do CuidaGo para te levar até o plantão?</b></p>
+    <p class="small muted"><b>Só ida</b> até o plantão: você trabalha o plantão e, na volta, chama outro transporte se quiser. Ida + espera + volta é só para o idoso ir ao médico/hospital.</p>
     <p class="small muted">Escolha moto ou carro: quem te busca é o motoqueiro ou o motorista, conforme o veículo escolhido.</p>
     <div class="seg">
       <button class="${(A.rideVehicle||'moto')==='moto'?'on':''}" onclick="A.rideVehicle='moto';delete A.rideQuote['${o.id}'];render()">🛵 Moto</button>

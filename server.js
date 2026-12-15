@@ -4829,7 +4829,10 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && action === 'payment-check') {
       const u = needRole(['family']); if (!u) return;
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
-      await refreshPaymentStatus(order, true);
+      if (!pagamentoReal() && order.status === 'awaiting_payment') {
+        const dispatch = markOrderPaid(order, 'simulado');
+        if (dispatch) pushNewOrder(order);
+      } else await refreshPaymentStatus(order, true);
       if (expireOrders()) await saveDb();
       await saveDb();
       return sendJson(res, 200, orderView(order, u));
