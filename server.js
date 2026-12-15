@@ -134,21 +134,27 @@ async function sendPushToUsers(userIds, payload, opts) {
     return { sent, failed };
   } catch (e) { return { sent: 0, failed: 0 }; }
 }
-function pushNewOrder(order) {
+function pushNewOrder(order, onlyUserId) {
   const preferredActive = order.preferredCaregiverId && order.preferredUntil && Date.now() < order.preferredUntil
     && !(order.refusedBy || []).includes(order.preferredCaregiverId);
   const targets = db.users
     .filter(u => u.role === 'caregiver' && u.online && !isBlocked(u)
       && !(order.refusedBy || []).includes(u.id)
-      && (!preferredActive || u.id === order.preferredCaregiverId))
+      && (!preferredActive || u.id === order.preferredCaregiverId) && (!onlyUserId || u.id === onlyUserId))
     .map(u => u.id);
-  if (!targets.length) return;
+  order.dispatchLog = order.dispatchLog || [];
+  order.dispatchLog.push({ at: Date.now(), onlineCaregivers: targets.length });
+  if (!targets.length) { saveDb(); return; }
   const onde = [order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ');
   sendPushToUsers(targets, {
     title: 'Preciso de cuidador',
     body: 'Plantao de ' + order.duration + 'h' + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
     tag: 'pedido-' + order.id, url: '/?abrir=pedidos', kind: 'order', orderId: order.id,
-  }, { urgency: 'high', ttl: 3600 });
+  }, { urgency: 'high', ttl: 3600 }).then(r => {
+    const last = order.dispatchLog[order.dispatchLog.length - 1];
+    if (last) { last.pushSent = r.sent; last.pushFailed = r.failed; }
+    saveDb();
+  });
 }
 
 function asaasRequest(method, apiPath, payload, apiKey) {
@@ -2633,7 +2639,7 @@ async function handleApi(req, res, pathname, body) {
       return sendErr(res, 400, 'inscricao de notificacao invalida');
     }
     db.pushSubs = db.pushSubs || [];
-    const existing = db.pushSubs.find(x => x.subscription && x.subscription.endpoint === sub.endpoint);
+    const existing = db.pushSubs.find(x => x.userId === u.id && x.subscription && x.subscription.endpoint === sub.endpoint);
     if (existing) { existing.userId = u.id; existing.subscription = sub; existing.ua = String(req.headers['user-agent'] || '').slice(0, 200); }
     else db.pushSubs.push({ id: nextId('push'), userId: u.id, subscription: sub, createdAt: Date.now(), ua: String(req.headers['user-agent'] || '').slice(0, 200) });
     await saveDb();
@@ -2815,6 +2821,10 @@ async function handleApi(req, res, pathname, body) {
     // Fora de plantão e offline, a posição atual sai do monitoramento.
     if (!online && !activeOrderForCaregiver(u.id)) u.lastLocation = null;
     await saveDb();
+    // Ficou online depois do pagamento: recebe o push dos chamados aguardando.
+    if (online) {
+      for (const o of db.orders.filter(x => x.status === 'pending' && !(x.refusedBy || []).includes(u.id))) pushNewOrder(o, u.id);
+    }
     return sendJson(res, 200, { online: u.online, hasLocation: !!(u.lastLocation && u.lastLocation.lat != null) });
   }
   if (method === 'POST' && pathname === '/api/caregiver/location') {
@@ -4360,6 +4370,7 @@ async function handleApi(req, res, pathname, body) {
     if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
     if (expireOrders()) await saveDb();
+    for (const o of db.orders.filter(x => x.status === 'awaiting_payment')) await refreshPaymentStatus(o);
     const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id)
       && !(o.preferredCaregiverId && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id));
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
