@@ -966,6 +966,14 @@ function deliveryOrderHtml(o, viewerRole){
   if ((o.items||[]).length) h += o.items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
   if (o.packageSize==='grande' || o.weightKg>=10) h += `<p class="small">📦 <b>Pacote grande/pesado</b>${o.weightKg?' · '+String(o.weightKg).replace('.',',')+' kg':''} — entrega de ${o.vehicleType==='car'?'carro':'moto'}.</p>`;
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
+  if (o.kind==='elderly_ride' && o.roundTrip) {
+    const elapsed = o.waitElapsedMinutes!=null ? o.waitElapsedMinutes : (o.waitActualMinutes||0);
+    h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min.</div>`;
+    if (viewerRole==='family' && ['collected','waiting_destination'].includes(o.status)) {
+      if (o.extraPayment && o.extraPayment.status==='pending') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
+      else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
+    }
+  }
   if (o.kind==='pharmacy' && ['moto','car'].includes(o.fulfillment) && ['waiting_courier','courier_accepted'].includes(o.status)) {
     h += o.pharmacyPreparing
       ? `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🧺 <b>Farmácia separando</b> há ${o.preparingMinutes||0} min · ${o.courierId ? (o.vehicleType==='car'?'motorista':'motoqueiro')+' já aceitou e está a caminho — coleta só quando a farmácia marcar pronto.' : (o.vehicleType==='car'?'motorista':'motoqueiro')+' já foi acionado ao mesmo tempo.'}</div>`
@@ -1013,7 +1021,15 @@ function deliveryOrderHtml(o, viewerRole){
   if (viewerRole==='courier' && o.status==='collected') {
     if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
     <label>Nome de quem recebeu</label><input id="del-receiver-${o.id}" placeholder="Nome de quem recebeu">`;
-    h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':o.kind==='elderly_ride'?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
+    if (o.kind==='elderly_ride' && o.roundTrip) h += `<button class="btn btn-blue" onclick="A.waitStart('${o.id}')">🕐 Cheguei ao destino — iniciar espera</button>`;
+    else h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':o.kind==='elderly_ride'?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
+  }
+  if (viewerRole==='courier' && o.status==='waiting_destination') {
+    h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🕐 <b>Aguardando no destino: ${o.waitElapsedMinutes||0} min</b> (estimativa paga ${o.waitEstimatedMinutes||0} min). Fique por perto.</div>
+    <button class="btn btn-green" onclick="A.waitEnd('${o.id}')">🚗 Consulta terminou — voltar com o idoso</button>`;
+  }
+  if (viewerRole==='courier' && o.status==='returning') {
+    h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">✅ Chegamos de volta</button>`;
   }
   return h + `</div>`;
 }
@@ -1085,11 +1101,15 @@ function viewDeliveryFamily(){
   <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
   <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
   <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', {})}
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-round" style="width:auto;margin-right:8px">Ida e volta</label>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-round" style="width:auto;margin-right:8px">Ida e volta <b>com motorista esperando</b> (consulta/exame)</label>
+  <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
+  <select id="elderly-wait"><option value="30">Até 30 min</option><option value="60" selected>Até 1 hora</option><option value="90">Até 1h30</option><option value="120">Até 2 horas</option><option value="180">Até 3 horas</option></select>
+  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:15} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando o motorista chega ao destino e aparece no app. Se demorar mais, você autoriza +1h pelo app antes de estourar a estimativa. Teto de ${cfg.waitCapMinutes||240} min.</p>
   <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
   <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
   <button class="btn btn-blue" onclick="A.quoteElderly()">Ver valor estimado</button>
   ${A.elderlyQuote?`<div class="price-big">${BRL(A.elderlyQuote.deliveryFee)}</div>
+  ${A.elderlyQuote.waiting&&A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:''}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
   <button class="btn btn-green" onclick="A.callElderlyCar()">Chamar carro por ${BRL(A.elderlyQuote.deliveryFee)}</button>`:''}
@@ -1152,8 +1172,9 @@ A.errandCheckout = async function(){
 A.quoteElderly = async function(){
   const pickupAddress=readAddressFields('elderly-pickup'), dropoffAddress=readAddressFields('elderly-drop');
   const roundTrip=document.getElementById('elderly-round').checked;
-  try { A.elderlyQuote=await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:'car',roundTrip});
-    A.elderlyForm={pickupAddress,dropoffAddress,roundTrip,
+  const waitMinutes=Number((document.getElementById('elderly-wait')||{}).value||60);
+  try { A.elderlyQuote=await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:'car',roundTrip,waitMinutes});
+    A.elderlyForm={pickupAddress,dropoffAddress,roundTrip,waitMinutes,
       companion:document.getElementById('elderly-companion').checked,
       wheelchair:document.getElementById('elderly-wheel').checked,
       description:document.getElementById('elderly-desc').value,
@@ -1179,6 +1200,19 @@ A.retryDeliveryPayment = async function(id, method){
 };
 A.deliveryWaitMore = async function(id){
   try { const r=await api('POST','/delivery/orders/'+id+'/wait-more',{}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.extendWaiting = async function(id){
+  if (!confirm('Autorizar mais 1 hora de espera do motorista? Você paga agora e o relógio continua.')) return;
+  try { const r=await api('POST','/delivery/orders/'+id+'/wait-extend',{method:A.deliveryMethod||'pix'}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.waitStart = async function(id){
+  try { await api('POST','/delivery/orders/'+id+'/wait-start',{}); await reloadDelivery(); A.msg='Espera iniciada. Relógio rodando para a família ver.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.waitEnd = async function(id){
+  try { await api('POST','/delivery/orders/'+id+'/wait-end',{}); await reloadDelivery(); A.msg='Espera encerrada. Boa volta!'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.deliveryIncrease = async function(id){
@@ -3536,6 +3570,11 @@ function managerExtrasHtml(){
     <div><label>Por km carro (R$)</label><input name="carPerKm" type="number" step="0.01" min="0" value="${delCfg.carPerKm!=null?delCfg.carPerKm:1.6}"></div></div>
     <div class="row"><div><label>Por minuto carro (R$)</label><input name="carPerMinute" type="number" step="0.01" min="0" value="${delCfg.carPerMinute!=null?delCfg.carPerMinute:0.25}"></div>
     <div><label>Sua comissão do carro (%)</label><input name="carPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.carPlatformPct!=null?delCfg.carPlatformPct:20}"></div></div>
+    <h3>🕐 Espera do motorista no médico (ida + espera + volta)</h3>
+    <p class="small muted">Benchmark: Uber paga espera por minuto após franquia curta (relatos R$ 0,67–1,02/min); motorista particular em BH cobra R$ 70–120/h. Padrão CuidaGo: franquia grátis + valor por minuto abaixo, comissão do carro sobre a espera também. Família escolhe a estimativa, vê o relógio e autoriza +1h pelo app.</p>
+    <div class="row"><div><label>Franquia grátis (min)</label><input name="waitFreeMinutes" type="number" min="0" max="120" value="${delCfg.waitFreeMinutes!=null?delCfg.waitFreeMinutes:15}"></div>
+    <div><label>Espera por minuto (R$)</label><input name="waitPerMinute" type="number" step="0.01" min="0" value="${delCfg.waitPerMinute!=null?delCfg.waitPerMinute:0.75}"></div>
+    <div><label>Teto de espera (min)</label><input name="waitCapMinutes" type="number" min="30" max="720" value="${delCfg.waitCapMinutes||240}"></div></div>
     <p class="small muted">Exemplos de carro:</p>
     ${(fin.carExamples||[]).map(e=>`<div class="kv"><span>Carro ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motorista ${BRL(e.courier)}</b></div>`).join('')}
     <p class="small muted">Comissões de entrega registradas: <b>${BRL(fin.deliveryCommissionTotal||0)}</b>. Repasse que falhar fica em “Repasses pendentes” no topo de Finanças.</p>
@@ -3571,7 +3610,7 @@ A.saveDeliveryConfig = async function(ev){
     commissionMotoPct:n('commissionMotoPct'), errandPlatformPct:n('errandPlatformPct'),
     baseFee:n('baseFee'), perKm:n('perKm'), perMinute:n('perMinute'), minFee:n('minFee'),
     acceptRadiusKm:n('acceptRadiusKm'), courierAcceptAlertMinutes:n('courierAcceptAlertMinutes'), courierRadiusExpandMinutes:n('courierRadiusExpandMinutes'), courierRadiusExpandKm:n('courierRadiusExpandKm'), courierMaxRadiusKm:n('courierMaxRadiusKm'), carBaseFee:n('carBaseFee'), carPerKm:n('carPerKm'),
-    carPerMinute:n('carPerMinute'), carMinFee:n('carMinFee'), carPlatformPct:n('carPlatformPct')}});
+    carPerMinute:n('carPerMinute'), carMinFee:n('carMinFee'), carPlatformPct:n('carPlatformPct'), waitFreeMinutes:n('waitFreeMinutes'), waitPerMinute:n('waitPerMinute'), waitCapMinutes:n('waitCapMinutes')}});
     A.settings = await api('GET','/settings'); await reloadFinances();
     A.msg='Entrega e comissões salvas. Confira os exemplos de 3, 5 e 10 km.'; render(); }
   catch(e){ A.err=e.message; render(); }

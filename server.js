@@ -2016,6 +2016,9 @@ function deliveryConfig() {
     carBaseFee: money(c.carBaseFee, 3), carPerKm: money(c.carPerKm, 1.6),
     carPerMinute: money(c.carPerMinute, 0.25), carMinFee: money(c.carMinFee, 8),
     carPlatformPct: pct(c.carPlatformPct, 20),
+    waitFreeMinutes: Math.min(120, Math.max(0, Number(c.waitFreeMinutes != null ? c.waitFreeMinutes : 15) || 0)),
+    waitPerMinute: money(c.waitPerMinute, 0.75),
+    waitCapMinutes: Math.min(720, Math.max(30, Number(c.waitCapMinutes) || 240)),
     acceptRadiusKm: Math.min(200, Math.max(1, Number(c.acceptRadiusKm) || 25)),
     courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(c.courierAcceptAlertMinutes) || 10)),
     courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(c.courierRadiusExpandMinutes) || 5)),
@@ -2053,6 +2056,14 @@ function deliveryFeeFor(distanceKm, vehicleType) {
   const minutes = km / cfg.avgSpeedKmh * 60;
   if (vehicleType === 'car') return round2(Math.max(cfg.carMinFee, cfg.carBaseFee + cfg.carPerKm * km + cfg.carPerMinute * minutes));
   return round2(Math.max(cfg.minFee, cfg.baseFee + cfg.perKm * km + cfg.perMinute * minutes));
+}
+function waitingQuote(minutes) {
+  const cfg = deliveryConfig();
+  const estimated = Math.min(cfg.waitCapMinutes, Math.max(0, Math.round(Number(minutes) || 0)));
+  const billable = Math.max(0, estimated - cfg.waitFreeMinutes);
+  return { estimatedMinutes: estimated, freeMinutes: cfg.waitFreeMinutes,
+    perMinute: cfg.waitPerMinute, capMinutes: cfg.waitCapMinutes,
+    billableMinutes: billable, fee: round2(billable * cfg.waitPerMinute) };
 }
 function deliveryExamples(vehicleType) {
   const cfg = deliveryConfig();
@@ -2122,6 +2133,8 @@ const DELIVERY_STATUS_LABEL = {
   waiting_courier: 'Aguardando motoqueiro/motorista',
   courier_accepted: 'Motoqueiro a caminho da coleta',
   collected: 'Coletado — a caminho da entrega',
+  waiting_destination: 'Motorista aguardando no destino (relógio de espera rodando)',
+  returning: 'Voltando com o idoso',
   out_for_delivery: 'Saiu para entrega',
   delivered: 'Entregue', cancelled: 'Cancelado', ready_pickup: 'Pronto para retirar no local',
   expired_unpaid: 'Expirado sem pagamento',
@@ -2136,6 +2149,7 @@ function deliveryOrderView(o, viewer) {
     if (out.pharmacyPreparing && o.courierId) out.statusLabel = 'Farmácia separando — ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' a caminho';
     else if (out.pharmacyPreparing) out.statusLabel = 'Farmácia separando + chamando ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro');
   }
+  if (o.waitStartedAt) out.waitElapsedMinutes = Math.max(0, Math.floor(((o.waitEndedAt || Date.now()) - o.waitStartedAt) / 60000));
   const fam = findUserById(o.familyId);
   const courier = o.courierId ? findUserById(o.courierId) : null;
   const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
@@ -2369,12 +2383,20 @@ function applyDeliveryExtra(order, extra) {
   if (extra.purpose === 'bonus') {
     order.bonusAmount = round2((order.bonusAmount || 0) + extra.amount);
     order.courierAmount = round2((order.courierAmount || 0) + extra.amount); // bônus 100% do motoqueiro
+  } else if (extra.purpose === 'waiting_extension') {
+    const cfg = deliveryConfig();
+    const platform = round2(extra.amount * cfg.carPlatformPct / 100);
+    order.platformAmount = round2((order.platformAmount || 0) + platform);
+    order.courierAmount = round2((order.courierAmount || 0) + extra.amount - platform);
+    order.waitEstimatedMinutes = Math.min(order.waitCapMinutes || cfg.waitCapMinutes, (order.waitEstimatedMinutes || 0) + 60);
+    order.waitFee = round2((order.waitFee || 0) + extra.amount);
   } else if (extra.purpose === 'switch_car') {
     const cfg = deliveryConfig();
     const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
     order.platformAmount = platform;
     order.courierAmount = round2(order.deliveryFee - platform + (order.bonusAmount || 0));
   }
+  if (extra.purpose === 'waiting_extension') return true;
   order.courierAcceptAlertAt = null;
   order.nextCourierAlertAt = Date.now() + deliveryConfig().courierAcceptAlertMinutes * 60000;
   order.searchRadiusKm = Math.min(deliveryConfig().courierMaxRadiusKm,
@@ -3012,6 +3034,9 @@ async function handleApi(req, res, pathname, body) {
         carBaseFee: money(d.carBaseFee, cur.carBaseFee), carPerKm: money(d.carPerKm, cur.carPerKm),
         carPerMinute: money(d.carPerMinute, cur.carPerMinute), carMinFee: money(d.carMinFee, cur.carMinFee),
         carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true,
+        waitFreeMinutes: Math.min(120, Math.max(0, Number(d.waitFreeMinutes != null ? d.waitFreeMinutes : cur.waitFreeMinutes) || 0)),
+        waitPerMinute: money(d.waitPerMinute, cur.waitPerMinute),
+        waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)),
         courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(d.courierAcceptAlertMinutes) || cur.courierAcceptAlertMinutes)),
         courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(d.courierRadiusExpandMinutes) || cur.courierRadiusExpandMinutes)),
         courierRadiusExpandKm: Math.min(100, Math.max(1, Number(d.courierRadiusExpandKm) || cur.courierRadiusExpandKm)),
@@ -3931,8 +3956,9 @@ async function handleApi(req, res, pathname, body) {
     const suggestion = packageSuggestion([{ packageSize: body && body.packageSize, weightKg: body && body.weightKg, quantity: 1 }]);
     const vehicleType = body && ['car','moto'].includes(body.vehicleType) ? body.vehicleType : suggestion.suggestedVehicle;
     const baseFee = deliveryFeeFor(distanceKm, vehicleType);
-    const fee = body && body.roundTrip ? round2(baseFee * 2) : baseFee;
-    return sendJson(res, 200, { distanceKm, vehicleType, deliveryFee: fee, oneWayFee: baseFee, config: deliveryConfig(),
+    const wait = body && body.roundTrip ? waitingQuote(body.waitMinutes) : waitingQuote(0);
+    const fee = body && body.roundTrip ? round2(baseFee * 2 + wait.fee) : baseFee;
+    return sendJson(res, 200, { distanceKm, vehicleType, deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: deliveryConfig(),
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado pela distância padrão. Confira rua, número, bairro e cidade.' : 'Valor estimado pela distância.' });
@@ -3981,7 +4007,7 @@ async function handleApi(req, res, pathname, body) {
       dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
       if (!pickupAddress || !dropoffAddress) return sendErr(res, 400, 'Informe onde buscar o idoso e o destino (consulta, exame ou hospital), com rua e cidade.');
       description = 'Transportar o idoso de CARRO' + (b.companion ? ' com acompanhante/cuidador junto' : '')
-        + (b.roundTrip ? ', ida e volta' : '') + (b.wheelchair ? '. Observação: cadeira de rodas.' : '.')
+        + (b.roundTrip ? ', ida e volta com espera no destino' : '') + (b.wheelchair ? '. Observação: cadeira de rodas.' : '.')
         + (description ? ' ' + description : '');
     } else if (kind === 'caregiver_ride') {
       if (u.role !== 'caregiver') return sendErr(res, 403, 'Transporte até o plantão é para o cuidador que aceitou o plantão.');
@@ -4015,7 +4041,8 @@ async function handleApi(req, res, pathname, body) {
       : (['car','moto'].includes(b.vehicleType) ? b.vehicleType : suggestion.suggestedVehicle);
     const distanceKm = deliveryDistanceKm(pickupAddress, dropoffAddress);
     const oneWayFee = deliveryFeeFor(distanceKm, vehicleType);
-    const deliveryFee = kind === 'elderly_ride' && b.roundTrip ? round2(oneWayFee * 2) : oneWayFee;
+    const waitQuote = kind === 'elderly_ride' && b.roundTrip ? waitingQuote(b.waitMinutes) : waitingQuote(0);
+    const deliveryFee = kind === 'elderly_ride' && b.roundTrip ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
     let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0;
     if (kind === 'pharmacy') {
       commissionPct = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
@@ -4038,6 +4065,9 @@ async function handleApi(req, res, pathname, body) {
     const order = { id: nextId('delord'), kind, vehicleType, roundTrip: kind==='elderly_ride' && !!b.roundTrip,
       companion: kind==='elderly_ride' && !!b.companion, wheelchair: kind==='elderly_ride' && !!b.wheelchair,
       scheduledAt: kind==='elderly_ride' ? (b.scheduledAt || null) : null,
+      waitEstimatedMinutes: waitQuote.estimatedMinutes, waitFreeMinutes: waitQuote.freeMinutes,
+      waitPerMinute: waitQuote.perMinute, waitCapMinutes: waitQuote.capMinutes, waitFee: waitQuote.fee,
+      waitStartedAt: null, waitEndedAt: null, waitActualMinutes: null, waitOverrunMinutes: 0,
       familyId: u.id, payerRole: u.role,
       pharmacyId: pharmacy ? pharmacy.id : null, shiftOrderId: shiftOrder ? shiftOrder.id : null,
       items, productSubtotal, deliveryFee, distanceKm, total, fulfillment,
@@ -4081,7 +4111,7 @@ async function handleApi(req, res, pathname, body) {
         ? 'Pago com crédito da carteira. ' + (order.vehicleType === 'car' ? 'Motoristas' : 'Motoqueiros') + ' perto da coleta já foram avisados.'
         : 'Pague para liberar. Só depois do pagamento o pedido é liberado para quem vai atender.') });
   }
-  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead))?$/);
+  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead|wait-start|wait-end|wait-extend))?$/);
   if (mDelivery && method === 'POST') {
     const u = needAuth(); if (!u) return;
     const order = (db.deliveryOrders || []).find(o => o.id === mDelivery[1]);
@@ -4092,7 +4122,7 @@ async function handleApi(req, res, pathname, body) {
     const isCourier = order.courierId === u.id;
     const isPharmacy = !!(myPharmacy && order.pharmacyId === myPharmacy.id);
     if (expireDeliveryOrders()) await saveDb();
-    if (['payment-check','payment-retry','cancel','wait-more','increase-delivery','switch-car','pickup-instead'].includes(action)) {
+    if (['payment-check','payment-retry','cancel','wait-more','increase-delivery','switch-car','pickup-instead','wait-extend'].includes(action)) {
       if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
     }
     if (action === 'payment-check') {
@@ -4305,7 +4335,7 @@ async function handleApi(req, res, pathname, body) {
       if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro ainda aguarda aprovação da Gestora.');
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
-      const busy = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected'].includes(o.status));
+      const busy = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
       if (busy) return sendErr(res, 409, 'Você já está em uma corrida. Entregue primeiro.');
       order.courierId = u.id;
       order.status = 'courier_accepted';
@@ -4348,10 +4378,55 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
     }
+    if (action === 'wait-extend') {
+      if (order.kind !== 'elderly_ride' || !order.roundTrip || !['collected','waiting_destination'].includes(order.status))
+        return sendErr(res, 409, 'Extensão de espera só durante a ida/espera do idoso.');
+      const cfg = deliveryConfig();
+      if ((order.waitEstimatedMinutes || 0) + 60 > (order.waitCapMinutes || cfg.waitCapMinutes))
+        return sendErr(res, 409, 'Teto de espera atingido. Fale com a Gestora pelo suporte.');
+      if (order.extraPayment && order.extraPayment.status === 'pending')
+        return sendErr(res, 409, 'Já existe uma extensão aguardando pagamento. Confira o pagamento primeiro.');
+      const amount = round2(60 * (order.waitPerMinute != null ? order.waitPerMinute : cfg.waitPerMinute));
+      const method = body && ['pix','card'].includes(body.method) ? body.method : 'pix';
+      if (!pagamentoReal()) {
+        order.extraPayment = { chargeId: null, amount, method, purpose: 'waiting_extension', status: 'pending', createdAt: Date.now() };
+        applyDeliveryExtra(order, order.extraPayment);
+      } else {
+        try { order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'extensão de 1h de espera do motorista'); }
+        catch (e) { return sendErr(res, 502, 'Não foi possível gerar a extensão: ' + e.message); }
+      }
+      order.history.push({ status: order.status, at: Date.now(), note: 'Família autorizou +1h de espera (R$ ' + amount.toFixed(2).replace('.', ',') + ').' });
+      deliveryNotify(order, [order.courierId], '⏳ Família autorizou mais 1 hora de espera paga.');
+      await saveDb();
+      return sendJson(res, 200, { order: deliveryOrderView(order, u), note: order.extraPayment.appliedAt ? 'Mais 1 hora de espera autorizada e paga.' : 'Pague a extensão para valer. O relógio continua rodando.' });
+    }
+    if (action === 'wait-start') {
+      if (!isCourier) return sendErr(res, 403, 'Só o motorista da corrida inicia a espera.');
+      if (order.kind !== 'elderly_ride' || !order.roundTrip || order.status !== 'collected')
+        return sendErr(res, 409, 'Espera só depois de chegar ao destino com o idoso, em corrida ida e volta.');
+      order.status = 'waiting_destination'; order.waitStartedAt = Date.now();
+      order.history.push({ status: order.status, at: Date.now(), note: 'Chegou ao destino. Relógio de espera iniciado (franquia de ' + (order.waitFreeMinutes || 0) + ' min).' });
+      deliveryNotify(order, [order.familyId], '🕐 Motorista chegou e está aguardando. Relógio de espera rodando no app: ' + (order.waitFreeMinutes || 0) + ' min grátis, depois R$ ' + Number(order.waitPerMinute || 0).toFixed(2).replace('.', ',') + '/min. Estimativa paga: ' + (order.waitEstimatedMinutes || 0) + ' min.');
+      await saveDb();
+      return sendJson(res, 200, { order: deliveryOrderView(order, u) });
+    }
+    if (action === 'wait-end') {
+      if (!isCourier) return sendErr(res, 403, 'Só o motorista da corrida encerra a espera.');
+      if (order.status !== 'waiting_destination') return sendErr(res, 409, 'A espera não está rodando.');
+      order.waitEndedAt = Date.now();
+      order.waitActualMinutes = Math.max(0, Math.round((order.waitEndedAt - order.waitStartedAt) / 60000));
+      order.waitOverrunMinutes = Math.max(0, order.waitActualMinutes - (order.waitEstimatedMinutes || 0));
+      order.status = 'returning';
+      order.history.push({ status: order.status, at: Date.now(), note: 'Espera encerrada: ' + order.waitActualMinutes + ' min (estimativa paga ' + (order.waitEstimatedMinutes || 0) + ' min' + (order.waitOverrunMinutes ? ', excedente ' + order.waitOverrunMinutes + ' min registrado para a Gestora' : '') + '). Voltando.' });
+      deliveryNotify(order, [order.familyId], '🚗 Consulta terminou: motorista voltando com o idoso. Espera total: ' + order.waitActualMinutes + ' min.');
+      if (order.waitOverrunMinutes) deliveryNotify(order, managerIds(), '⚠️ Espera do idoso passou da estimativa em ' + order.waitOverrunMinutes + ' min. Confira o excedente com a família/motorista.');
+      await saveDb();
+      return sendJson(res, 200, { order: deliveryOrderView(order, u) });
+    }
     if (action === 'deliver') {
       const ownDelivery = (order.fulfillment === 'pharmacy_own' || order.status === 'ready_pickup') && isPharmacy;
       if (!isCourier && !ownDelivery && u.role !== 'manager') return sendErr(res, 403, 'Só quem entrega confirma a entrega.');
-      if (!['collected','out_for_delivery','ready_pickup'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
+      if (!['collected','out_for_delivery','ready_pickup','returning'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
       const photo = body && body.photo;
       const receiverName = String((body && body.receiverName) || '').trim().slice(0, 120);
       if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
@@ -4386,7 +4461,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['courier','driver']); if (!u) return;
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro de motoqueiro ainda aguarda aprovação da Gestora.');
     u.online = !!(body && body.online);
-    if (!u.online && !(db.deliveryOrders || []).some(o => o.courierId === u.id && ['courier_accepted','collected'].includes(o.status))) {
+    if (!u.online && !(db.deliveryOrders || []).some(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status))) {
       u.lastLocation = null;
     }
     await saveDb();
@@ -4394,7 +4469,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/courier/location') {
     const u = needRole(['courier','driver']); if (!u) return;
-    const active = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected'].includes(o.status));
+    const active = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
     if (!u.online && !active) return sendErr(res, 403, 'Localização só é compartilhada online ou em corrida.');
     const loc = parseLocation(body);
     if (!loc) return sendErr(res, 400, 'envie sua localização (lat/lng)');
@@ -5216,7 +5291,7 @@ async function handleApi(req, res, pathname, body) {
         return { ...a, caregiverName: cg ? cg.name : null };
       });
     const couriers = db.users.filter(x => ['courier','driver'].includes(x.role) && !x.deletedAt).map(co => {
-      const active = (db.deliveryOrders || []).find(o => o.courierId === co.id && ['courier_accepted','collected'].includes(o.status));
+      const active = (db.deliveryOrders || []).find(o => o.courierId === co.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
       const visibleLocation = (co.online || active) && co.lastLocation && co.lastLocation.lat != null ? co.lastLocation : null;
       const locAgeMs = visibleLocation && visibleLocation.at ? now - visibleLocation.at : null;
       return { id: co.id, name: co.name, photo: co.photo || null, phone: co.phone || '',
