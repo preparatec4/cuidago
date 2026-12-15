@@ -1267,7 +1267,9 @@ function caregiverRideHtml(o){
     </div>
     <p class="small muted">Você paga a estimativa antes (Pix, cartão ou crédito já existente na carteira); só libera após confirmação. Não existe pagar depois. Se não quiser, é só ignorar — nada acontece.</p>
     <h3>Onde você está?</h3>
-    <p class="small muted">O ${rideWho} te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque. O destino é o endereço do plantão que a família pediu — você não precisa digitar.</p>
+    <p class="small muted">O ${rideWho} te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque.</p>
+    <div class="kv"><span>🏁 Destino automático (local do cuidado)</span><b>${esc(o.place==='hospital'?((o.hospital&&o.hospital.name)||'Hospital')+' — ':'')}${esc(addrText(o.address))}</b></div>
+    <p class="small muted">Você não digita o destino: ele vai direto para onde é o cuidado. O ${rideWho} vê o endereço exato depois de aceitar a corrida.</p>
     <button class="btn btn-blue" onclick="A.useRideGps('${o.id}')">📍 Usar minha localização atual</button>
     ${A.rideGps && A.rideGps[o.id] ? '<p class="small">✅ GPS capturado — confira o endereço abaixo e ajuste se precisar.</p>' : ''}
     ${deliveryAddressFields('ride-pickup-'+o.id, (A.ridePickup||{})[o.id] || {})}
@@ -1303,9 +1305,9 @@ A.quoteRide = async function(shiftOrderId){
   if (A.rideGps && A.rideGps[shiftOrderId]) { pickupAddress.lat=A.rideGps[shiftOrderId].lat; pickupAddress.lng=A.rideGps[shiftOrderId].lng; }
   const o = (A.mine||[]).find(x=>x.id===shiftOrderId) || A.currentOrder;
   if (!pickupAddress.street || !pickupAddress.city) { A.err='Informe onde você está (rua e cidade).'; render(); return; }
-  const dropoffAddress = o && o.place==='hospital'
-    ? { street:(o.hospital&&o.hospital.name)||'Hospital', city:'Contagem', lat:o.lat, lng:o.lng }
-    : { ...((o&&o.address)||{}), lat:o&&o.lat, lng:o&&o.lng };
+  const dropoffAddress = { ...((o&&o.address)||{}),
+    complement:[o&&o.place==='hospital'?((o.hospital&&o.hospital.name)||'Hospital'):'', o&&o.address&&o.address.complement].filter(Boolean).join(' · '),
+    lat:o&&o.lat, lng:o&&o.lng };
   try { A.rideQuote[shiftOrderId] = await api('POST','/delivery/quote',{pickupAddress, dropoffAddress, vehicleType:A.rideVehicle||'moto'}); A.ridePickup = A.ridePickup||{}; A.ridePickup[shiftOrderId]=pickupAddress; render(); }
   catch(e){ A.err=e.message; render(); }
 };

@@ -4149,9 +4149,16 @@ async function handleApi(req, res, pathname, body) {
       if (existing) return sendErr(res, 409, 'Já existe um transporte chamado para este plantão. Acompanhe em Transporte.');
       pickupAddress = await ensureAddressGeo(cleanAddress(b.pickupAddress));
       if (!pickupAddress) return sendErr(res, 400, 'Informe onde você está (rua e cidade) para o ' + (b.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' te buscar.');
-      dropoffAddress = shiftOrder.place === 'hospital'
-        ? { street: (shiftOrder.hospital && shiftOrder.hospital.name) || 'Hospital', number: '', neighborhood: '', city: 'Contagem', complement: [shiftOrder.hospital && shiftOrder.hospital.sector, shiftOrder.hospital && shiftOrder.hospital.bed].filter(Boolean).join(' · '), lat: shiftOrder.lat, lng: shiftOrder.lng }
-        : { ...(shiftOrder.address || {}), lat: shiftOrder.lat, lng: shiftOrder.lng };
+      // Destino AUTOMATICO = local do cuidado do plantao aceito
+      // (casa ou hospital), com endereco completo que a familia cadastrou.
+      // O cuidador nao digita destino; motorista/motoqueiro ve o endereco
+      // exato so depois de aceitar (deliveryOrderView).
+      dropoffAddress = { ...(shiftOrder.address || {}),
+        complement: [shiftOrder.place === 'hospital' ? ((shiftOrder.hospital && shiftOrder.hospital.name) || 'Hospital') : '',
+          shiftOrder.hospital && shiftOrder.hospital.sector,
+          shiftOrder.hospital && shiftOrder.hospital.bed,
+          shiftOrder.address && shiftOrder.address.complement].filter(Boolean).join(' · '),
+        lat: shiftOrder.lat, lng: shiftOrder.lng };
       description = 'Transportar o(a) cuidador(a) ' + u.name + ' até o plantão. Não é transporte do idoso.';
     } else {
       if (!description.trim()) return sendErr(res, 400, 'Descreva o que o motoqueiro vai buscar/levar (ex.: remédio na farmácia, exame, documento).');
