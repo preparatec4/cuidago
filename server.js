@@ -946,11 +946,21 @@ const HOSPITALS = [
     address: { street: 'Avenida Tito Fulgêncio', number: '1045', neighborhood: 'Cidade Industrial', city: 'Contagem' }, lat: -19.965932, lng: -44.014599 },
   { name: 'Hospital Público Regional de Betim', aliases: ['hospital publico regional de betim','hospital regional de betim','hospital municipal de betim','hospital de betim'],
     address: { street: 'Avenida Edmeia Matos Lazzarotti', number: '3800', neighborhood: 'Jardim Brasília', city: 'Betim' }, lat: null, lng: null },
+  { name: 'UPA JK', aliases: ['upa jk','upa','unidade de pronto atendimento jk','upa eldorado'],
+    address: { street: 'Avenida João César de Oliveira', number: '780', neighborhood: 'Eldorado', city: 'Contagem' }, lat: null, lng: null },
+  { name: 'UPA Ressaca', aliases: ['upa ressaca','unidade de pronto atendimento ressaca'],
+    address: { street: 'Praça 21 de Abril', number: 'S/N', neighborhood: 'Guanabara', city: 'Contagem' }, lat: null, lng: null },
+  { name: 'UPA Petrolândia', aliases: ['upa petrolandia','unidade de pronto atendimento petrolandia'],
+    address: { street: 'Rua Refinaria União', number: '137', neighborhood: 'Petrolândia', city: 'Contagem' }, lat: null, lng: null },
+  { name: 'UPA Vargem das Flores', aliases: ['upa vargem das flores','unidade de pronto atendimento vargem das flores','upa retiro'],
+    address: { street: 'Rua Retiro dos Imigrantes', number: '80', neighborhood: 'Retiro', city: 'Contagem' }, lat: null, lng: null },
+  { name: 'UPA Industrial', aliases: ['upa industrial','unidade de pronto atendimento industrial','upa amazonas'],
+    address: { street: 'Avenida Maria da Glória', number: '491', neighborhood: 'Amazonas', city: 'Contagem' }, lat: null, lng: null },
 ];
 function normTxt(x){ return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
 function searchLocalHospitals(q){
   const nq = normTxt(q); if (nq.length < 3) return [];
-  return HOSPITALS.filter(h => h.aliases.some(a => a.includes(nq) || nq.includes(a)) || normTxt(h.name).includes(nq))
+  return HOSPITALS.filter(h => h.aliases.some(a => a === nq || (a.length > 3 && (a.includes(nq) || nq.includes(a)))) || normTxt(h.name).includes(nq))
     .map(h => ({ name: h.name, address: h.address, lat: h.lat, lng: h.lng, source: 'base CuidaGo' }));
 }
 function searchNominatim(q){
@@ -989,8 +999,15 @@ function searchNominatim(q){
 }
 async function searchHospitals(q){
   const local = searchLocalHospitals(q);
-  if (local.length) return local;
-  return searchNominatim(q);
+  // Busca tambem no mapa (UPA/hospital fora da base) e junta, sem duplicar.
+  let remote = [];
+  try { remote = await searchNominatim(q); } catch {}
+  if (!remote.length && !/contagem|belo horizonte|betim/i.test(q)) {
+    try { remote = await searchNominatim(q + ' Contagem'); } catch {}
+  }
+  const seen = new Set(local.map(x => normTxt(x.name)));
+  const near = c => /contagem|belo horizonte|betim|ibirite|sabara|nova lima/i.test(c || '') ? 0 : 1;
+  return [...local, ...remote.filter(x => !seen.has(normTxt(x.name))).sort((a,b) => near(a.address.city) - near(b.address.city))].slice(0, 6);
 }
 
 // Order view: never expose the other party's phone number to the requester.
