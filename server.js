@@ -1706,6 +1706,28 @@ async function searchHospitals(q){
   return [...local, ...remote.filter(x => !seen.has(normTxt(x.name))).sort((a,b) => near(a.address.city) - near(b.address.city))].slice(0, 8);
 }
 
+// Autocomplete de endereco (Bruno 2026-12-15): enquanto digita, sugere
+// hospital/UPA da base local e enderecos do mapa; clicou, confirmou.
+// Cache curto p/ nao martelar o Nominatim a cada tecla.
+const addrSearchCache = new Map();
+async function searchAddressSuggestions(q){
+  const key = normTxt(q);
+  const hit = addrSearchCache.get(key);
+  if (hit && Date.now() - hit.at < 10*60*1000) return hit.results;
+  const hospitals = searchLocalHospitals(q).map(h => ({ ...h, kind: 'hospital', displayName: h.name + ' — ' + [h.address.street, h.address.number, h.address.neighborhood, h.address.city].filter(Boolean).join(', ') }));
+  let remote = [];
+  try { remote = await searchNominatim(q); } catch {}
+  const seen = new Set(hospitals.map(x => normTxt(x.name)));
+  const near = c => /contagem|belo horizonte|betim|ibirite|sabara|santa luzia|ribeirao das neves|vespasiano|lagoa santa|nova lima|igarape|esmeraldas|sarzedo|pedro leopoldo|caete|brumadinho/i.test(normTxt(c || '')) ? 0 : 1;
+  const addrs = remote.filter(x => !seen.has(normTxt(x.name)))
+    .sort((a,b) => near(a.address.city) - near(b.address.city))
+    .map(x => ({ ...x, kind: /hospital|upa|clinica|pronto/i.test(x.name) ? 'hospital' : 'address' }));
+  const results = [...hospitals, ...addrs].slice(0, 8);
+  if (addrSearchCache.size > 300) addrSearchCache.clear();
+  addrSearchCache.set(key, { at: Date.now(), results });
+  return results;
+}
+
 // Order view: never expose the other party's phone number to the requester.
 // Cancelamento pelo CLIENTE (regra Bruno 2026-12-13):
 // - antes do cuidador chegar/iniciar (accepted/arrived): só taxa de
@@ -3850,6 +3872,12 @@ async function handleApi(req, res, pathname, body) {
     const q = new URL(req.url, 'http://localhost').searchParams.get('q') || '';
     if (q.trim().length < 3) return sendJson(res, 200, []);
     return sendJson(res, 200, await searchHospitals(q));
+  }
+  if (method === 'GET' && pathname === '/api/address/search') {
+    const u = needAuth(); if (!u) return;
+    const q = new URL(req.url, 'http://localhost').searchParams.get('q') || '';
+    if (q.trim().length < 3) return sendJson(res, 200, []);
+    return sendJson(res, 200, await searchAddressSuggestions(q.trim()));
   }
   // ---- Favoritos, enderecos, ficha, cupons, voucher, recorrencia, etc. -----
   if (method === 'GET' && pathname === '/api/family/extras') {
