@@ -3,8 +3,47 @@
    mesmo com o app fechado/minimizado; tocar abre o app na tela certa.
    Limite do navegador: nao abre tela sozinho por cima de outros apps nem
    fura silencioso/nao perturbe (isso so app instalado da Play Store). */
-self.addEventListener('install', (e) => { self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
+// Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
+// versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
+// no cache (pedido/pagamento/SOS sempre frescos do servidor).
+const SHELL_CACHE = 'cuidago-shell-20261215-abertura-rapida-1';
+const SHELL_URLS = [
+  '/',
+  '/index.html',
+  '/app.js?v=20261215-abertura-rapida-1',
+  '/style.css?v=20261215-abertura-rapida-1',
+  '/manifest.webmanifest',
+  '/icon-192.png',
+  '/icon-512.png',
+];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(SHELL_CACHE).then(c => c.addAll(SHELL_URLS)).catch(() => {}).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k !== SHELL_CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  const isShell = req.mode === 'navigate' || SHELL_URLS.includes(url.pathname + url.search) || SHELL_URLS.includes(url.pathname);
+  if (!isShell) return;
+  e.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    const cached = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+    const network = fetch(req).then(async (res) => {
+      if (res && res.ok) { try { await cache.put(req.mode === 'navigate' ? '/' : req, res.clone()); } catch (err) {} }
+      return res;
+    }).catch(() => null);
+    if (cached) { e.waitUntil(network); return cached; } // abre na hora, atualiza atrás
+    const fresh = await network;
+    if (fresh) return fresh;
+    return (await cache.match('/')) || Response.error();
+  })());
+});
 
 self.addEventListener('push', (e) => {
   let data = {};

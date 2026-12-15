@@ -15,6 +15,7 @@ const https = require('https');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_PATH = process.env.CUIDAGO_DATA
@@ -1280,6 +1281,19 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
+}
+
+// /me?light=1: abertura do app sem baixar foto/certificado/documentos
+// (data URLs de MBs) a cada entrada. A aba Conta busca o perfil completo.
+function sanitizeUserLight(u) {
+  const out = sanitizeUser(u, false);
+  if (!out) return out;
+  out.hasPhoto = !!out.photo; delete out.photo;
+  out.hasCertPhoto = !!out.certPhoto; delete out.certPhoto;
+  out.documents = (out.documents || []).map(d => ({ type: d.type, name: d.name }));
+  if (out.backgroundCheck) { const { dataUrl, ...meta } = out.backgroundCheck; out.backgroundCheck = { ...meta, hasFile: !!dataUrl }; }
+  delete out.lastLocation;
+  return out;
 }
 
 function parseBackgroundCheck(dataUrl, name) {
@@ -2922,9 +2936,20 @@ function validPhotoDataUrl(v) {
   return typeof v === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(v) && v.length <= 4 * 1024 * 1024;
 }
 
-function sendJson(res, status, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(res, status, obj, extraHeaders) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', ...(extraHeaders || {}) };
+  const accept = String((res.req && res.req.headers['accept-encoding']) || '');
+  if (body.length > 1024 && /\bgzip\b/.test(accept)) {
+    const gz = zlib.gzipSync(body, { level: 6 });
+    headers['Content-Encoding'] = 'gzip';
+    headers['Vary'] = 'Accept-Encoding';
+    headers['Content-Length'] = gz.length;
+    res.writeHead(status, headers);
+    return res.end(gz);
+  }
+  headers['Content-Length'] = body.length;
+  res.writeHead(status, headers);
   res.end(body);
 }
 function sendErr(res, status, message, extra) {
@@ -2993,43 +3018,68 @@ const MIME = {
   '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4',
 };
 
-function serveStatic(req, res, pathname) {
+// Arquivos do app em memória + gzip + ETag: abertura repetida não relê disco
+// nem rebaixa app.js/style.css (versão na URL = cache imutável no celular).
+const staticCache = new Map();
+function staticEntry(file) {
+  const st = fs.statSync(file);
+  const hit = staticCache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const data = fs.readFileSync(file);
+  const compressible = /\.(html|js|css|json|svg|webmanifest)$/.test(file) && data.length > 1024;
+  const entry = {
+    mtimeMs: st.mtimeMs, size: st.size, data,
+    gz: compressible ? zlib.gzipSync(data, { level: 6 }) : null,
+    etag: '"' + crypto.createHash('sha1').update(data).digest('hex').slice(0, 20) + '"',
+  };
+  if (data.length <= 1024 * 1024) staticCache.set(file, entry);
+  return entry;
+}
+function serveStatic(req, res, pathname, search) {
   let rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
-  const file = path.join(PUBLIC_DIR, rel);
-  fs.readFile(file, (err, data) => {
-    if (err) {
-      // SPA fallback: unknown non-API GET serves index.html if it exists.
-      if (req.method === 'GET' && fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))) {
-        fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (e2, d2) => {
-          if (e2) return sendErr(res, 404, 'not found');
-          res.writeHead(200, { 'Content-Type': MIME['.html'] });
-          res.end(d2);
-        });
-        return;
-      }
-      return sendErr(res, 404, 'not found');
+  let file = path.join(PUBLIC_DIR, rel);
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    if (req.method === 'GET' || req.method === 'HEAD') { rel = 'index.html'; file = path.join(PUBLIC_DIR, rel); }
+    else return sendErr(res, 404, 'not found');
+  }
+  let entry;
+  try { entry = staticEntry(file); } catch (e) { return sendErr(res, 404, 'not found'); }
+  const versioned = /[?&]v=/.test(String(search || ''));
+  const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
+  if (versioned && (rel === 'app.js' || rel === 'style.css')) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+  else if (rel === 'index.html' || rel === 'sw.js') headers['Cache-Control'] = 'no-cache';
+  else headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
+  if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  const data = entry.data;
+  // Range: necessario p/ video tocar/avancar no Safari/iPhone.
+  const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+  if (range) {
+    const start = range[1] ? parseInt(range[1], 10) : 0;
+    const end = range[2] ? Math.min(parseInt(range[2], 10), data.length - 1) : data.length - 1;
+    if (start > end || start >= data.length) {
+      res.writeHead(416, { 'Content-Range': 'bytes */' + data.length });
+      return res.end();
     }
-    const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' };
-    if (rel === 'sw.js' || rel === 'app.js' || rel === 'index.html') headers['Cache-Control'] = 'no-cache';
-    // Range: necessario p/ video tocar/avancar no Safari/iPhone.
-    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
-    if (range) {
-      const start = range[1] ? parseInt(range[1], 10) : 0;
-      const end = range[2] ? Math.min(parseInt(range[2], 10), data.length - 1) : data.length - 1;
-      if (start > end || start >= data.length) {
-        res.writeHead(416, { 'Content-Range': 'bytes */' + data.length });
-        return res.end();
-      }
-      res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 });
-      return res.end(data.subarray(start, end + 1));
-    }
-    headers['Accept-Ranges'] = 'bytes';
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${data.length}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 });
+    return res.end(req.method === 'HEAD' ? undefined : data.subarray(start, end + 1));
+  }
+  headers['Accept-Ranges'] = 'bytes';
+  const accept = String(req.headers['accept-encoding'] || '');
+  if (entry.gz && /\bgzip\b/.test(accept)) {
+    headers['Content-Encoding'] = 'gzip';
+    headers['Vary'] = 'Accept-Encoding';
+    headers['Content-Length'] = entry.gz.length;
     res.writeHead(200, headers);
-    res.end(data);
-  });
+    return res.end(req.method === 'HEAD' ? undefined : entry.gz);
+  }
+  headers['Content-Length'] = data.length;
+  res.writeHead(200, headers);
+  res.end(req.method === 'HEAD' ? undefined : data);
 }
-
 async function handleApi(req, res, pathname, body) {
   const seg = pathname.split('/').filter(Boolean); // ['api', ...]
   const method = req.method;
@@ -3439,7 +3489,8 @@ async function handleApi(req, res, pathname, body) {
     // Migra cartão salvo de outra conta do mesmo e-mail (uma vez) para o
     // checkout mostrar um toque; fora isso, sem save a cada /me.
     if (adoptSavedCardFromSameEmail(u)) await saveDb();
-    return sendJson(res, 200, { user: sanitizeUser(u, true) });
+    const light = /[?&]light=1\b/.test(String(req.url || ''));
+    return sendJson(res, 200, { user: light ? sanitizeUserLight(u) : sanitizeUser(u, true) });
   }
   // ---- Web Push: inscricao do aparelho (por usuario logado) ----------------
   if (method === 'GET' && pathname === '/api/push/key') {
@@ -3456,9 +3507,16 @@ async function handleApi(req, res, pathname, body) {
     }
     db.pushSubs = db.pushSubs || [];
     const existing = db.pushSubs.find(x => x.userId === u.id && x.subscription && x.subscription.endpoint === sub.endpoint);
-    if (existing) { existing.userId = u.id; existing.subscription = sub; existing.ua = String(req.headers['user-agent'] || '').slice(0, 200); }
-    else db.pushSubs.push({ id: nextId('push'), userId: u.id, subscription: sub, createdAt: Date.now(), ua: String(req.headers['user-agent'] || '').slice(0, 200) });
-    await saveDb();
+    const ua = String(req.headers['user-agent'] || '').slice(0, 200);
+    if (existing) {
+      // Reinscrição igual a cada abertura não regrava o banco inteiro.
+      const changed = JSON.stringify(existing.subscription) !== JSON.stringify(sub) || existing.ua !== ua;
+      existing.userId = u.id; existing.subscription = sub; existing.ua = ua;
+      if (changed) await saveDb();
+    } else {
+      db.pushSubs.push({ id: nextId('push'), userId: u.id, subscription: sub, createdAt: Date.now(), ua });
+      await saveDb();
+    }
     return sendJson(res, 201, { ok: true, inscritos: db.pushSubs.filter(x => x.userId === u.id).length });
   }
   if (method === 'POST' && pathname === '/api/push/unsubscribe') {
@@ -3513,7 +3571,7 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Settings / ads / alerts (public reads) ------------------------------
   if (method === 'GET' && pathname === '/api/settings') {
-    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount() });
+    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount() }, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=60' });
   }
   if (method === 'PUT' && pathname === '/api/settings') {
     const u = needRole(['manager']); if (!u) return;
@@ -3602,7 +3660,7 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, db.settings);
   }
-  if (method === 'GET' && pathname === '/api/ads') return sendJson(res, 200, db.ads);
+  if (method === 'GET' && pathname === '/api/ads') return sendJson(res, 200, db.ads, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=300' });
   if (method === 'GET' && pathname === '/api/manager/ads') {
     const u = needRole(['manager']); if (!u) return;
     return sendJson(res, 200, db.ads);
@@ -6239,7 +6297,7 @@ const server = http.createServer(async (req, res) => {
       }
       await handleApi(req, res, pathname, body);
     } else {
-      serveStatic(req, res, pathname);
+      serveStatic(req, res, pathname, url.search);
     }
   } catch (e) {
     console.error(e);

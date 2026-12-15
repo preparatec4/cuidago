@@ -197,6 +197,50 @@ async function api(method, path, body){
   return data;
 }
 function saveToken(t){ A.token = t; if (t) localStorage.setItem('cuidago_token', t); else localStorage.removeItem('cuidago_token'); }
+// Abertura rápida: guarda só o resumo da conta (sem foto/documentos) para
+// desenhar a tela na hora na próxima abertura; o servidor confirma em seguida.
+function cacheUserSnapshot(u){
+  try {
+    if (!u) { localStorage.removeItem('cuidago_user'); return; }
+    const snap = { id:u.id, role:u.role, name:u.name, email:u.email, phone:u.phone, cpf:u.cpf,
+      online:u.online, approvalStatus:u.approvalStatus, certReview:u.certReview,
+      renewalDeadline:u.renewalDeadline, experienceYears:u.experienceYears, city:u.city,
+      plate:u.plate, vehicle:u.vehicle, vehicles:u.vehicles, pharmacyName:u.pharmacyName,
+      savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto),
+      hasCertPhoto:!!(u.certPhoto||u.hasCertPhoto) };
+    localStorage.setItem('cuidago_user', JSON.stringify(snap));
+  } catch(e){}
+}
+function cachedUserSnapshot(){
+  try { const u = JSON.parse(localStorage.getItem('cuidago_user') || 'null'); return u && u.id && u.role ? u : null; }
+  catch(e){ return null; }
+}
+function cachePublicData(){
+  try {
+    if (A.settings) localStorage.setItem('cuidago_settings', JSON.stringify(A.settings));
+    if (A.ads && A.ads.length) localStorage.setItem('cuidago_ads', JSON.stringify(A.ads));
+  } catch(e){}
+}
+function hydratePublicCache(){
+  try {
+    const st = JSON.parse(localStorage.getItem('cuidago_settings') || 'null');
+    const ads = JSON.parse(localStorage.getItem('cuidago_ads') || 'null');
+    if (st) A.settings = st;
+    if (Array.isArray(ads)) A.ads = ads;
+  } catch(e){}
+}
+let fullProfileLoadedFor = '';
+async function ensureFullProfile(){
+  if (!A.token || !A.user || fullProfileLoadedFor === A.user.id) return;
+  try {
+    const me = await api('GET','/me');
+    const fresh = me.user || me;
+    if (fresh && fresh.id === A.user.id) {
+      A.user = fresh; fullProfileLoadedFor = fresh.id; cacheUserSnapshot(fresh);
+      if (!isEditing() && A.screen==='app' && A.tab==='account') render();
+    }
+  } catch(e){}
+}
 function savedCardFromUser(){
   const c=A.user&&A.user.savedCard;
   return c&&(c.hasSavedCard||c.last4||c.savedAt||c.brand)?c:null;
@@ -211,7 +255,7 @@ async function refreshSavedCard(force){
   if(!force&&now-(A.lastSavedCardRefreshAt||0)<15000) return false;
   A.lastSavedCardRefreshAt=now;
   try{
-    const me=await api('GET','/me');
+    const me=await api('GET','/me?light=1');
     const fresh=me.user||me;
     if(!fresh||fresh.id!==A.user.id) return false;
     const before=JSON.stringify(A.user.savedCard||null);
@@ -245,8 +289,14 @@ function setTabbar(){
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
-A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render(); refreshPayStatus(); refreshSavedCard(true); if (tab==='monitoring') A.refreshMonitoring(true); };
-A.logout = function(){ saveToken(null); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
+A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
+  if (tab==='account') ensureFullProfile();
+  if (tab==='monitoring') A.refreshMonitoring(true);
+  if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
+};
+A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
 };
@@ -567,34 +617,46 @@ A.submitManagerRecovery = async function(ev){
 
 /* ---------- common loads / polling ---------- */
 async function loadCommon(){
-  await refreshSavedCard(true);
-  try { A.settings = await api('GET','/settings'); } catch(e){}
-  try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
-  if (A.user && A.user.role === 'family') { try { A.mine = await api('GET','/orders/mine'); } catch(e){} try { A.inbox = await api('GET','/messages'); } catch(e){} try { A.sosAlerts = await api('GET','/sos'); maybeSosSiren(); } catch(e){} try { A.wallet = await api('GET','/wallet'); } catch(e){} try { A.extras = await api('GET','/family/extras'); } catch(e){} try { A.shop = await api('GET','/shop'); } catch(e){} try { A.delivery = await api('GET','/delivery'); } catch(e){} }
+  // Tudo em paralelo: antes eram até 10 chamadas em fila antes da 1ª tela,
+  // e era isso que deixava o app parado só no logo (Bruno 2026-12-15).
+  const jobs = [];
+  const job = (promise, apply) => jobs.push(Promise.resolve(promise).then(apply).catch(()=>{}));
+  job(api('GET','/settings'), v => { A.settings = v; });
+  job(api('GET','/ads'), v => { A.ads = v; });
+  if (A.user && A.user.role === 'family') {
+    job(api('GET','/orders/mine'), v => { A.mine = v; });
+    job(api('GET','/messages'), v => { A.inbox = v; });
+    job(api('GET','/sos'), v => { A.sosAlerts = v; maybeSosSiren(); });
+    job(api('GET','/wallet'), v => { A.wallet = v; });
+    job(api('GET','/family/extras'), v => { A.extras = v; });
+    job(api('GET','/shop'), v => { A.shop = v; });
+    job(api('GET','/delivery'), v => { A.delivery = v; });
+  }
   if (A.user && A.user.role === 'caregiver') {
-    try { A.certInfo = await api('GET','/caregiver/me'); } catch(e){}
-    try { A.orders = await api('GET','/orders/available'); } catch(e){}
-    try { A.mine = await api('GET','/orders/mine'); } catch(e){}
-    try { A.wallet = await api('GET','/wallet'); } catch(e){}
-    try { A.prime = await api('GET','/prime/status'); } catch(e){}
-    try { A.inbox = await api('GET','/messages'); } catch(e){}
-    try { const al = await api('GET','/alerts'); A.alerts = al.alerts || al || []; } catch(e){ A.alerts = []; }
-    try { A.demand = await api('GET','/caregiver/demand'); } catch(e){}
-    try { A.shop = await api('GET','/shop'); } catch(e){}
-    try { A.delivery = await api('GET','/delivery'); } catch(e){}
+    job(api('GET','/caregiver/me'), v => { A.certInfo = v; });
+    job(api('GET','/orders/available'), v => { A.orders = v; });
+    job(api('GET','/orders/mine'), v => { A.mine = v; });
+    job(api('GET','/wallet'), v => { A.wallet = v; });
+    job(api('GET','/prime/status'), v => { A.prime = v; });
+    job(api('GET','/messages'), v => { A.inbox = v; });
+    job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
+    job(api('GET','/caregiver/demand'), v => { A.demand = v; });
+    job(api('GET','/shop'), v => { A.shop = v; });
+    job(api('GET','/delivery'), v => { A.delivery = v; });
   }
   if (A.user && ['courier','driver','pharmacy'].includes(A.user.role)) {
-    try { A.delivery = await api('GET','/delivery'); } catch(e){}
-    try { A.wallet = await api('GET','/wallet'); } catch(e){}
-    try { A.inbox = await api('GET','/messages'); } catch(e){}
+    job(api('GET','/delivery'), v => { A.delivery = v; });
+    job(api('GET','/wallet'), v => { A.wallet = v; });
+    job(api('GET','/messages'), v => { A.inbox = v; });
   }
   if (A.user && A.user.role === 'manager') {
-    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
-    try { A.manager.finances = await api('GET','/manager/finances'); } catch(e){}
-    try { A.manager.ads = await api('GET','/manager/ads'); } catch(e){}
-    try { A.manager.orders = await api('GET','/manager/orders'); } catch(e){}
-    try { A.manager.monitoring = await api('GET','/manager/monitoring'); } catch(e){}
+    // Pessoas/Finanças/Anúncios carregam só ao abrir a aba (são as respostas
+    // mais pesadas, com fotos e documentos). A abertura é o Monitoramento.
+    job(api('GET','/manager/monitoring'), v => { A.manager.monitoring = v; A.monitorSignature = monitoringSignature(v); });
+    job(api('GET','/manager/orders'), v => { A.manager.orders = v; });
   }
+  await Promise.all(jobs);
+  cachePublicData();
 }
 function startPolling(){
   stopPolling();
@@ -4465,16 +4527,44 @@ function handleDeepLink(){
 window.A = A;
 A.render = render; // exposed for debugging / automated checks
 (async function init(){
-  await refreshPayStatus();
-  try { A.settings = await api('GET','/settings'); } catch(e){}
-  try { A.ads = await api('GET','/ads'); } catch(e){ A.ads = []; }
+  // 1) Tela na hora: cache local desenha a abertura sem esperar o servidor.
+  hydratePublicCache();
   if (A.token) {
-    try {
-      const me = await api('GET','/me'); A.user = me.user || me; // /me devolve {user:{...}}
-      A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home'; await loadCommon(); startPolling(); initPush().then(()=>render());
-    } catch(e){ saveToken(null); A.user = null; A.screen = 'role'; }
+    const snap = cachedUserSnapshot();
+    if (snap) { A.user = snap; A.screen = 'app'; A.tab = snap.role === 'manager' ? 'monitoring' : 'home'; }
   }
-  await initPush();
   handleDeepLink();
   render();
+  // 2) Confirmação no servidor em paralelo (nada em fila bloqueando a tela).
+  const jobs = [];
+  const job = (promise, apply) => jobs.push(Promise.resolve(promise).then(apply).catch(()=>{}));
+  job(api('GET','/settings'), v => { A.settings = v; });
+  job(api('GET','/ads'), v => { A.ads = v; });
+  let meOk = false;
+  if (A.token) {
+    jobs.push(api('GET','/me?light=1').then(me => {
+      const fresh = me.user || me;
+      A.user = fresh; meOk = true; A.lastSavedCardRefreshAt = Date.now();
+      cacheUserSnapshot(fresh);
+      if (A.screen !== 'order' && A.screen !== 'chat') { A.screen = 'app'; if (!A.tab || A.tab==='home') A.tab = fresh.role === 'manager' ? 'monitoring' : 'home'; }
+    }).catch(e => {
+      if (e && (e.status === 401 || e.status === 403)) { saveToken(null); cacheUserSnapshot(null); A.user = null; A.screen = 'role'; }
+    }));
+  }
+  await Promise.all(jobs);
+  cachePublicData();
+  if (A.user && meOk) {
+    render();
+    startPolling();
+    // Dados da tela inicial atrás, sem travar: redesenha quando chegarem.
+    loadCommon().then(() => { if (!isEditing() && A.screen==='app') render(); }).catch(()=>{});
+    if (A.user.role === 'manager') refreshPayStatus();
+  } else if (!A.user) {
+    render();
+    refreshPayStatus(); // só para a área da Gestora (setup/recuperação), atrás
+  }
+  // Push/service worker por último, fora do caminho da abertura.
+  const deferPush = () => initPush().then(()=>{ if (!isEditing() && A.screen==='app') render(); }).catch(()=>{});
+  if ('requestIdleCallback' in window) requestIdleCallback(deferPush, { timeout: 2500 });
+  else setTimeout(deferPush, 800);
 })();
