@@ -1030,13 +1030,13 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-14';
+const TERMS_VERSION = '2026-12-15';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 14/12/2026.',
+  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026.',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento, cancelamento e estorno: o preço aparece antes de confirmar e o pagamento é feito antes da liberação, por Pix ou cartão quando disponíveis. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. A Gestora pode aprovar, recusar, suspender ou excluir cadastros que descumpram estes termos, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
@@ -2150,6 +2150,8 @@ function deliveryOrderView(o, viewer) {
     else if (out.pharmacyPreparing) out.statusLabel = 'Farmácia separando + chamando ' + (o.vehicleType === 'car' ? 'motorista' : 'motoqueiro');
   }
   if (o.waitStartedAt) out.waitElapsedMinutes = Math.max(0, Math.floor(((o.waitEndedAt || Date.now()) - o.waitStartedAt) / 60000));
+  out.waitPaidMinutes = o.waitEstimatedMinutes || 0;
+  out.waitAuthorizationRequired = !!(o.kind === 'elderly_ride' && o.roundTrip && o.status === 'waiting_destination' && out.waitElapsedMinutes >= out.waitPaidMinutes);
   const fam = findUserById(o.familyId);
   const courier = o.courierId ? findUserById(o.courierId) : null;
   const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
@@ -2235,6 +2237,26 @@ function expireDeliveryOrders() {
       deliveryNotify(o, managerIds(), '⚠️ Entrega paga sem ' + who + ' há ' + alertMin + ' min. Pedido continua aberto; chame alguém ou acompanhe em Finanças.', 'CuidaGo Entrega sem aceite');
       pushDeliveryToCouriers(o);
       changed = true;
+    }
+  }
+  for (const o of (db.deliveryOrders || [])) {
+    if (o.kind === 'elderly_ride' && o.roundTrip && o.status === 'waiting_destination' && o.waitStartedAt) {
+      const elapsed = Math.floor((Date.now() - o.waitStartedAt) / 60000);
+      const paidMin = o.waitEstimatedMinutes || 0;
+      if (elapsed >= Math.max(0, paidMin - 10) && elapsed < paidMin && !o.waitSoonAlertAt) {
+        o.waitSoonAlertAt = Date.now();
+        deliveryNotify(o, [o.familyId], '⏳ A espera paga do idoso acaba em até 10 min (' + paidMin + ' min pagos). Se a consulta demorar mais, autorize e pague +1h agora — sem pagamento confirmado, o motorista não continua esperando além do tempo pago.', 'CuidaGo — espera acabando');
+        changed = true;
+      }
+      if (elapsed >= paidMin && !o.waitOverrunAlertAt) {
+        o.waitOverrunAlertAt = Date.now();
+        o.history = o.history || [];
+        o.history.push({ status: o.status, at: Date.now(), note: 'Estimativa de espera paga (' + paidMin + ' min) atingida sem extensão paga. Família precisa autorizar e pagar +1h para continuar a espera.' });
+        deliveryNotify(o, [o.familyId], '⚠️ A espera paga acabou (' + paidMin + ' min). Autorize e pague +1h agora para o motorista continuar esperando. Não existe pagar depois.', 'CuidaGo — autorize a espera');
+        if (o.courierId) deliveryNotify(o, [o.courierId], '⚠️ Estimativa de espera paga atingida. A família foi avisada para autorizar e pagar +1h antes de você continuar esperando além do tempo pago. Fale com a Gestora se não autorizarem.', 'CuidaGo — espera sem extensão paga');
+        deliveryNotify(o, managerIds(), '⚠️ Espera do idoso atingiu a estimativa paga sem extensão paga. Família e motorista avisados.', 'CuidaGo — espera');
+        changed = true;
+      }
     }
   }
   for (const o of (db.deliveryOrders || [])) {
@@ -2389,6 +2411,7 @@ function applyDeliveryExtra(order, extra) {
     order.platformAmount = round2((order.platformAmount || 0) + platform);
     order.courierAmount = round2((order.courierAmount || 0) + extra.amount - platform);
     order.waitEstimatedMinutes = Math.min(order.waitCapMinutes || cfg.waitCapMinutes, (order.waitEstimatedMinutes || 0) + 60);
+    order.waitSoonAlertAt = null; order.waitOverrunAlertAt = null;
     order.waitFee = round2((order.waitFee || 0) + extra.amount);
   } else if (extra.purpose === 'switch_car') {
     const cfg = deliveryConfig();
@@ -3248,7 +3271,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/prime/subscribe') {
     const u = needAuth(); if (!u) return;
     const m = body && body.method;
-    if (!['pix', 'boleto', 'card'].includes(m)) return sendErr(res, 400, 'método inválido (pix, boleto ou card)');
+    if (!['pix', 'card'].includes(m)) return sendErr(res, 400, 'método inválido (pix ou card)');
     const trialDays = db.settings.primeTrialDays || 5;
     u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, method: m };
     await saveDb();
@@ -4386,7 +4409,8 @@ async function handleApi(req, res, pathname, body) {
       if (order.extraPayment && order.extraPayment.status === 'pending')
         return sendErr(res, 409, 'Já existe uma extensão aguardando pagamento. Confira o pagamento primeiro.');
       const amount = round2(60 * (order.waitPerMinute != null ? order.waitPerMinute : cfg.waitPerMinute));
-      const method = body && ['pix','card'].includes(body.method) ? body.method : 'pix';
+      const method = body && body.method;
+      if (!['pix','card'].includes(method)) return sendErr(res, 400, 'Escolha pagar a extensão com Pix ou cartão, antes de continuar esperando.');
       if (!pagamentoReal()) {
         order.extraPayment = { chargeId: null, amount, method, purpose: 'waiting_extension', status: 'pending', createdAt: Date.now() };
         applyDeliveryExtra(order, order.extraPayment);
@@ -4394,10 +4418,10 @@ async function handleApi(req, res, pathname, body) {
         try { order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'extensão de 1h de espera do motorista'); }
         catch (e) { return sendErr(res, 502, 'Não foi possível gerar a extensão: ' + e.message); }
       }
-      order.history.push({ status: order.status, at: Date.now(), note: 'Família autorizou +1h de espera (R$ ' + amount.toFixed(2).replace('.', ',') + ').' });
-      deliveryNotify(order, [order.courierId], '⏳ Família autorizou mais 1 hora de espera paga.');
+      order.history.push({ status: order.status, at: Date.now(), note: (order.extraPayment.appliedAt ? 'Família autorizou e pagou +1h de espera' : 'Família pediu +1h de espera; só vale após pagamento confirmado') + ' (R$ ' + amount.toFixed(2).replace('.', ',') + ').' });
+      if (order.extraPayment.appliedAt) deliveryNotify(order, [order.courierId], '⏳ Família autorizou e pagou mais 1 hora de espera.');
       await saveDb();
-      return sendJson(res, 200, { order: deliveryOrderView(order, u), note: order.extraPayment.appliedAt ? 'Mais 1 hora de espera autorizada e paga.' : 'Pague a extensão para valer. O relógio continua rodando.' });
+      return sendJson(res, 200, { order: deliveryOrderView(order, u), note: order.extraPayment.appliedAt ? 'Mais 1 hora de espera autorizada e paga.' : 'Pague a extensão agora: ela só vale depois do pagamento confirmado, antes de continuar esperando além do tempo pago. Não existe pagar depois.' });
     }
     if (action === 'wait-start') {
       if (!isCourier) return sendErr(res, 403, 'Só o motorista da corrida inicia a espera.');
@@ -4416,7 +4440,7 @@ async function handleApi(req, res, pathname, body) {
       order.waitActualMinutes = Math.max(0, Math.round((order.waitEndedAt - order.waitStartedAt) / 60000));
       order.waitOverrunMinutes = Math.max(0, order.waitActualMinutes - (order.waitEstimatedMinutes || 0));
       order.status = 'returning';
-      order.history.push({ status: order.status, at: Date.now(), note: 'Espera encerrada: ' + order.waitActualMinutes + ' min (estimativa paga ' + (order.waitEstimatedMinutes || 0) + ' min' + (order.waitOverrunMinutes ? ', excedente ' + order.waitOverrunMinutes + ' min registrado para a Gestora' : '') + '). Voltando.' });
+      order.history.push({ status: order.status, at: Date.now(), note: 'Espera encerrada: ' + order.waitActualMinutes + ' min (estimativa paga ' + (order.waitEstimatedMinutes || 0) + ' min' + (order.waitOverrunMinutes ? ', excedente ' + order.waitOverrunMinutes + ' min SEM extensão paga registrado para a Gestora' : '') + '). Voltando.' });
       deliveryNotify(order, [order.familyId], '🚗 Consulta terminou: motorista voltando com o idoso. Espera total: ' + order.waitActualMinutes + ' min.');
       if (order.waitOverrunMinutes) deliveryNotify(order, managerIds(), '⚠️ Espera do idoso passou da estimativa em ' + order.waitOverrunMinutes + ' min. Confira o excedente com a família/motorista.');
       await saveDb();

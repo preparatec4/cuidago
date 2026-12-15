@@ -121,6 +121,7 @@ function backgroundCheckPreviewHtml(bg, openCall){
   ${bg.uploadedAt ? `<div class="kv"><span>Enviado em</span><b>${dt(bg.uploadedAt)}</b></div>` : ''}
   <button type="button" class="btn btn-ghost btn-sm" onclick="${openCall}">Abrir atestado</button>`;
 }
+function prepaidNote(){ return '<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">💳 <b>Pague antes por Pix ou cartão:</b> o valor/estimativa mostrado é pago antes e o serviço só libera depois da confirmação. <b>Não existe pagar depois, na hora ou no fim.</b></div>'; }
 function moneyNote(){
   const ps = A.payStatus;
   if (!ps) return ''; // status ainda nao conferido: nao afirma nada
@@ -833,7 +834,7 @@ function viewShop(){
       <button class="${A.shopMethod==='card'?'on':''}" onclick="captureShopFields();A.shopMethod='card';render()">Cartão</button>
     </div>
     <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar${fee!=null?' '+BRL(subtotal+fee):''}</button>
-    <p class="small muted">O pedido só confirma depois do pagamento. Se o Pix ainda estiver aguardando aprovação do Asaas, você pode pagar com cartão.</p>`;
+    ${prepaidNote()}<p class="small muted">Se o Pix ainda estiver aguardando aprovação do Asaas, você pode pagar com cartão.</p>`;
   }
   return h + `</div>`;
 }
@@ -968,9 +969,10 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
   if (o.kind==='elderly_ride' && o.roundTrip) {
     const elapsed = o.waitElapsedMinutes!=null ? o.waitElapsedMinutes : (o.waitActualMinutes||0);
-    h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min.</div>`;
+    h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
+    if (o.waitAuthorizationRequired) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⚠️ <b>Tempo de espera pago acabou.</b> Autorize e pague +1h agora para o motorista continuar esperando.</div>`;
     if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
-      if (o.extraPayment && o.extraPayment.status==='pending') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
+      if (o.extraPayment && o.extraPayment.status==='pending') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
       else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
     }
   }
@@ -1025,7 +1027,7 @@ function deliveryOrderHtml(o, viewerRole){
     else h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':o.kind==='elderly_ride'?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
   }
   if (viewerRole==='courier' && o.status==='waiting_destination') {
-    h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🕐 <b>Aguardando no destino: ${o.waitElapsedMinutes||0} min</b> (estimativa paga ${o.waitEstimatedMinutes||0} min). Fique por perto.</div>
+    h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🕐 <b>Aguardando no destino: ${o.waitElapsedMinutes||0} min</b> (estimativa paga ${o.waitEstimatedMinutes||0} min). ${o.waitAuthorizationRequired?'<b>Tempo pago acabou: família precisa autorizar e pagar +1h para você continuar esperando.</b>':'Fique por perto.'}</div>
     <button class="btn btn-green" onclick="A.waitEnd('${o.id}')">🚗 Consulta terminou — voltar com o idoso</button>`;
   }
   if (viewerRole==='courier' && o.status==='returning') {
@@ -1051,7 +1053,7 @@ function viewDeliveryFamily(opts){
   const cfg = d.config || {};
   let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — farmácias e encomendas</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
   <div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Só encomendas:</b> remédio, fralda, documento, exame. <b>Não transportamos pessoa/idoso de moto.</b> Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.</div>
-  <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>`;
+  <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>${prepaidNote()}`;
   if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   const pharmacies = (d.pharmacies||[]).filter(ph=>ph.status==='approved');
   h += `<h2>💊 Farmácias parceiras</h2>`;
@@ -1093,7 +1095,7 @@ function viewDeliveryFamily(opts){
     <p class="small muted">A taxa de entrega é calculada pela distância e aparece no total antes de pagar.</p>
     <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
     <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-    <button class="btn btn-green" onclick="A.pharmacyCheckout()">Fechar pedido e pagar</button></div>`;
+    <button class="btn btn-green" onclick="A.pharmacyCheckout()">Pagar antes e fechar pedido</button></div>`;
   }
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🚗 Carro para o idoso</h3>
@@ -1108,7 +1110,7 @@ function viewDeliveryFamily(opts){
   <div id="elderly-wait-wrap" style="display:none">
   <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
   <select id="elderly-wait"><option value="30">Até 30 min</option><option value="60" selected>Até 1 hora</option><option value="90">Até 1h30</option><option value="120">Até 2 horas</option><option value="180">Até 3 horas</option></select>
-  <p class="small muted">🕐 Tolerância de espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b> — motorista esperando perde outras corridas. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza +1h pelo app. Teto de ${cfg.waitCapMinutes||240} min.</p>
+  <p class="small muted">🕐 Tolerância de espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b> — motorista esperando perde outras corridas. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você precisa autorizar e pagar +1h pelo app antes de o motorista continuar esperando além do tempo pago; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
   </div>
   <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
   <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
@@ -1117,7 +1119,7 @@ function viewDeliveryFamily(opts){
   ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min de tolerância grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-  <button class="btn btn-green" onclick="A.callElderlyCar()">Chamar carro por ${BRL(A.elderlyQuote.deliveryFee)}</button>`:''}
+  ${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(A.elderlyQuote.deliveryFee)}</button>`:''}
   </div>`;
   h += `<div class="card"><h3 style="margin-top:0">📦 Buscar / levar encomenda</h3>
   <p class="small muted">Ex.: buscar remédio numa farmácia, levar exame, buscar documento. Descreva e informe coleta e entrega.</p>
@@ -1136,7 +1138,7 @@ function viewDeliveryFamily(opts){
   <h3>Entrega</h3>${deliveryAddressFields('errand-drop', saved)}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-  <button class="btn btn-green" onclick="A.errandCheckout()">Chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'} e pagar</button></div>`;
+  <button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
   return h;
 }
 A.pharmQty = function(pharmacyId, productId, delta){
@@ -1208,7 +1210,7 @@ A.deliveryWaitMore = async function(id){
   catch(e){ A.err=e.message; render(); }
 };
 A.extendWaiting = async function(id){
-  if (!confirm('Autorizar mais 1 hora de espera do motorista? Você paga agora e o relógio continua.')) return;
+  if (!confirm('Autorizar mais 1 hora de espera do motorista? Você paga agora por Pix/cartão e a extensão só vale após confirmação. Não existe pagar depois.')) return;
   try { const r=await api('POST','/delivery/orders/'+id+'/wait-extend',{method:A.deliveryMethod||'pix'}); await reloadDelivery(); A.msg=r.note; A.err=''; render(); }
   catch(e){ A.err=e.message; render(); }
 };
@@ -1257,7 +1259,7 @@ function caregiverRideHtml(o){
       <button class="${(A.rideVehicle||'moto')==='moto'?'on':''}" onclick="A.rideVehicle='moto';delete A.rideQuote['${o.id}'];render()">🛵 Moto</button>
       <button class="${A.rideVehicle==='car'?'on':''}" onclick="A.rideVehicle='car';delete A.rideQuote['${o.id}'];render()">🚗 Carro</button>
     </div>
-    <p class="small muted">Você paga a corrida (Pix, cartão ou crédito da carteira). Se não quiser, é só ignorar — nada acontece.</p>
+    <p class="small muted">Você paga a estimativa antes (Pix, cartão ou crédito já existente na carteira); só libera após confirmação. Não existe pagar depois. Se não quiser, é só ignorar — nada acontece.</p>
     <h3>Onde você está?</h3>
     <p class="small muted">O ${rideWho} te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque. O destino é o endereço do plantão que a família pediu — você não precisa digitar.</p>
     <button class="btn btn-blue" onclick="A.useRideGps('${o.id}')">📍 Usar minha localização atual</button>
@@ -1271,7 +1273,7 @@ function caregiverRideHtml(o){
       <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button>
       <button class="${A.deliveryMethod==='wallet'?'on':''}" onclick="A.deliveryMethod='wallet';render()">Crédito da carteira (${BRL((A.wallet||{}).available||0)})</button>
     </div>
-    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Chamar ${rideWho} por ${BRL(q.deliveryFee)}</button>`;
+    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Pagar estimativa antes e chamar ${rideWho} por ${BRL(q.deliveryFee)}</button>`;
   } else h += `<p class="small muted">O transporte para cuidador (moto ou carro) pode ser chamado depois que você aceitar o plantão.</p>`;
   return h + `</div>`;
 }
@@ -2454,7 +2456,7 @@ function viewPrime(){
   if(!active){
     h+=`<div class="banner-prime"><h3>✦ Plantão Prime — ${BRL(A.settings?A.settings.primePrice:19.99)}/mês</h3>
     <p><b>5 dias grátis.</b> O app para trabalhar é gratuito; o Prime é opcional e traz as ferramentas abaixo.</p>
-    <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['boleto','Boleto'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
+    <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
     <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>${moneyNote()}`;
     PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool locked-tool" onclick="A.msg='Assine o Prime para usar ${esc(name)}. Trabalhar pelo app continua grátis.';render()"><span class="pt-icon">${icon}</span><b>${name} 🔒</b><small>${desc}</small></button>`).join('')+`</div>`; });
     return h;
