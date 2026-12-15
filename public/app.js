@@ -1637,8 +1637,8 @@ function priceFor(place, level, dur, shift){
   const q = dynamicQuote(dateStr, dur, shift);
   return Math.round(base * (1 + q.pct/100) * 100) / 100;
 }
-// 24h dois modos (Bruno 2026-12-14): agendado inteiro 07h->07h preco tabela;
-// proporcional entrando agora ate 07h da manha seguinte, fracao do preco 24h.
+// 24h tres modos (Bruno 2026-12-14): cheio entrando agora (pedir 07h-22h,
+// sai mesmo horario amanha), proporcional ate 07h, agendado 07h->07h.
 function fmtHoursTxt(minutes){
   const h = Math.round(minutes/60*10)/10;
   return h.toString().replace('.',',').replace(',0','') + 'h';
@@ -1649,7 +1649,7 @@ function h24Quote(place, level){
   const full = priceFor(place, level, 24);
   const prop = full==null ? null : Math.round(full * minutes / 1440 * 100) / 100;
   const hh = String(Math.floor(now.minutes/60)).padStart(2,'0'), mm = String(Math.floor(now.minutes%60)).padStart(2,'0');
-  return { minutes, hoursTxt: fmtHoursTxt(minutes), full, prop, startTxt: hh+':'+mm };
+  return { minutes, hoursTxt: fmtHoursTxt(minutes), full, prop, startTxt: hh+':'+mm, fullNowOk: now.minutes >= 7*60 && now.minutes <= 22*60 };
 }
 /* Trava de horário fixo (America/Sao_Paulo): diurno 07–19, noturno 19–07, 24h 07–07.
    Hoje, depois das 07:00, diurno e 24h de hoje travam (só noturno);
@@ -1716,12 +1716,13 @@ function viewOrderForm(){
   if (f.duration===12 && f.shift==='day' && !av.day && av.night) f.shift='night';
   if (f.duration===12 && f.shift==='night' && !av.night && av.day) f.shift='day';
   const q24 = f.duration===24 ? h24Quote(f.place, f.level) : null;
+  if (q24 && f.h24Mode==='full_now' && !q24.fullNowOk) f.h24Mode='proportional';
   const price = f.duration===24
     ? (f.h24Mode==='proportional' ? q24.prop : q24.full)
     : (f.place==='hospital' ? priceFor('hospital', null, f.duration)
       : (f.level ? priceFor('home', f.level, f.duration) : null));
   const shiftLabel = f.duration===24
-    ? (f.h24Mode==='proportional' ? '24h proporcional · agora ('+q24.startTxt+') até 07h · '+q24.hoursTxt : '24h agendado · 07h–07h')
+    ? (f.h24Mode==='proportional' ? '24h proporcional · agora ('+q24.startTxt+') até 07h · '+q24.hoursTxt : f.h24Mode==='full_now' ? '24h cheias · agora ('+q24.startTxt+') até '+q24.startTxt+' de amanhã' : '24h agendado · 07h–07h')
     : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
   let h = `<h1>Pedir cuidador</h1>${banner()}`;
   // 1) Data (+ faixa discreta da trava, uma linha só)
@@ -1765,18 +1766,21 @@ function viewOrderForm(){
     <button class="${f.duration===12?'on':''}" onclick="A.setDuration(12)"><span>12 horas</span></button>
     <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)"><span>24 horas</span></button>
   </div>`;
-  if (f.duration===24) h += `<label>Como você quer o plantão de 24h?</label><div class="levels">
-    <button type="button" class="level-card ${f.h24Mode==='proportional'?'sel':''}" onclick="A.setH24Mode('proportional')"><span class="level-main"><b>⚡ Entrar agora — proporcional</b><small>Começa agora (${q24.startTxt}) e fica até às 7h da manhã seguinte: <b>${q24.hoursTxt}</b>. Você paga só essas horas, proporcional ao preço de 24h.</small></span><span class="price">${q24.prop!=null?BRL(q24.prop):'—'}</span></button>
-    <button type="button" class="level-card ${f.h24Mode==='scheduled'?'sel':''}" onclick="A.setH24Mode('scheduled')"><span class="level-main"><b>📅 Agendar 24h inteiras</b><small>Começa às 7h da manhã da data escolhida acima e fica 24h inteiras, até 7h do dia seguinte, com um cuidador só.</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
+  if (f.duration===24) h += `<label>Como você quer o plantão de 24h? Escolha um:</label><div class="levels">
+    <button type="button" class="level-card ${f.h24Mode==='full_now'?'sel':''}" ${q24.fullNowOk?'':'disabled style="opacity:.55"'} onclick="A.setH24Mode('full_now')"><span class="level-main"><b>🕐 Entrar agora — 24h cheias${q24.fullNowOk?'':' 🔒'}</b><small>${q24.fullNowOk?`Começa agora (${q24.startTxt}) e fica <b>24h inteiras</b>, saindo amanhã às <b>${q24.startTxt}</b>. Valor cheio de 24h.`:'Só pode pedir <b>até às 22h</b>, para ninguém sair de madrugada. Agora escolha o proporcional ou o agendado abaixo.'}</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
+    <button type="button" class="level-card ${f.h24Mode==='proportional'?'sel':''}" onclick="A.setH24Mode('proportional')"><span class="level-main"><b>⚡ Entrar agora — proporcional até 7h</b><small>Começa agora (${q24.startTxt}) e fica até às 7h da manhã: <b>${q24.hoursTxt}</b>. Você paga só essas horas.</small></span><span class="price">${q24.prop!=null?BRL(q24.prop):'—'}</span></button>
+    <button type="button" class="level-card ${f.h24Mode==='scheduled'?'sel':''}" onclick="A.setH24Mode('scheduled')"><span class="level-main"><b>📅 Agendar 24h inteiras às 7h</b><small>Começa às 7h da manhã da data escolhida acima e fica 24h inteiras, até 7h do dia seguinte, com um cuidador só.</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
   </div>`;
   if (f.duration===12) h += `<label>Turno</label><div class="seg seg-shift">
     <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Dia · 07h–19h${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
     <button class="${f.shift==='night'?'on':''}" ${av.night?'':'disabled'} onclick="A.setShift('night')"><span>🌙 Noite · 19h–07h${av.night?'':' 🔒'}</span>${av.reasons.night?`<small class="lock-reason">${esc(av.reasons.night)}</small>`:''}</button></div>`;
   // 4b) Chegada dentro do turno fixo + explicacao curta (seguranca)
   if (f.duration===24) {
-    h += f.h24Mode==='proportional'
-      ? `<div class="shift-info">🕐 <b>Proporcional: entra agora (${q24.startTxt}) e sai às 7h da manhã seguinte — ${q24.hoursTxt} de plantão.</b> Valor proporcional ao preço de 24h${q24.full!=null?' ('+BRL(q24.full)+')':''}: <b>${q24.prop!=null?BRL(q24.prop):'escolha o nível'}</b>, confirmado antes de pagar. O horário de saída é fixo às 7h, por segurança.</div>`
-      : `<div class="shift-info">🕐 <b>Agendado: 24h inteiras, das 7h da data escolhida até 7h do dia seguinte</b>, um cuidador só, pelo valor cheio de 24h${q24.full!=null?' (<b>'+BRL(q24.full)+'</b>)':''}. Se a data for hoje e já passou das 7h, escolha amanhã — ou use o proporcional entrando agora.</div>`;
+    h += f.h24Mode==='full_now'
+      ? `<div class="shift-info">🕐 <b>24h cheias: entra agora (${q24.startTxt}) e sai amanhã às ${q24.startTxt} — 24h inteiras.</b> Valor cheio${q24.full!=null?' de <b>'+BRL(q24.full)+'</b>':''}, confirmado antes de pagar. Só dá para pedir até às 22h, para ninguém sair de madrugada.</div>`
+      : f.h24Mode==='proportional'
+      ? `<div class="shift-info">🕐 <b>Proporcional: entra agora (${q24.startTxt}) e sai às 7h da manhã — ${q24.hoursTxt} de plantão.</b> Valor proporcional ao preço de 24h${q24.full!=null?' ('+BRL(q24.full)+')':''}: <b>${q24.prop!=null?BRL(q24.prop):'escolha o nível'}</b>, confirmado antes de pagar. Saída fixa às 7h, por segurança.</div>`
+      : `<div class="shift-info">🕐 <b>Agendado: 24h inteiras, das 7h da data escolhida até 7h do dia seguinte</b>, um cuidador só, pelo valor cheio de 24h${q24.full!=null?' (<b>'+BRL(q24.full)+'</b>)':''}. Se a data for hoje e já passou das 7h, escolha amanhã — ou entre agora nas opções acima.</div>`;
   } else {
     const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
     const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
@@ -1815,9 +1819,9 @@ function viewOrderForm(){
   ${A.extras.favorites.map(c=>`<option value="${c.id}" ${f.preferredCaregiverId===c.id?'selected':''}>${esc(c.name)}${c.verified?' ✔ verificado':''}</option>`).join('')}</select>
   <p class="small muted">Se o favorito recusar ou não responder em 30 minutos, o pedido abre para todos.</p>` : ''}
   <label style="display:block;margin:10px 0"><input type="checkbox" id="of-save" checked style="width:auto;margin-right:8px">Salvar endereço e ficha do idoso para pedir em poucos toques da próxima vez</label>
-  ${!(f.duration===24 && f.h24Mode==='proportional') ? `<label style="display:block;margin:10px 0"><input type="checkbox" id="of-recurrence" ${f.recurrence?'checked':''} style="width:auto;margin-right:8px" onchange="captureOrderFields();A.orderForm.recurrence=this.checked;render()">🔁 Repetir toda semana neste horário</label>
+  ${!(f.duration===24 && f.h24Mode!=='scheduled') ? `<label style="display:block;margin:10px 0"><input type="checkbox" id="of-recurrence" ${f.recurrence?'checked':''} style="width:auto;margin-right:8px" onchange="captureOrderFields();A.orderForm.recurrence=this.checked;render()">🔁 Repetir toda semana neste horário</label>
   ${f.recurrence ? `<label>Quais dias?</label><div class="row" style="flex-wrap:wrap">${['dom','seg','ter','qua','qui','sex','sáb'].map((d,i)=>`<button type="button" class="btn ${f.weekdays.includes(i)?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.toggleWeekday(${i})">${d}</button>`).join('')}</div>
-  <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">O 24h proporcional é para entrar agora, por isso não repete toda semana. Para repetir, escolha o 24h agendado.</p>'}
+  <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, escolha o 24h agendado às 7h.</p>'}
   ${insuranceHtml()}
   ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
     return q.pct>0 && base!=null ? `<div class="shift-info">📈 <b>Horário de maior procura:</b> neste dia/turno o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}% — ${esc(q.applied.map(x=>x.label).join(', '))}). O preço final é esse, confirmado antes de você pagar.</div>` : ''; })()}
@@ -1834,7 +1838,7 @@ A.toggleWeekday = function(d){ captureOrderFields(); const w=A.orderForm.weekday
   A.orderForm.weekdays = w.includes(d) ? w.filter(x=>x!==d) : [...w,d].sort(); render(); };
 A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; render(); };
 A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; if(d===24 && !A.orderForm.h24Mode) A.orderForm.h24Mode='proportional'; render(); };
-A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.orderForm.arrival=''; if(m==='proportional') A.orderForm.recurrence=false; render(); };
+A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.orderForm.arrival=''; if(m!=='scheduled') A.orderForm.recurrence=false; render(); };
 A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
 A.setLevel = function(l){ captureOrderFields(); A.orderForm.level=l; render(); };
 A.setPay = function(m){ captureOrderFields(); A.orderForm.paymentMethod=m; render(); };
@@ -1886,6 +1890,10 @@ A.submitOrder = async function(){
   const elderName=val('of-elder-name');
   if (!val('of-date') && !f.date) return orderError('Escolha a data do plantão.');
   const avSubmit = shiftAvailability(val('of-date') || f.date);
+  if (f.duration===24 && f.h24Mode==='full_now') {
+    const nowSP = saoPauloNow();
+    if (nowSP.minutes < 7*60 || nowSP.minutes > 22*60) return orderError('O 24h cheio entrando agora só pode ser pedido até às 22h. Escolha o proporcional até às 7h ou agende as 24h inteiras começando às 7h.');
+  }
   if (f.duration===24 && f.h24Mode==='scheduled') {
     const nowSP = saoPauloNow(); const chosen = val('of-date') || f.date;
     if (chosen < nowSP.date || (chosen === nowSP.date && nowSP.minutes >= 7*60)) {
@@ -1915,7 +1923,7 @@ A.submitOrder = async function(){
     return orderError('Preencha o endereço completo onde o(a) cuidador(a) deve ir: rua, número, bairro e cidade.');
   }
   if (!elderName) return orderError('Informe o nome do(a) idoso(a).');
-  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', h24Mode: f.duration===24?f.h24Mode:undefined, date: f.duration===24&&f.h24Mode==='proportional'?saoPauloNow().date:(val('of-date') || f.date), level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.duration===24 ? (f.h24Mode==='scheduled'?'07:00':undefined) : (f.arrival || undefined) };
+  const body = { place: f.place, duration: f.duration, shift: f.duration===12?f.shift:'h24', h24Mode: f.duration===24?f.h24Mode:undefined, date: f.duration===24&&f.h24Mode!=='scheduled'?saoPauloNow().date:(val('of-date') || f.date), level: f.place==='home'?f.level:undefined, address:{street,number,neighborhood,city}, elder:{name:elderName, age: val('of-elder-age')?Number(val('of-elder-age')):undefined, notes: val('of-elder-notes')||undefined}, paymentMethod: f.paymentMethod, arrivalTime: f.duration===24 ? (f.h24Mode==='scheduled'?'07:00':undefined) : (f.arrival || undefined) };
   if (f.place==='hospital') body.hospital = { name: val('of-hosp-name'), sector: val('of-hosp-sector'), floor: val('of-hosp-floor'), bed: val('of-hosp-bed') };
   const couponVal = String(A.orderFields['of-coupon'] || '').trim().toUpperCase();
   if (couponVal) { if (couponVal.startsWith('CUIDA-')) body.referralCode = couponVal; else body.couponCode = couponVal; }
@@ -1952,7 +1960,7 @@ function viewTutorial(){
     <p><b>1.</b> Toque em <b>Pedir cuidador</b> aqui embaixo.</p>
     <p><b>2.</b> Escolha a <b>data</b> e onde vai ser: <b>em casa</b> ou no <b>hospital</b>.</p>
     <p><b>3.</b> Em casa, escolha como está o(a) idoso(a): independente, semi-dependente ou dependente — o preço aparece na hora.</p>
-    <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h</b>. No 24h você escolhe: <b>agendar as 24h inteiras</b> começando às 7h, ou <b>entrar agora pagando proporcional</b> até às 7h da manhã seguinte (ex.: pediu 16h, fica 15h e paga 15/24 do preço). No 12h o valor é o cheio do plantão.</p>
+    <p><b>4.</b> Escolha o plantão: <b>DIA (7h às 19h)</b>, <b>NOITE (19h às 7h)</b> ou <b>24h</b>. No 24h você escolhe: <b>entrar agora com 24h cheias</b> (pedindo até às 22h, sai no mesmo horário amanhã), <b>entrar agora proporcional</b> até às 7h da manhã (ex.: pediu 16h, fica 15h e paga 15/24), ou <b>agendar 24h inteiras</b> começando às 7h. No 12h o valor é o cheio do plantão.</p>
     <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
     <p><b>6.</b> Preencha o <b>endereço</b>, o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
     <p><b>7.</b> Toque em <b>Pagar e pedir cuidador</b> e pague Pix ou cartão. <b>Primeiro você paga, depois o chamado libera</b> para os cuidadores. Se não conseguir cuidador, você escolhe <b>estorno</b> ou <b>crédito no app</b> para o próximo plantão.</p>

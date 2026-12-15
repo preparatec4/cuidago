@@ -859,10 +859,11 @@ function computePrice(settings, place, duration, level, shift) {
   if (!lvl) return null;
   return settings.home[lvl][key];
 }
-// 24h em DOIS modos (Bruno 2026-12-14):
-// A) scheduled: agendado, 24h inteiras 07h->07h dia seguinte, preco tabela.
-// B) proportional: entra agora e fica ate 07h da manha seguinte, pagando
-//    a fracao do preco 24h pelas horas reais (ex.: 16h->07h = 15h).
+// 24h em TRES modos (Bruno 2026-12-14):
+// A) full_now: entra agora e fica 24h inteiras, sai no mesmo horario do
+//    outro dia. So pedir das 07h as 22h (saida no maximo 22h, nunca
+//    madrugada). B) proportional: entra agora ate 07h, fracao do preco.
+// C) scheduled: agendado 07h->07h, preco tabela.
 // 12h continua valor cheio, sem proporcional.
 function spDateMs(date, hour) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
@@ -880,6 +881,12 @@ function fmtHours(minutes) {
 function h24Plan(mode, date, ms) {
   const now = ms == null ? nowMs() : ms;
   const parts = saoPauloParts(now);
+  if (mode === 'full_now') {
+    if (parts.minutes < 7 * 60 || parts.minutes > 22 * 60) return { error: '🕐 O 24h cheio entrando agora só pode ser pedido até às 22h (para ninguém sair de madrugada). Agora escolha: proporcional até às 7h da manhã, ou agendar as 24h inteiras começando às 7h.' };
+    const hh = String(Math.floor(parts.minutes / 60)).padStart(2, '0'), mm = String(Math.floor(parts.minutes % 60)).padStart(2, '0');
+    return { mode, date: parts.date, startsAt: now, endsAt: now + 24 * 3600000, minutes: 1440,
+      windowLabel: '24h cheias · agora (' + hh + ':' + mm + ') até ' + hh + ':' + mm + ' de amanhã' };
+  }
   if (mode === 'proportional') {
     const endDate = parts.minutes < 7 * 60 ? parts.date : addDaysStr(parts.date, 1);
     const endsAt = spDateMs(endDate, 7);
@@ -898,6 +905,7 @@ function effectiveMinutes(order) {
 }
 function durationLabel(order) {
   if (order && order.h24Mode === 'proportional') return fmtHours(effectiveMinutes(order)) + ' proporcional (até 07h)';
+  if (order && order.h24Mode === 'full_now') return '24h cheias (entra agora)';
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
@@ -3188,7 +3196,7 @@ async function handleApi(req, res, pathname, body) {
     if (![12,24].includes(Number(b.duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     const shiftNorm = Number(b.duration) === 24 ? 'h24' : b.shift;
     if (Number(b.duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha DIA ou NOITE.');
-    if (Number(b.duration) === 24 && b.h24Mode === 'proportional') return sendErr(res, 400, 'O 24h proporcional é para entrar agora e não repete toda semana. Para repetir, use o 24h agendado começando às 7h.');
+    if (Number(b.duration) === 24 && b.h24Mode !== 'scheduled') return sendErr(res, 400, 'Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, use o 24h agendado começando às 7h.');
     if (!b.address || !b.address.street || !b.address.city) return sendErr(res, 400, 'Preencha o endereço do plantão recorrente.');
     if (b.place === 'home' && !['independente','semi','dependente'].includes(b.level)) return sendErr(res, 400, 'Escolha o nível de dependência.');
     const rec = { id: nextId('rec'), familyId: u.id, active: true, weekdays,
@@ -4321,7 +4329,7 @@ async function handleApi(req, res, pathname, body) {
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
     let plan24 = null;
     if (Number(duration) === 24) {
-      if (!['scheduled','proportional'].includes(h24Mode)) return sendErr(res, 400, 'Escolha como quer o 24h: agendar as 24h inteiras começando às 7h, ou entrar agora pagando proporcional até às 7h da manhã seguinte.');
+      if (!['full_now','scheduled','proportional'].includes(h24Mode)) return sendErr(res, 400, 'Escolha como quer o 24h: entrar agora com 24h cheias (pedindo até às 22h), entrar agora pagando proporcional até às 7h, ou agendar as 24h inteiras começando às 7h.');
       plan24 = h24Plan(h24Mode, date);
       if (plan24.error) return sendErr(res, 400, plan24.error);
     } else {
@@ -4336,7 +4344,7 @@ async function handleApi(req, res, pathname, body) {
     const endLabel = shiftNorm === 'night' ? '07h' : (Number(duration) === 24 ? '07h do dia seguinte' : '19h');
     let arrival = null;
     if (plan24) {
-      arrival = plan24.mode === 'scheduled' ? '07:00' : null; // proporcional: o quanto antes
+      arrival = plan24.mode === 'scheduled' ? '07:00' : null; // entrar agora: o quanto antes
     } else if (arrivalTime) {
       const mArr = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(arrivalTime));
       if (!mArr) return sendErr(res, 400, 'horário de chegada inválido');
