@@ -1334,6 +1334,12 @@ function parseBackgroundCheck(dataUrl, name) {
   };
 }
 
+function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroundCheck.dataUrl); }
+function transportBackgroundCheckError(u) {
+  return ['courier','driver'].includes(u && u.role) && !hasBackgroundCheck(u)
+    ? 'Envie o atestado de bons antecedentes na aba Conta para ficar online e receber corridas. Sem ele, o cadastro de motorista/motoqueiro não fica liberado para trabalhar.'
+    : null;
+}
 function parseLocation(body) {
   const lat = Number(body && body.lat);
   const lng = Number(body && body.lng);
@@ -1366,6 +1372,7 @@ function refreshCertStatus(u) {
   if (u && ['courier','driver'].includes(u.role) && u.approvalStatus === 'pending' && !u.disabledAt && !u.deletedAt) {
     u.approvalStatus = 'approved';
   }
+  if (u && ['courier','driver'].includes(u.role) && !hasBackgroundCheck(u)) u.online = false;
   if (u && u.role === 'caregiver' && u.certReview === 'renewal'
       && u.renewalDeadline && Date.now() > u.renewalDeadline) {
     u.certReview = 'blocked';
@@ -1532,7 +1539,7 @@ const TERMS_BY_ROLE = {
   ].join('\n'),
   transport: TERMS_COMMON + '\n' + [
     'TERMOS DO MOTORISTA/MOTOQUEIRO:',
-    '7. Você é autônomo e responde pela sua condução: CNH válida na categoria do veículo, documentos do veículo em dia, manutenção, combustível, multas, infrações e obediência às leis de trânsito. Com cadastro e documentos obrigatórios completos, sua liberação é imediata para ficar online e trabalhar, sem esperar OK da Gestora; ela pode bloquear/excluir depois se algo estiver errado. Você só recebe corrida do veículo que cadastrou (moto, carro ou ambos).',
+    '7. Atestado de bons antecedentes obrigatório: motorista e motoqueiro só concluem o cadastro e só ficam online/aceitam corridas com foto legível ou PDF do atestado enviado no app; a Gestora pode ver/conferir o documento e bloquear quem enviar documento falso, vencido quando houver prazo, ou de outra pessoa. Você é autônomo e responde pela sua condução: CNH válida na categoria do veículo, documentos do veículo em dia, manutenção, combustível, multas, infrações e obediência às leis de trânsito. Com cadastro e documentos obrigatórios completos, sua liberação é imediata para ficar online e trabalhar, sem esperar OK da Gestora; ela pode bloquear/excluir depois se algo estiver errado. Você só recebe corrida do veículo que cadastrou (moto, carro ou ambos).',
     '8. Acidente, dano a passageiro, a terceiros ou ao veículo, causado pela sua condução, é responsabilidade sua e do seu seguro, conforme a lei. A Prepara Téc/CuidaGo não conduz seu veículo e não responde por ato de trânsito que não praticou, sem excluir direitos legais das vítimas nem responsabilidade da plataforma por falha própria dela.',
     '9. Mercadoria sob sua guarda: do momento da coleta (com foto) até a entrega (foto + nome de quem recebeu), você responde por extravio, queda, quebra, dano, troca ou entrega para a pessoa errada, e deve ressarcir o prejuízo comprovado. Confira a embalagem na coleta e recuse item proibido, vazando, sem embalagem ou diferente do pedido, avisando pelo app.',
     '10. Nunca transporte idoso/pessoa doente de moto — idoso só de carro. Não compartilhe telefone nem combine corrida por fora para burlar a comissão. Mantenha GPS ligado durante a corrida e trate passageiro, família e loja com respeito.',
@@ -2878,7 +2885,7 @@ function markDeliveryOrderPaid(order, via) {
 function pushDeliveryToCouriers(order) {
   const radius = order.searchRadiusKm || deliveryConfig().acceptRadiusKm;
   const ids = db.users.filter(x => canDrive(x, order.vehicleType || 'moto') && !x.deletedAt && !x.disabledAt && x.online
-    && x.approvalStatus === 'approved'
+    && x.approvalStatus === 'approved' && hasBackgroundCheck(x)
     && !(x.lastLocation && order.pickupAddress && order.pickupAddress.lat != null
       && haversineKm(x.lastLocation.lat, x.lastLocation.lng, order.pickupAddress.lat, order.pickupAddress.lng) > radius)).map(x => x.id);
   if (ids.length) sendPushToUsers(ids, { title: '🛵 Nova corrida CuidaGo',
@@ -3198,8 +3205,8 @@ async function handleApi(req, res, pathname, body) {
       if (vehicleTypes.includes('car') && (!(carPlate || plate) || !vehicle)) return sendErr(res, 400, 'Informe o veículo (modelo/cor) e a placa do carro.');
     }
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
-    const parsedBackgroundCheck = role === 'caregiver' ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
-    if (role === 'caregiver' && !parsedBackgroundCheck) {
+    const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
+    if (['caregiver','courier','driver'].includes(role) && !parsedBackgroundCheck) {
       return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro. O PDF pode ter até 10 MB.');
     }
     const salt = crypto.randomBytes(16).toString('hex');
@@ -3628,7 +3635,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/me/background-check') {
     const u = needAuth(); if (!u) return;
-    if (u.role !== 'caregiver') return sendErr(res, 403, 'somente cuidador(a)');
+    if (!['caregiver','courier','driver'].includes(u.role)) return sendErr(res, 403, 'somente cuidador(a), motorista ou motoqueiro');
     const parsed = parseBackgroundCheck(body && body.dataUrl, body && body.name);
     if (!parsed) return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes. O PDF pode ter até 10 MB.');
     u.backgroundCheck = parsed;
@@ -4635,7 +4642,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (u.role === 'courier' || u.role === 'driver') {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
-      if (u.approvalStatus === 'approved' && u.online) {
+      if (u.approvalStatus === 'approved' && u.online && hasBackgroundCheck(u)) {
         available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && canDrive(u, o.vehicleType || 'moto')
           && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
             && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
@@ -4663,7 +4670,8 @@ async function handleApi(req, res, pathname, body) {
       products: products.sort((a,b)=>b.createdAt-a.createdAt).map(pr => pharmacyProductView(pr, u)),
       myPharmacy: u.role === 'pharmacy' ? pharmacyView(pharmacyOf(u), u) : null,
       approvalStatus: u.approvalStatus || 'approved',
-      online: !!u.online,
+      hasBackgroundCheck: hasBackgroundCheck(u),
+      online: !!u.online && !transportBackgroundCheckError(u),
       myOrders: mine.sort((a,b)=>b.createdAt-a.createdAt).slice(0, 50).map(o => deliveryOrderView(o, u)),
       available,
       pharmacyOrders: pharmacyOrders.sort((a,b)=>b.createdAt-a.createdAt).slice(0, 50).map(o => deliveryOrderView(o, u)),
@@ -5090,6 +5098,7 @@ async function handleApi(req, res, pathname, body) {
     if (action === 'accept') {
       if (!canDrive(u, order.vehicleType || 'moto')) return sendErr(res, 403, order.vehicleType === 'car' ? 'Corrida de carro é só para quem cadastrou carro e foi aprovado. Idoso nunca vai de moto.' : 'Corrida de moto é só para quem cadastrou moto e foi aprovado.');
       if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro está bloqueado pela Gestora. Fale com a Prepara Téc.');
+      const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr);
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
       const busy = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
@@ -5215,6 +5224,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/courier/online') {
     const u = needRole(['courier','driver']); if (!u) return;
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro está bloqueado pela Gestora. Fale com a Prepara Téc.');
+    if (body && body.online) { const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr); }
     u.online = !!(body && body.online);
     if (!u.online && !(db.deliveryOrders || []).some(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status))) {
       u.lastLocation = null;
@@ -5282,6 +5292,7 @@ async function handleApi(req, res, pathname, body) {
     if (!target || !['courier','driver','pharmacy'].includes(target.role)) return sendErr(res, 404, 'Motoqueiro/motorista/farmácia não encontrado.');
     const decision = body && body.decision;
     if (!['approve','reject'].includes(decision)) return sendErr(res, 400, 'Decida: aprovar ou recusar.');
+    if (decision === 'approve' && transportBackgroundCheckError(target)) return sendErr(res, 400, 'Não dá para liberar motorista/motoqueiro sem atestado de bons antecedentes. Peça para enviar na aba Conta.');
     target.approvalStatus = decision === 'approve' ? 'approved' : 'rejected';
     if (decision === 'reject') target.online = false;
     if (target.role === 'pharmacy') {
@@ -6124,7 +6135,7 @@ async function handleApi(req, res, pathname, body) {
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate } = body || {};
     let role = rawRole;
     let vehicleTypes = Array.isArray(rawVT) ? [...new Set(rawVT.filter(v => ['moto','car'].includes(v)))] : [];
     if (role === 'courier') vehicleTypes = ['moto'];
@@ -6137,6 +6148,8 @@ async function handleApi(req, res, pathname, body) {
     if (!phone || !String(phone).trim()) return sendErr(res, 400, 'Informe o telefone da pessoa.');
     if (!password || String(password).length < 6) return sendErr(res, 400, 'Defina uma senha provisória com pelo menos 6 caracteres para passar para a pessoa.');
     if (findUserByEmail(cleanEmail)) return sendErr(res, 409, 'Esse e-mail já está cadastrado no CuidaGo. Confira se a pessoa já tem conta.');
+    const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
+    if (backgroundCheck && ['caregiver','courier','driver'].includes(role) && !parsedBackgroundCheck) return sendErr(res, 400, 'Atestado inválido: envie foto legível ou PDF de até 10 MB.');
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
       id: nextId('u'), role, name: String(name).trim(), email: cleanEmail,
@@ -6145,7 +6158,7 @@ async function handleApi(req, res, pathname, body) {
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
-      certPhoto: null, backgroundCheck: null, lastLocation: null,
+      certPhoto: null, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
       // Entra automático; sem documento ainda fica marcado como pendente
       // de documento nas listas da Gestora (certificado/atestado faltando).
       certReview: role === 'caregiver' ? 'approved' : null,

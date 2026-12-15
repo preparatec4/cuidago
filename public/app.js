@@ -449,7 +449,10 @@ function viewAuth(){
       <label>Foto da moto (se selecionou moto)</label><input name="motoPhoto" type="file" accept="image/*">
       <label>Veículo do carro — modelo/cor (se selecionou carro)</label><input name="vehicle" placeholder="Ex.: Onix prata">
       <label>Placa do carro (se selecionou carro)</label><input name="carPlate" placeholder="ABC1D23">
-      <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
+      <label>Atestado de bons antecedentes <span class="pill red">obrigatório</span></label>
+      <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. Sem ele o cadastro de motorista/motoqueiro não é concluído e não fica online. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p>
+      <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, incluindo o atestado, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
@@ -474,7 +477,7 @@ function viewAuth(){
 }
 function termsSummary(role){
   const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
-  if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
+  if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
@@ -525,6 +528,10 @@ A.submitRegister = async function(ev){
       body.motoPlate = f.get('motoPlate'); body.carPlate = f.get('carPlate'); body.vehicle = f.get('vehicle');
       if (body.vehicleTypes.includes('moto') && !String(body.motoPlate||'').trim()) throw new Error('Informe a placa da moto.');
       if (body.vehicleTypes.includes('car') && (!String(body.carPlate||'').trim() || !String(body.vehicle||'').trim())) throw new Error('Informe o veículo (modelo/cor) e a placa do carro.');
+      const backgroundCheck = f.get('backgroundCheck');
+      if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
+      body.backgroundCheck = await documentFileToDataURL(backgroundCheck);
+      body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
     } else if (A.authRole === 'pharmacy') {
@@ -1460,10 +1467,13 @@ function viewCourier(){
   const d = A.delivery || { available:[], myOrders:[], approvalStatus:'pending', online:false };
   const isDriver=A.user.role==='driver';
   if (A.tab==='wallet') return viewWalletGeneric(isDriver?'Motorista':'Motoqueiro');
-  if (A.tab==='account') return viewAccountGeneric(isDriver?'Motorista':'Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`);
+  if (A.tab==='account') return viewAccountGeneric(isDriver?'Motorista':'Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`) + backgroundCheckAccountHtml();
   let h = `<h1>${isDriver?'🚗':'🛵'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}`;
   if ((d.approvalStatus||A.user.approvalStatus)!=='approved') {
     return h + `<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444">🚫 Seu cadastro de motorista/motoqueiro está <b>bloqueado pela Gestora</b>. Fale com a Prepara Téc para resolver.</div>`;
+  }
+  if (!(d.hasBackgroundCheck || (A.user.backgroundCheck && A.user.backgroundCheck.dataUrl))) {
+    h += `<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444"><b>⚠️ Falta o atestado de bons antecedentes.</b><br>Ele é obrigatório para motorista/motoqueiro ficar online e receber corridas. Envie a foto ou o PDF na aba Conta. <button type="button" class="btn btn-blue btn-sm" onclick="A.goTab('account')">Enviar agora</button></div>`;
   }
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber corridas</h3>
   <p class="muted small">${d.online?'Você está ONLINE.':'Você está OFFLINE — ative para receber corridas.'}</p></div>
@@ -2760,6 +2770,16 @@ function viewCaregiverReports(){
   });
   return h;
 }
+function backgroundCheckAccountHtml(){
+  const has=!!(A.user.backgroundCheck && A.user.backgroundCheck.dataUrl);
+  return `<div class="card"><h3>🛡️ Atestado de bons antecedentes</h3>
+  <div class="kv"><span>Status</span><b>${has?'Enviado':'Falta enviar — obrigatório'}</b></div>
+  ${backgroundCheckPreviewHtml(A.user.backgroundCheck, 'A.openOwnBackgroundCheck()')}
+  <label>${has?'Enviar outro atestado (foto ou PDF)':'Enviar atestado (foto ou PDF)'}</label>
+  <input type="file" accept="image/*,application/pdf,.pdf" id="acc-background-check">
+  <button class="btn btn-blue btn-sm" onclick="A.uploadBackgroundCheck()">Enviar atestado</button>
+  <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
+}
 function viewCaregiverAccount(){
   const w = A.wallet || {available:0, pending:0, entries:[]};
   const c = A.certInfo || {};
@@ -2829,7 +2849,8 @@ A.uploadBackgroundCheck = async function(){
     const dataUrl = await documentFileToDataURL(file);
     const data = await api('POST','/me/background-check',{dataUrl, name:file.name});
     A.user = data.user || A.user;
-    A.certInfo = await api('GET','/caregiver/me');
+    if (A.user.role==='caregiver') A.certInfo = await api('GET','/caregiver/me');
+    if (['courier','driver'].includes(A.user.role)) await reloadDelivery();
     A.msg='Atestado de bons antecedentes enviado para a Gestora.';
     render();
   } catch(e){ A.err=e.message; render(); }
@@ -4283,7 +4304,8 @@ function managerPersonFormHtml(role){
     <div class="row"><div><label>Placa da moto</label><input name="motoPlate" placeholder="ABC1D23"></div>
     <div><label>Placa do carro</label><input name="carPlate" placeholder="ABC1D23"></div></div>
     <label>Veículo do carro (modelo/cor)</label><input name="vehicle" placeholder="Ex.: Onix prata">
-    <p class="small muted">No primeiro acesso, a pessoa lê e aceita os Termos do motorista/motoqueiro.</p>`;
+    <label>Atestado de bons antecedentes (foto ou PDF)</label><input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf">
+    <p class="small muted">Se você não enviar agora, a pessoa entra <b>pendente de documento</b> e só fica online depois de enviar o atestado na aba Conta. No primeiro acesso, ela lê e aceita os Termos do motorista/motoqueiro.</p>`;
   if (role==='pharmacy') extra=`<label>Nome da empresa / farmácia</label><input name="pharmacyName" required placeholder="Ex.: Farmácia Saúde">
     <div class="row"><div><label>CNPJ</label><input name="cnpj" placeholder="Somente números"></div>
     <div><label>Responsável</label><input name="responsible" placeholder="Nome do responsável"></div></div>
@@ -4295,7 +4317,7 @@ function managerPersonFormHtml(role){
     <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" checked style="width:auto;margin-right:8px">Aceita entrega CuidaGo (moto/carro acionado ao pagar)</label>`;
   return `<form class="card" onsubmit="return A.addManagerPerson(event,'${role}')">
   <h3 style="margin-top:0">➕ Adicionar ${label} manualmente</h3>
-  <p class="small muted">Você cadastra e já fica <b>aprovado(a)</b> por você. Defina uma senha provisória e passe para a pessoa/empresa entrar com o e-mail dela.${role==='caregiver'?' Sem certificado/atestado ainda, entra marcada como pendente de documento.':''}</p>
+  <p class="small muted">Você cadastra e já fica <b>aprovado(a)</b> por você. Defina uma senha provisória e passe para a pessoa/empresa entrar com o e-mail dela.${role==='caregiver'?' Sem certificado/atestado ainda, entra marcada como pendente de documento.':role==='transport'?' Sem atestado ainda, entra pendente de documento e não fica online.':''}</p>
   <label>${role==='pharmacy'?'Nome do responsável / contato':'Nome completo'}</label><input name="name" required placeholder="Nome">
   <label>E-mail (login no app)</label><input name="email" type="email" required placeholder="pessoa@email.com">
   <label>Telefone / WhatsApp</label><input name="phone" required placeholder="(31) 99999-9999">
@@ -4339,7 +4361,7 @@ function viewManagerPeople(){
   const families = people.filter(u=>u.role==='family');
   let h = `<h1>Pessoas</h1>${banner()}`;
   h += `<div class="card"><h3 style="margin-top:0">📄 Documentos entram automático</h3>
-  <p class="small muted">Quando o(a) cuidador(a) envia certificado e atestado no cadastro, ele(a) já entra e pode receber pedidos — <b>não precisa você dar OK</b>. Confira os documentos aqui quando quiser; se algo estiver errado, peça renovação ou exclua a pessoa.</p></div>`;
+  <p class="small muted">Quando o(a) cuidador(a) envia certificado e atestado, ou o motorista/motoqueiro envia o atestado, já entra e pode receber pedidos/corridas — <b>não precisa você dar OK</b>. Confira os documentos aqui quando quiser; se algo estiver errado, peça renovação ou exclua a pessoa.</p></div>`;
   h += managerPersonFormHtml('caregiver');
   h += `<h2>Cuidadores(as) (${caregivers.length})</h2>`;
   if (!caregivers.length) h += `<div class="empty">Nenhum(a) cuidador(a) cadastrado(a) ainda.</div>`;
@@ -4371,9 +4393,12 @@ function viewManagerPeople(){
     h += `<div class="card"><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div>
     <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'liberado':u.approvalStatus==='rejected'?'bloqueado':'aguardando aprovação'}</span>
+    <span class="pill ${u.backgroundCheck&&u.backgroundCheck.dataUrl?'green':'red'}">${u.backgroundCheck&&u.backgroundCheck.dataUrl?'atestado enviado':'sem atestado'}</span>
+    ${!(u.backgroundCheck&&u.backgroundCheck.dataUrl)?'<span class="pill amber">pendente de documento — não fica online</span>':''}
     ${u.online?'<span class="pill green">online</span>':''}
     ${u.motoPhoto?`<img class="preview" src="${esc(u.motoPhoto)}" alt="Moto de ${esc(u.name||'')}">`:''}
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
+    ${u.backgroundCheck&&u.backgroundCheck.dataUrl?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
@@ -4417,6 +4442,8 @@ A.addManagerPerson = async function(ev, role){
     body.ownDelivery=!!f.get('ownDelivery'); body.motoDelivery=!!f.get('motoDelivery');
     body.pharmacyAddress={street:f.get('phStreet'),number:f.get('phNumber'),neighborhood:f.get('phNeighborhood'),city:f.get('phCity')}; }
   try {
+    const bg = f.get('backgroundCheck');
+    if (bg && bg.size) { body.backgroundCheck = await documentFileToDataURL(bg); body.backgroundCheckName = bg.name || 'atestado-bons-antecedentes'; }
     const created = await api('POST','/manager/people', body);
     A.manager.people = await api('GET','/manager/people');
     A.msg = 'Adicionado(a) e já aprovado(a): ' + (created.name||'') + '. Passe o e-mail e a senha provisória que você definiu para entrar.';
