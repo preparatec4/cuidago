@@ -284,6 +284,8 @@ function markOrderPaid(order, via) {
   if (['cancelled', 'expired_unpaid'].includes(order.status) && !order.caregiverId) {
     order.status = 'no_caregiver';
     order.refundChoice = order.refundChoice || 'pending';
+    order.refundableAmount = order.total;
+    order.latePaidAt = Date.now();
     return false;
   }
   return false;
@@ -309,6 +311,21 @@ async function refreshPaymentStatus(order, force) {
     if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
   } catch (e) { order.payment.checkError = e.message; }
   return false;
+}
+
+// Pagamento tardio: pedido expirado/cancelado com cobranca Asaas ainda
+// nao confirmada continua sendo conferido (familia pode ter pago e o
+// cartao confirmado depois dos 30 min). Confirmou -> no_caregiver
+// (escolha estorno/credito), nunca some sem explicacao.
+async function refreshLatePayments(orders) {
+  for (const o of orders) {
+    if (['awaiting_payment','expired_unpaid','cancelled'].includes(o.status)
+        && o.payment && o.payment.chargeId
+        && !['paid','refunded','credited'].includes(o.payment.status)
+        && o.createdAt && Date.now() - o.createdAt < 30 * 86400000) {
+      await refreshPaymentStatus(o);
+    }
+  }
 }
 
 // Credito da familia no app (quando nao consegue cuidador e escolhe credito,
@@ -369,9 +386,17 @@ async function resolveNoCaregiver(order, choice, refundableArg, note) {
 function expireOrders() {
   let changed = false;
   for (const o of db.orders) {
-    if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
+    if (o.status === 'awaiting_payment' && o.payment && o.payment.asaasStatus === 'AWAITING_RISK_ANALYSIS'
+        && !(o.payment.status === 'paid')) {
+      // Cartao em analise de risco no Asaas: nao expira nem some da tela;
+      // prorroga e espera aprovacao (webhook/polling libera sozinho).
+      if (!o.paymentExpiresAt || o.paymentExpiresAt < Date.now() + 2 * 3600000) {
+        o.paymentExpiresAt = Date.now() + 2 * 3600000; changed = true;
+      }
+    } else if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
         && !(o.payment && o.payment.status === 'paid')) {
       o.status = 'expired_unpaid';
+      o.expiredAt = Date.now();
       if (o.creditApplied > 0 && !o.creditRestored) {
         addFamilyCredit(o.familyId, o.creditApplied, o.id, 'Crédito devolvido: pagamento não concluído');
         o.creditRestored = true;
@@ -4359,9 +4384,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'family') await materializeRecurrences(u.id);
     if (expireOrders()) await saveDb();
     if (u.role === 'family') {
-      for (const o of db.orders.filter(x => x.familyId === u.id && x.status === 'awaiting_payment')) {
-        await refreshPaymentStatus(o);
-      }
+      await refreshLatePayments(db.orders.filter(x => x.familyId === u.id));
     }
     let list;
     if (u.role === 'family') list = db.orders.filter(o => o.familyId === u.id);
@@ -4393,8 +4416,8 @@ async function handleApi(req, res, pathname, body) {
       const u = needAuth(); if (!u) return;
       const allowed = canViewOrder(order, u);
       if (!allowed) return sendErr(res, 403, 'sem permissão');
+      await refreshLatePayments([order]);
       if (expireOrders()) await saveDb();
-      if (order.status === 'awaiting_payment') await refreshPaymentStatus(order);
       return sendJson(res, 200, orderView(order, u));
     }
 
@@ -4473,8 +4496,8 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && action === 'payment-check') {
       const u = needRole(['family']); if (!u) return;
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
-      if (expireOrders()) await saveDb();
       await refreshPaymentStatus(order, true);
+      if (expireOrders()) await saveDb();
       await saveDb();
       return sendJson(res, 200, orderView(order, u));
     }
@@ -4514,8 +4537,12 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && (action === 'cancel' || action === 'refund-choice')) {
       const u = needRole(['family']); if (!u) return;
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      await refreshLatePayments([order]);
       if (expireOrders()) await saveDb();
       const choice = body && body.choice;
+      if (order.status === 'expired_unpaid' && !(order.payment && order.payment.status === 'paid')) {
+        return sendErr(res, 409, 'Este pedido expirou sem confirmação de pagamento. Se você pagou, toque em “Já paguei — conferir” no pedido: se o Asaas confirmar, você escolhe estorno ou crédito aqui mesmo.', { expiredUnpaid: true });
+      }
       if (order.status === 'awaiting_payment') {
         order.status = 'cancelled';
         if (order.creditApplied > 0 && !order.creditRestored) {
@@ -4840,6 +4867,8 @@ async function handleApi(req, res, pathname, body) {
   // ---- Gestora --------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/monitoring') {
     const u = needRole(['manager']); if (!u) return;
+    await refreshLatePayments(db.orders);
+    if (expireOrders()) await saveDb();
     const now = Date.now();
     const activeStatuses = ['accepted','arrived','in_progress'];
     const caregivers = db.users.filter(x => x.role === 'caregiver' && !x.deletedAt).map(cg => {
@@ -4893,7 +4922,8 @@ async function handleApi(req, res, pathname, body) {
       return rank(a) - rank(b) || String(a.name || '').localeCompare(String(b.name || ''));
     });
     const waitingOrders = db.orders
-      .filter(o => ['awaiting_payment','pending','no_caregiver'].includes(o.status))
+      .filter(o => ['awaiting_payment','pending','no_caregiver'].includes(o.status)
+        || (o.status === 'expired_unpaid' && o.payment && o.payment.chargeId && !['refunded','credited'].includes(o.payment.status)))
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(o => ({
         id: o.id, status: o.status, place: o.place, duration: o.duration,
@@ -4902,7 +4932,10 @@ async function handleApi(req, res, pathname, body) {
           ? [o.hospital && o.hospital.name, o.hospital && o.hospital.sector, o.hospital && o.hospital.bed].filter(Boolean).join(' · ')
           : [o.address && o.address.street, o.address && o.address.number, o.address && o.address.neighborhood, o.address && o.address.city].filter(Boolean).join(', '),
         lat: o.lat, lng: o.lng, total: o.total, createdAt: o.createdAt,
+        familyName: (findUserById(o.familyId) || {}).name || null,
         paymentStatus: o.payment && o.payment.status || null,
+        asaasStatus: o.payment && o.payment.asaasStatus || null,
+        refundChoice: o.refundChoice || null,
       }));
     const openSos = (db.sosAlerts || [])
       .filter(a => !a.seenAt)
@@ -5167,6 +5200,8 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'GET' && pathname === '/api/manager/orders') {
     const u = needRole(['manager']); if (!u) return;
+    await refreshLatePayments(db.orders);
+    if (expireOrders()) await saveDb();
     return sendJson(res, 200, db.orders.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
   // Gestora cancela plantão (cliente ou cuidador), com motivo obrigatório.
