@@ -255,8 +255,10 @@ const PIX_AGUARDANDO_MSG = 'O Pix ainda está aguardando a aprovação da conta 
 
 // Antecipacao automatica Asaas (Bruno 2026-12-14): toda cobranca de CARTAO
 // confirmada solicita antecipacao p/ o dinheiro cair em ate 2 dias uteis
-// (sem antecipar, cartao so libera em D+32). A taxa da antecipacao sai da
-// conta mae (parte da Gestora/Bruno): o cuidador recebe o valor CHEIO dele.
+// (sem antecipar, cartao so libera em D+32). A vista, a taxa sai da parte
+// da Gestora/Bruno. PARCELADO (Bruno 2026-12-15): quem paga os juros do
+// parcelamento e o CLIENTE, cobrados por cima do valor do servico; o valor
+// base continua cheio para a divisao e o recebedor recebe o dele inteiro.
 // Antecipacao depende de analise do Asaas: falha/negativa fica registrada e
 // visivel na Gestora, nunca some nem vira promessa indevida.
 let anticipationConfigCheckedAt = 0;
@@ -296,14 +298,15 @@ async function requestCardAnticipation(payment, method) {
   if (payment.anticipation && ['requested','credited','denied','documentation_required'].includes(payment.anticipation.status)) {
     return payment.anticipation;
   }
-  payment.anticipation = { status: 'requesting', requestedAt: Date.now(), fee: null, feePayer: 'gestora', error: null };
+  const feePayer = (payment.installments > 1 && payment.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora';
+  payment.anticipation = { status: 'requesting', requestedAt: Date.now(), fee: null, feePayer, error: null };
   try {
     await ensureAutomaticAnticipation();
     let sim = null;
     try { sim = await asaasRequest('POST', '/anticipations/simulate', { payment: payment.chargeId }); } catch (e) { sim = { simulateError: e.message }; }
     if (sim && sim.isDocumentationRequired) {
       payment.anticipation = { status: 'documentation_required', requestedAt: Date.now(),
-        fee: anticipationFeeOf(sim, payment.amount), feePayer: 'gestora',
+        fee: anticipationFeeOf(sim, payment.amount), feePayer,
         error: 'Asaas pede documentação (nota fiscal/contrato) para antecipar esta cobrança. Gestora precisa enviar no Asaas.' };
       return payment.anticipation;
     }
@@ -312,12 +315,12 @@ async function requestCardAnticipation(payment, method) {
       status: /credit/i.test(String(ant.status || '')) ? 'credited' : 'requested',
       id: ant.id || null, requestedAt: Date.now(),
       fee: anticipationFeeOf(ant, payment.amount) != null ? anticipationFeeOf(ant, payment.amount) : anticipationFeeOf(sim, payment.amount),
-      feePayer: 'gestora', error: null,
+      feePayer, error: null,
       estimatedCreditDays: 2,
     };
     if (payment.anticipation.status === 'credited') payment.anticipation.creditedAt = Date.now();
   } catch (e) {
-    payment.anticipation = { status: 'failed', requestedAt: Date.now(), fee: null, feePayer: 'gestora',
+    payment.anticipation = { status: 'failed', requestedAt: Date.now(), fee: null, feePayer,
       error: 'Antecipação não aprovada/solicitada no Asaas: ' + e.message };
   }
   return payment.anticipation;
@@ -422,6 +425,27 @@ async function ensureAsaasWebhookEvents(force) {
 }
 
 
+// Juros do parcelamento no cartao (Bruno 2026-12-15): CLIENTE paga.
+// Tabela Price com taxa mensal editavel na Gestora > Financas. A vista nao
+// tem juros. O total cobrado = valor do servico + juros; a divisao/repasse
+// continua sobre o valor base, sem o Bruno bancar o parcelamento.
+function cardInstallmentConfig() {
+  const c = (db && db.settings && db.settings.cardInstallments) || {};
+  return { monthlyRatePct: Math.min(20, Math.max(0, Number(c.monthlyRatePct != null ? c.monthlyRatePct : 2.99) || 0)),
+    maxInstallments: Math.min(12, Math.max(1, Math.round(Number(c.maxInstallments) || 12))) };
+}
+function cardInstallmentQuote(baseAmount, installments) {
+  const base = round2(Math.max(0, Number(baseAmount) || 0));
+  const cfg = cardInstallmentConfig();
+  const n = Math.max(1, Math.min(cfg.maxInstallments, Math.round(Number(installments) || 1)));
+  const rate = cfg.monthlyRatePct / 100;
+  let installmentValue = n === 1 ? base : (rate > 0 ? base * rate / (1 - Math.pow(1 + rate, -n)) : base / n);
+  installmentValue = round2(installmentValue);
+  const total = n === 1 ? base : round2(installmentValue * n);
+  return { baseAmount: base, installments: n, monthlyRatePct: cfg.monthlyRatePct,
+    installmentValue, total, interest: round2(Math.max(0, total - base)) };
+}
+
 // ---- Checkout transparente de cartão (Bruno 2026-12-15) -------------------
 // O cartão é digitado DENTRO do CuidaGo e enviado uma única vez ao Asaas
 // (HTTPS). Número/CVV nunca são salvos no banco, log ou resposta. Guardamos
@@ -449,7 +473,7 @@ function parseCardCheckout(body, user, amount) {
   const ccv = onlyDigits(c.ccv);
   const holderName = String(c.holderName || h.name || '').trim().slice(0, 100);
   const installments = Math.max(1, Math.min(12, Math.round(Number(body && body.installments) || 1)));
-  const maxInstallments = Math.max(1, Math.min(12, Math.floor(round2(amount) / 5) || 1));
+  const maxInstallments = Math.max(1, Math.min(cardInstallmentConfig().maxInstallments, Math.floor(cardInstallmentQuote(amount, 12).total / 5) || 1));
   const holder = {
     name: String(h.name || holderName).trim().slice(0, 100),
     email: String(h.email || user.email || '').trim().slice(0, 160),
@@ -490,7 +514,7 @@ function cardContext(kind, id, tipId, user) {
   if (kind === 'shop') {
     const order = (db.shopOrders || []).find(o => o.id === id);
     if (!order || order.userId !== user.id) return null;
-    return { kind, order, amount: round2(order.total),
+    return { kind, order, amount: payableAmount(order),
       get payment() { return order.payment; }, set payment(v) { order.payment = v; },
       get method() { return order.paymentMethod; }, set method(v) { order.paymentMethod = v; },
       description: 'CuidaGo — lojinha Prepara Téc', externalReference: 'shop:' + order.id,
@@ -504,7 +528,7 @@ function cardContext(kind, id, tipId, user) {
     if (kind === 'delivery-extra') {
       const extra = order.extraPayment;
       if (!extra) return null;
-      return { kind, order, amount: round2(extra.amount),
+      return { kind, order, amount: round2(extra.chargeAmount != null ? extra.chargeAmount : extra.amount),
         get payment() { return order.extraPayment; }, set payment(v) { order.extraPayment = v; },
         get method() { return extra.method; }, set method(v) { extra.method = v; },
         description: 'CuidaGo Entrega — ' + extra.purpose, externalReference: 'delivery-extra:' + order.id,
@@ -512,7 +536,7 @@ function cardContext(kind, id, tipId, user) {
         onPaid: async () => { applyDeliveryExtra(order, order.extraPayment); requestCardAnticipation(order.extraPayment, 'card').then(() => saveDb()).catch(() => {}); },
         view: () => deliveryOrderView(order, user) };
     }
-    return { kind, order, amount: round2(order.total),
+    return { kind, order, amount: payableAmount(order),
       get payment() { return order.payment; }, set payment(v) { order.payment = v; },
       get method() { return order.paymentMethod; }, set method(v) { order.paymentMethod = v; },
       description: 'CuidaGo Entrega — ' + order.kind, externalReference: 'delivery:' + order.id,
@@ -524,7 +548,7 @@ function cardContext(kind, id, tipId, user) {
     const order = findOrder(id);
     const tip = (db.tips || []).find(t => t.id === tipId && t.orderId === id);
     if (!order || !tip || order.familyId !== user.id || tip.familyId !== user.id) return null;
-    return { kind, order, tip, amount: round2(tip.amount),
+    return { kind, order, tip, amount: round2(tip.chargeAmount != null ? tip.chargeAmount : tip.amount),
       get payment() { return tip; }, set payment(v) { Object.assign(tip, v); },
       get method() { return tip.method; }, set method(v) { tip.method = v; },
       description: 'CuidaGo — gorjeta de agradecimento (100% do cuidador)', externalReference: 'tip:' + tip.id,
@@ -534,10 +558,13 @@ function cardContext(kind, id, tipId, user) {
   }
   return null;
 }
-function ensureDeclinedPayment(ctx, reason, last4) {
-  if (!ctx.payment) ctx.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: ctx.amount, createdAt: Date.now(), paidAt: null };
+function ensureDeclinedPayment(ctx, reason, last4, quote) {
+  const q = quote || cardInstallmentQuote(ctx.amount, 1);
+  if (!ctx.payment) ctx.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: q.total, createdAt: Date.now(), paidAt: null };
   ctx.method = 'card';
-  ctx.payment.amount = ctx.amount;
+  ctx.payment.amount = q.total; ctx.payment.baseAmount = q.baseAmount;
+  ctx.payment.installments = q.installments; ctx.payment.installmentValue = q.installmentValue;
+  ctx.payment.installmentInterest = q.interest; ctx.payment.installmentRatePct = q.monthlyRatePct;
   ctx.payment.cardLast4 = last4 || ctx.payment.cardLast4 || null;
   markPaymentDeclined(ctx.payment, 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED', { status: ctx.payment.asaasStatus || 'PENDING', billingType: 'CREDIT_CARD' });
   if (reason) ctx.payment.declineReason = reason;
@@ -550,6 +577,18 @@ function ensureDeclinedPayment(ctx, reason, last4) {
 function savedCardMeta(user) {
   const c = user && user.savedCard;
   return c && c.token ? { hasSavedCard: true, brand: c.brand || 'Cartão salvo', last4: c.last4 || null, savedAt: c.savedAt || null } : null;
+}
+// Cartão salvo numa conta (ex.: cuidador) vale na outra conta da MESMA
+// pessoa (mesmo e-mail, ex.: família): migra o token para não pedir os
+// dados de novo no checkout. Retorna true se migrou (quem chama salva).
+function adoptSavedCardFromSameEmail(user) {
+  if (!user || (user.savedCard && user.savedCard.token) || !user.email || !db) return false;
+  const email = String(user.email).toLowerCase();
+  const donor = db.users.find(x => x.id !== user.id && !x.deletedAt && x.email && String(x.email).toLowerCase() === email && x.savedCard && x.savedCard.token);
+  if (!donor) return false;
+  user.savedCard = { ...donor.savedCard };
+  if (!user.asaasCustomerId && donor.asaasCustomerId) user.asaasCustomerId = donor.asaasCustomerId;
+  return true;
 }
 async function tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge) {
   let token = charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken));
@@ -572,8 +611,8 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   const useSavedCard = !!(body && body.useSavedCard);
   if (useSavedCard && !(user.savedCard && user.savedCard.token)) throw Object.assign(new Error('Nenhum cartão salvo nesta conta. Cadastre um cartão para pagar com um toque.'), { statusCode: 400 });
   const installments = Math.max(1, Math.min(12, Math.round(Number(body && body.installments) || 1)));
-  const maxInstallments = Math.max(1, Math.min(12, Math.floor(round2(ctx.amount) / 5) || 1));
-  if (installments > maxInstallments) throw new Error('Para este valor, o máximo é ' + maxInstallments + 'x.');
+  const quote = cardInstallmentQuote(ctx.amount, installments);
+  if (quote.installments !== installments || quote.installmentValue < 5 && installments > 1) throw new Error('Para este valor, escolha menos parcelas (parcela mínima de R$ 5,00).');
   const parsed = useSavedCard
     ? { installments, creditCard: null, creditCardHolderInfo: null, last4: user.savedCard.last4 || null, brand: user.savedCard.brand || 'Cartão' }
     : parseCardCheckout(body, user, ctx.amount);
@@ -588,11 +627,13 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   }
   if (!pagamentoReal()) {
     if ((parsed.creditCard && parsed.creditCard.number.endsWith('0002')) || (useSavedCard && parsed.last4 === '0002')) {
-      ensureDeclinedPayment(ctx, 'Cartão negado (teste). Tente outro cartão ou pague no Pix.', parsed.last4);
+      ensureDeclinedPayment(ctx, 'Cartão negado (teste). Tente outro cartão ou pague no Pix.', parsed.last4, quote);
       return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.' };
     }
-    if (!ctx.payment) ctx.payment = { provider: 'simulado', status: 'pending', amount: ctx.amount, createdAt: Date.now(), paidAt: null };
-    ctx.method = 'card'; ctx.payment.amount = ctx.amount; ctx.payment.cardLast4 = parsed.last4;
+    if (!ctx.payment) ctx.payment = { provider: 'simulado', status: 'pending', amount: quote.total, createdAt: Date.now(), paidAt: null };
+    ctx.method = 'card'; ctx.payment.amount = quote.total; ctx.payment.baseAmount = quote.baseAmount;
+    ctx.payment.installmentValue = quote.installmentValue; ctx.payment.installmentInterest = quote.interest;
+    ctx.payment.installmentRatePct = quote.monthlyRatePct; ctx.payment.cardLast4 = parsed.last4;
     ctx.payment.installments = parsed.installments; ctx.payment.status = 'pending';
     ctx.payment.declinedAt = null; ctx.payment.declineReason = null;
     let savedCard = savedCardMeta(user);
@@ -602,7 +643,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
       savedCard = savedCardMeta(user);
     }
     await ctx.onPaid();
-    return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard };
+    return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard, quote };
   }
   const customer = await ensureFamilyCustomer(user);
   if (useSavedCard && user.savedCard.customerId && user.savedCard.customerId !== customer) {
@@ -633,21 +674,22 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
         description: ctx.description, externalReference: ctx.externalReference, remoteIp };
       if (payWithToken) payload.creditCardToken = user.savedCard.token;
       else { payload.creditCard = parsed.creditCard; payload.creditCardHolderInfo = parsed.creditCardHolderInfo; }
-      if (parsed.installments > 1) { payload.installmentCount = parsed.installments; payload.totalValue = ctx.amount; }
-      else payload.value = ctx.amount;
+      if (parsed.installments > 1) { payload.installmentCount = parsed.installments; payload.totalValue = quote.total; }
+      else payload.value = quote.total;
       charge = await asaasRequest('POST', '/payments', payload, null, 65000);
     }
   } catch (e) {
     const msg = String(e.message || '');
     if (/não autorizada|nao autorizada|recusad|negad|invalid_creditcard|cartão de crédito inválido|cartao de credito invalido/i.test(msg) || e.asaasCode === 'invalid_creditCard') {
-      ensureDeclinedPayment(ctx, 'Cartão negado pelo banco/operadora. Confira limite e dados ou tente outro cartão ou Pix.', parsed.last4);
-      return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError };
+      ensureDeclinedPayment(ctx, 'Cartão negado pelo banco/operadora. Confira limite e dados ou tente outro cartão ou Pix.', parsed.last4, quote);
+      return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError, quote };
     }
     throw Object.assign(new Error('Não foi possível processar o cartão agora: ' + msg + ' Confira em “Já paguei — conferir” antes de tentar de novo para não duplicar.'), { statusCode: 502 });
   }
   const previous = ctx.payment || {};
   const payment = { ...previous, provider: 'asaas', chargeId: charge.id || oldChargeId,
-    status: previous.status === 'paid' ? 'paid' : 'pending', amount: ctx.amount,
+    status: previous.status === 'paid' ? 'paid' : 'pending', amount: quote.total, baseAmount: quote.baseAmount,
+    installmentValue: quote.installmentValue, installmentInterest: quote.interest, installmentRatePct: quote.monthlyRatePct,
     invoiceUrl: null, pixPayload: null, pixQrImage: null, pixQrError: null,
     cardLast4: parsed.last4, cardBrand: (charge.creditCard && charge.creditCard.creditCardBrand) || parsed.brand || previous.cardBrand || null,
     installments: parsed.installments, createdAt: previous.createdAt || Date.now(),
@@ -661,8 +703,8 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   if (!savedCard && charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken))) {
     try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); } catch {}
   }
-  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard, savedCardError }; }
-  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError }; }
+  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard, savedCardError, quote }; }
+  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4, quote); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError, quote }; }
   if (state === 'risk_analysis') {
     if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
     return { result: 'risk_analysis', savedCard, savedCardError, message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
@@ -774,6 +816,29 @@ function addFamilyCredit(userId, amount, orderId, note) {
   const entry = { id: nextId('w'), userId, orderId: orderId || null, type: 'credit', amount: round2(amount), status: 'available', kind: 'family_credit', note: note || null, createdAt: Date.now() };
   db.walletEntries.push(entry);
   return entry;
+}
+// Crédito salvo no app (ex.: cancelamento) abate automaticamente de
+// qualquer pagamento Pix/cartão. A reserva é um débito único no extrato;
+// cancelar/expirar sem pagar devolve uma única vez (creditRestored).
+function reserveAppCredit(userId, total, refs) {
+  const creditApplied = round2(Math.min(familyCreditBalance(userId), Math.max(0, round2(total))));
+  const chargeAmount = round2(Math.max(0, round2(total) - creditApplied));
+  if (creditApplied > 0) {
+    db.walletEntries.push({ id: nextId('w'), userId, orderId: (refs && refs.orderId) || null,
+      shopOrderId: (refs && refs.shopOrderId) || null, deliveryOrderId: (refs && refs.deliveryOrderId) || null,
+      tipId: (refs && refs.tipId) || null, type: 'debit', amount: creditApplied, status: 'done',
+      kind: 'family_credit_use', note: 'Crédito no app abatido do pagamento', createdAt: Date.now() });
+  }
+  return { creditApplied, chargeAmount };
+}
+function restoreAppCredit(record, userId, note) {
+  if (!record || !(record.creditApplied > 0) || record.creditRestored) return false;
+  addFamilyCredit(userId, record.creditApplied, record.id, note || 'Crédito devolvido');
+  record.creditRestored = true;
+  return true;
+}
+function payableAmount(record) {
+  return round2(record && record.chargeAmount != null ? record.chargeAmount : (record && record.total) || 0);
 }
 
 // Sem cuidador (cancelou sem aceite ou turno terminou sem aceite):
@@ -962,6 +1027,8 @@ function seedData() {
       insurance: { enabled: false, text: '' },
       // Preco dinamico DESLIGADO ate a Gestora ativar (Bruno 2026-12-14).
       dynamicPricing: { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30 },
+      // Juros do parcelamento: cliente paga (Bruno 2026-12-15), taxa editavel.
+      cardInstallments: { monthlyRatePct: 2.99, maxInstallments: 12 },
       // 11/14/23/25 (Bruno 2026-12-14): configuracoes da Gestora, seguras.
       nearbyCaregivers: { radiusKm: 10 },
       geofence: { radiusM: 300, minMinutes: 3 },
@@ -1023,6 +1090,7 @@ function normalizeDb(parsed) {
   out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
   out.settings.dynamicPricing = { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30, ...(out.settings.dynamicPricing || {}) };
   if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
+  out.settings.cardInstallments = { monthlyRatePct: 2.99, maxInstallments: 12, ...(out.settings.cardInstallments || {}) };
   out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
   out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
   out.settings.shop = { enabled: false, activatedByManager: false,
@@ -1394,7 +1462,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
@@ -2245,6 +2313,7 @@ function expireShopOrders() {
     if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
         && !(o.payment && o.payment.status === 'paid')) {
       o.status = 'expired_unpaid';
+      restoreAppCredit(o, o.userId, 'Crédito devolvido: lojinha não paga');
       o.history = o.history || [];
       o.history.push({ status: o.status, at: Date.now(), note: 'Pagamento não concluído no prazo; reserva de estoque liberada.' });
       changed = true;
@@ -2258,19 +2327,19 @@ async function createShopCharge(order, user) {
   const charge = await asaasRequest('POST', '/payments', {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
-    value: round2(order.total), dueDate: due,
+    value: payableAmount(order), dueDate: due,
     description: 'CuidaGo — lojinha Prepara Téc (' + order.items.map(i => i.quantity + 'x ' + i.name).join(', ').slice(0, 120) + ')',
     externalReference: 'shop:' + order.id,
   });
   order.paymentError = null; order.pixUnavailable = false;
   order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
-    amount: round2(order.total), invoiceUrl: charge.invoiceUrl || null,
+    amount: payableAmount(order), invoiceUrl: charge.invoiceUrl || null,
     pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
   if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
 function markShopOrderPaid(order, via) {
-  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
   order.payment.status = 'paid';
   order.payment.paidAt = Date.now();
@@ -2619,6 +2688,7 @@ function expireDeliveryOrders() {
     if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
         && !(o.payment && o.payment.status === 'paid')) {
       o.status = 'expired_unpaid';
+      restoreAppCredit(o, o.familyId, 'Crédito devolvido: entrega não paga');
       o.history = o.history || [];
       o.history.push({ status: o.status, at: Date.now(), note: 'Pagamento não concluído no prazo.' });
       changed = true;
@@ -2632,19 +2702,19 @@ async function createDeliveryCharge(order, user) {
   const charge = await asaasRequest('POST', '/payments', {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
-    value: round2(order.total), dueDate: due,
+    value: payableAmount(order), dueDate: due,
     description: 'CuidaGo Entrega — ' + (order.kind === 'pharmacy' ? 'farmácia parceira' : order.kind === 'shop' ? 'lojinha Prepara Téc' : 'busca/entrega avulsa'),
     externalReference: 'delivery:' + order.id,
   });
   order.paymentError = null; order.pixUnavailable = false;
   order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
-    amount: round2(order.total), invoiceUrl: charge.invoiceUrl || null,
+    amount: payableAmount(order), invoiceUrl: charge.invoiceUrl || null,
     pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
   if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
 function markDeliveryOrderPaid(order, via) {
-  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
   order.payment.status = 'paid';
   order.payment.paidAt = Date.now();
@@ -2727,22 +2797,38 @@ function recordFamilyChoice(order, choice, detail) {
     text: '🤖 CuidaGo automático: sua escolha foi registrada — ' + choice + (detail ? ' (' + detail + ')' : '') + '.',
     createdAt: Date.now() });
 }
-async function createDeliveryExtraCharge(order, user, amount, method, purpose) {
-  // Cobrança extra (bônus p/ atrair motoqueiro / diferença moto->carro).
-  // Só aplica no pedido depois de paga; simulado aplica na hora no check.
-  const customer = await ensureFamilyCustomer(user);
-  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  const charge = await asaasRequest('POST', '/payments', {
-    customer, billingType: method === 'card' ? 'CREDIT_CARD' : 'PIX',
-    value: round2(amount), dueDate: due,
-    description: 'CuidaGo Entrega — ' + purpose,
-    externalReference: 'delivery-extra:' + order.id,
-  });
-  const extra = { chargeId: charge.id, amount: round2(amount), method, purpose,
-    status: 'pending', invoiceUrl: charge.invoiceUrl || null, pixPayload: null, pixQrImage: null,
+async function createDeliveryExtraCharge(order, user, amount, method, purpose, description) {
+  // Valor extra também abate o crédito salvo antes de cobrar Pix/cartão.
+  const credit = reserveAppCredit(user.id, amount, { deliveryOrderId: order.id });
+  const extra = { chargeId: null, amount: round2(amount), creditApplied: credit.creditApplied,
+    chargeAmount: credit.chargeAmount, creditRestored: false, method, purpose,
+    status: 'pending', invoiceUrl: null, pixPayload: null, pixQrImage: null,
     createdAt: Date.now(), paidAt: null };
-  if (method === 'pix') await ensurePixQr(extra);
-  return extra;
+  if (credit.chargeAmount <= 0) {
+    extra.provider = 'credito';
+    return extra;
+  }
+  if (!pagamentoReal()) {
+    extra.provider = 'simulado';
+    return extra;
+  }
+  try {
+    const customer = await ensureFamilyCustomer(user);
+    const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const charge = await asaasRequest('POST', '/payments', {
+      customer, billingType: method === 'card' ? 'CREDIT_CARD' : 'PIX',
+      value: credit.chargeAmount, dueDate: due,
+      description: 'CuidaGo Entrega — ' + (description || purpose),
+      externalReference: 'delivery-extra:' + order.id,
+    });
+    extra.chargeId = charge.id;
+    extra.invoiceUrl = charge.invoiceUrl || null;
+    if (method === 'pix') await ensurePixQr(extra);
+    return extra;
+  } catch (e) {
+    restoreAppCredit(extra, user.id, 'Crédito devolvido: valor extra não gerado');
+    throw e;
+  }
 }
 function applyDeliveryExtra(order, extra) {
   if (!extra || extra.appliedAt) return false;
@@ -3091,7 +3177,7 @@ async function handleApi(req, res, pathname, body) {
               : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
             id: ant.id || (o.payment.anticipation && o.payment.anticipation.id) || null,
             fee: anticipationFeeOf(ant, o.payment.amount) != null ? anticipationFeeOf(ant, o.payment.amount) : (o.payment.anticipation && o.payment.anticipation.fee) || null,
-            feePayer: 'gestora',
+            feePayer: (o.payment.installments > 1 && o.payment.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora',
             creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : (o.payment.anticipation && o.payment.anticipation.creditedAt) || null,
             error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas ' + (event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'negada na análise' : 'cancelada') + ' — cartão libera no prazo normal (até 32 dias) ou Gestora adianta do caixa.' };
         }
@@ -3100,7 +3186,7 @@ async function handleApi(req, res, pathname, body) {
         if (chargeId && t.chargeId === chargeId) {
           t.anticipation = { ...(t.anticipation || {}),
             status: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited' : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
-            feePayer: 'gestora', creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : null,
+            feePayer: (t.installments > 1 && t.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora', creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : null,
             error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas negada/cancelada.' };
         }
       }
@@ -3272,6 +3358,7 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/card-payments') {
     const u = needAuth(); if (!u) return;
+    adoptSavedCardFromSameEmail(u);
     const ctx = cardContext(body && body.kind, body && body.id, body && body.tipId, u);
     if (!ctx) return sendErr(res, 404, 'Pagamento não encontrado para esta conta.');
     const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
@@ -3313,8 +3400,9 @@ async function handleApi(req, res, pathname, body) {
   // ---- Me ------------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/me') {
     const u = needAuth(); if (!u) return;
-    // No save here: certReview blocking is derived on every read, and saving
-    // on every /me would keep the free database awake.
+    // Migra cartão salvo de outra conta do mesmo e-mail (uma vez) para o
+    // checkout mostrar um toque; fora isso, sem save a cada /me.
+    if (adoptSavedCardFromSameEmail(u)) await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   // ---- Web Push: inscricao do aparelho (por usuario logado) ----------------
@@ -3419,6 +3507,12 @@ async function handleApi(req, res, pathname, body) {
         holidayPct: clampPct(d.holidayPct), demandPct: clampPct(d.demandPct),
         demandThreshold: Math.min(50, Math.max(1, Math.round(Number(d.demandThreshold) || 3))),
         maxPct: clampPct(d.maxPct != null ? d.maxPct : 30) };
+    }
+    if (s.cardInstallments && typeof s.cardInstallments === 'object') {
+      db.settings.cardInstallments = {
+        monthlyRatePct: Math.min(20, Math.max(0, Number(s.cardInstallments.monthlyRatePct != null ? s.cardInstallments.monthlyRatePct : db.settings.cardInstallments.monthlyRatePct) || 0)),
+        maxInstallments: Math.min(12, Math.max(1, Math.round(Number(s.cardInstallments.maxInstallments) || 12))),
+      };
     }
     if (s.nearbyCaregivers && typeof s.nearbyCaregivers === 'object') {
       db.settings.nearbyCaregivers = { radiusKm: Math.min(100, Math.max(1, Number(s.nearbyCaregivers.radiusKm) || 10)) };
@@ -3637,7 +3731,7 @@ async function handleApi(req, res, pathname, body) {
           familyName: (findUserById(o.familyId) || {}).name || '',
           caregiverName: o.caregiverId ? ((findUserById(o.caregiverId) || {}).name || '') : '',
           ...o.managerCancel })).sort((a,b)=>b.at-a.at),
-      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, dynamicDemandWaiting: dynamicWaitingCount(),
+      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, cardInstallments: db.settings.cardInstallments, dynamicDemandWaiting: dynamicWaitingCount(),
         nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: shopConfig(), delivery: deliveryConfig() } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
@@ -4139,30 +4233,36 @@ async function handleApi(req, res, pathname, body) {
       deliveryFee = shopDeliveryFee(subtotal, fulfillment, address && address.lat, address && address.lng);
     }
     const total = round2(subtotal + deliveryFee);
-    const order = { id: nextId('shopord'), userId: u.id, role: u.role, items,
+    const orderId = nextId('shopord');
+    const credit = reserveAppCredit(u.id, total, { shopOrderId: orderId });
+    const order = { id: orderId, userId: u.id, role: u.role, items,
       subtotal, deliveryFee, freeDelivery: fulfillment === 'delivery' && deliveryFee === 0,
       deliveryVehicle, distanceKm, pickupGeo,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
-      total, fulfillment, address, pickupAddress: fulfillment === 'pickup' ? cfg.pickupAddress : null,
+      total, creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
+      fulfillment, address, pickupAddress: fulfillment === 'pickup' ? cfg.pickupAddress : null,
       note: String(b.note || '').slice(0, 500), paymentMethod,
       status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
       payment: null, paymentError: null, pixUnavailable: false,
       stockDecremented: false, history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
       createdAt: Date.now(), paidAt: null };
     db.shopOrders.push(order);
-    if (pagamentoReal()) {
+    if (credit.chargeAmount <= 0) {
+      order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markShopOrderPaid(order, 'credito');
+    } else if (pagamentoReal()) {
       try { await createShopCharge(order, u); }
       catch (e) {
         if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
         else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo ou pague com cartão.';
       }
     } else {
-      order.payment = { provider: 'simulado', status: 'pending', amount: total, invoiceUrl: null,
+      order.payment = { provider: 'simulado', status: 'pending', amount: credit.chargeAmount, invoiceUrl: null,
         pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
     }
     await saveDb();
-    return sendJson(res, 201, { order: shopOrderView(order, u),
+    return sendJson(res, 201, { order: shopOrderView(order, u), creditBalance: familyCreditBalance(u.id),
       note: order.paymentError || 'Pague para confirmar o pedido. O estoque só baixa depois do pagamento confirmado.' });
   }
   const mShopOrder = pathname.match(/^\/api\/shop\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel))?$/);
@@ -4199,11 +4299,19 @@ async function handleApi(req, res, pathname, body) {
         order.payment = null;
         if (wantMethod) order.paymentMethod = wantMethod;
       }
+      if (order.creditRestored) {
+        const credit = reserveAppCredit(order.userId, order.total, { shopOrderId: order.id });
+        order.creditApplied = credit.creditApplied; order.chargeAmount = credit.chargeAmount; order.creditRestored = false;
+        order.payment = null;
+      }
       order.status = 'awaiting_payment';
       order.paymentExpiresAt = Date.now() + 30 * 60000;
       order.paymentError = null; order.pixUnavailable = false;
-      if (!pagamentoReal()) {
-        if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+      if (payableAmount(order) <= 0) {
+        order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+        markShopOrderPaid(order, 'credito');
+      } else if (!pagamentoReal()) {
+        if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
       } else if (!order.payment || !order.payment.chargeId) {
         try { await createShopCharge(order, findUserById(order.userId) || u); }
         catch (e) {
@@ -4218,6 +4326,7 @@ async function handleApi(req, res, pathname, body) {
       if (order.status !== 'awaiting_payment' && order.status !== 'expired_unpaid') {
         return sendErr(res, 409, 'Pedido já pago: fale com a Gestora pelo suporte para cancelar/estornar.');
       }
+      restoreAppCredit(order, order.userId, 'Crédito devolvido: lojinha cancelada sem pagamento');
       order.status = 'cancelled';
       order.history.push({ status: 'cancelled', at: Date.now(), note: 'Cancelado sem pagamento; reserva de estoque liberada.' });
       await saveDb();
@@ -4302,10 +4411,11 @@ async function handleApi(req, res, pathname, body) {
     }
     if (next === 'cancelled') {
       // Cancelar pedido pago: estorna no Asaas (se real) e devolve estoque.
-      if (pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
-        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: round2(order.total), description: 'CuidaGo lojinha: pedido cancelado pela Gestora' }); }
+      if (pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid' && payableAmount(order) > 0) {
+        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: payableAmount(order), description: 'CuidaGo lojinha: pedido cancelado pela Gestora' }); }
         catch (e) { return sendErr(res, 502, 'Estorno não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
       }
+      restoreAppCredit(order, order.userId, 'Crédito devolvido: lojinha cancelada');
       if (order.stockDecremented) {
         for (const it of order.items) {
           const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
@@ -4501,7 +4611,9 @@ async function handleApi(req, res, pathname, body) {
       courierAmount = round2(deliveryFee - platformAmount);
     }
     const total = round2(productSubtotal + deliveryFee);
-    const order = { id: nextId('delord'), kind, vehicleType, roundTrip: elderlyRound, tripType: kind==='elderly_ride' ? (elderlyRound ? 'round_wait' : 'one_way') : null,
+    const orderId = nextId('delord');
+    const credit = reserveAppCredit(u.id, total, { deliveryOrderId: orderId });
+    const order = { id: orderId, kind, vehicleType, roundTrip: elderlyRound, tripType: kind==='elderly_ride' ? (elderlyRound ? 'round_wait' : 'one_way') : null,
       companion: kind==='elderly_ride' && !!b.companion, wheelchair: kind==='elderly_ride' && !!b.wheelchair,
       scheduledAt: kind==='elderly_ride' ? (b.scheduledAt || null) : null,
       waitEstimatedMinutes: waitQuote.estimatedMinutes, waitFreeMinutes: waitQuote.freeMinutes,
@@ -4509,7 +4621,8 @@ async function handleApi(req, res, pathname, body) {
       waitStartedAt: null, waitEndedAt: null, waitActualMinutes: null, waitOverrunMinutes: 0,
       familyId: u.id, payerRole: u.role,
       pharmacyId: pharmacy ? pharmacy.id : null, shiftOrderId: shiftOrder ? shiftOrder.id : null,
-      items, productSubtotal, deliveryFee, distanceKm, total, fulfillment,
+      items, productSubtotal, deliveryFee, distanceKm, total,
+      creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false, fulfillment,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       commissionPct, commissionAmount, pharmacyAmount, courierAmount, platformAmount,
@@ -4522,17 +4635,22 @@ async function handleApi(req, res, pathname, body) {
       history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
       createdAt: Date.now(), paidAt: null };
     db.deliveryOrders.push(order);
-    if (paymentMethod === 'wallet') {
+    if (credit.chargeAmount <= 0) {
+      order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markDeliveryOrderPaid(order, 'credito');
+    } else if (paymentMethod === 'wallet') {
       const w = walletSummary(u.id);
       const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
-      if (total > round2(w.available - reserved)) {
+      if (credit.chargeAmount > round2(w.available - reserved)) {
+        restoreAppCredit(order, u.id, 'Crédito devolvido: carteira insuficiente');
         order.status = 'cancelled';
         await saveDb();
-        return sendErr(res, 400, 'Crédito da carteira insuficiente para o transporte (R$ ' + total.toFixed(2).replace('.', ',') + '). Pague com Pix ou cartão.');
+        return sendErr(res, 400, 'Crédito da carteira insuficiente para o restante do transporte (R$ ' + credit.chargeAmount.toFixed(2).replace('.', ',') + '). Pague com Pix ou cartão.');
       }
       db.walletEntries.push({ id: nextId('w'), userId: u.id, orderId: null, deliveryOrderId: order.id,
-        type: 'withdraw', amount: total, status: 'done', kind: 'caregiver_ride_pay', createdAt: Date.now() });
-      order.payment = { provider: 'carteira', status: 'pending', amount: total, createdAt: Date.now(), paidAt: null };
+        type: 'withdraw', amount: credit.chargeAmount, status: 'done', kind: 'caregiver_ride_pay', createdAt: Date.now() });
+      order.walletPaidAmount = credit.chargeAmount;
+      order.payment = { provider: 'carteira', status: 'pending', amount: credit.chargeAmount, createdAt: Date.now(), paidAt: null };
       markDeliveryOrderPaid(order, 'carteira');
     } else if (pagamentoReal()) {
       try { await createDeliveryCharge(order, u); }
@@ -4541,11 +4659,11 @@ async function handleApi(req, res, pathname, body) {
         else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo ou pague com cartão.';
       }
     } else {
-      order.payment = { provider: 'simulado', status: 'pending', amount: total, invoiceUrl: null,
+      order.payment = { provider: 'simulado', status: 'pending', amount: credit.chargeAmount, invoiceUrl: null,
         pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
     }
     await saveDb();
-    return sendJson(res, 201, { order: deliveryOrderView(order, u),
+    return sendJson(res, 201, { order: deliveryOrderView(order, u), creditBalance: familyCreditBalance(u.id),
       note: order.paymentError || (order.status === 'waiting_courier'
         ? 'Pago com crédito da carteira. ' + (order.vehicleType === 'car' ? 'Motoristas' : 'Motoqueiros') + ' perto da coleta já foram avisados.'
         : 'Pague para liberar. Só depois do pagamento o pedido é liberado para quem vai atender.') });
@@ -4600,11 +4718,19 @@ async function handleApi(req, res, pathname, body) {
         }
         order.payment = null; if (wantMethod) order.paymentMethod = wantMethod;
       }
+      if (order.creditRestored) {
+        const credit = reserveAppCredit(order.familyId, order.total, { deliveryOrderId: order.id });
+        order.creditApplied = credit.creditApplied; order.chargeAmount = credit.chargeAmount; order.creditRestored = false;
+        order.payment = null;
+      }
       order.status = 'awaiting_payment';
       order.paymentExpiresAt = Date.now() + 30 * 60000;
       order.paymentError = null; order.pixUnavailable = false;
-      if (!pagamentoReal()) {
-        if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: order.total, createdAt: Date.now(), paidAt: null };
+      if (payableAmount(order) <= 0) {
+        order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+        markDeliveryOrderPaid(order, 'credito');
+      } else if (!pagamentoReal()) {
+        if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
       } else if (!order.payment || !order.payment.chargeId) {
         try { await createDeliveryCharge(order, findUserById(order.familyId) || u); }
         catch (e) {
@@ -4623,11 +4749,19 @@ async function handleApi(req, res, pathname, body) {
       const wasPaid = order.payment && order.payment.status === 'paid';
       if (wasPaid && order.payment.provider === 'carteira') {
         db.walletEntries.push({ id: nextId('w'), userId: order.familyId, orderId: null, deliveryOrderId: order.id,
-          type: 'credit', amount: order.total, status: 'available', kind: 'caregiver_ride_refund', createdAt: Date.now() });
-      } else if (wasPaid && pagamentoReal() && order.payment.chargeId) {
-        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: round2(order.total), description: 'CuidaGo Entrega: cancelado antes da coleta' }); }
+          type: 'credit', amount: round2(order.walletPaidAmount != null ? order.walletPaidAmount : payableAmount(order)), status: 'available', kind: 'caregiver_ride_refund', createdAt: Date.now() });
+      } else if (wasPaid && pagamentoReal() && order.payment.chargeId && payableAmount(order) > 0) {
+        try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: payableAmount(order), description: 'CuidaGo Entrega: cancelado antes da coleta' }); }
         catch (e) { return sendErr(res, 502, 'Estorno não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
       }
+      if (order.extraPayment && order.extraPayment.status === 'paid' && pagamentoReal() && order.extraPayment.chargeId
+          && (order.extraPayment.chargeAmount != null ? order.extraPayment.chargeAmount : order.extraPayment.amount) > 0) {
+        try { await asaasRequest('POST', '/payments/' + order.extraPayment.chargeId + '/refund',
+          { value: round2(order.extraPayment.chargeAmount != null ? order.extraPayment.chargeAmount : order.extraPayment.amount), description: 'CuidaGo Entrega: valor extra cancelado antes da coleta' }); }
+        catch (e) { return sendErr(res, 502, 'Estorno do valor extra não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+      }
+      restoreAppCredit(order, order.familyId, 'Crédito devolvido: entrega cancelada');
+      if (order.extraPayment) restoreAppCredit(order.extraPayment, order.familyId, 'Crédito devolvido: valor extra cancelado');
       if (order.stockDecremented) {
         for (const it of (order.items || [])) {
           const pr = (db.pharmacyProducts || []).find(x => x.id === it.productId);
@@ -4691,23 +4825,21 @@ async function handleApi(req, res, pathname, body) {
         const amount = round2(Number(body && body.amount));
         if (!(amount >= 1 && amount <= 500)) return sendErr(res, 400, 'Informe o bônus entre R$ 1 e R$ 500. Ele vai 100% para o motoqueiro/motorista.');
         const method = body && body.method === 'card' ? 'card' : 'pix';
+        if (order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
+          return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
         recordFamilyChoice(order, 'aumentar entrega', 'bônus R$ ' + amount.toFixed(2).replace('.', ','));
-        if (!pagamentoReal()) {
-          order.extraPayment = { chargeId: null, amount, method, purpose: 'bonus', status: 'pending', createdAt: Date.now() };
-          applyDeliveryExtra(order, order.extraPayment);
-          await saveDb();
-          return sendJson(res, 200, { order: deliveryOrderView(order, u),
-            note: 'Bônus de R$ ' + amount.toFixed(2).replace('.', ',') + ' aplicado (100% do motoqueiro). Busca ampliada e avisados de novo.' });
-        }
         try {
-          order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'bônus para atrair motoqueiro');
+          order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'bonus', 'bônus para atrair motoqueiro');
+          if (!pagamentoReal() || order.extraPayment.chargeAmount <= 0) applyDeliveryExtra(order, order.extraPayment);
         } catch (e) {
           if (isPixUnavailable(e.message)) return sendErr(res, 409, PIX_AGUARDANDO_MSG + ' Para o bônus, pague com cartão.');
           return sendErr(res, 502, 'Cobrança do bônus não gerada: ' + e.message);
         }
         await saveDb();
-        return sendJson(res, 200, { order: deliveryOrderView(order, u),
-          note: 'Pague o bônus de R$ ' + amount.toFixed(2).replace('.', ',') + ' e toque em “Já paguei — conferir”. Só depois ele entra na corrida.' });
+        return sendJson(res, 200, { order: deliveryOrderView(order, u), creditBalance: familyCreditBalance(order.familyId),
+          note: order.extraPayment.appliedAt
+            ? 'Bônus aplicado (100% do motoqueiro)' + (order.extraPayment.creditApplied > 0 ? ', com R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app' : '') + '. Busca ampliada e avisados de novo.'
+            : 'Pague o restante de R$ ' + order.extraPayment.chargeAmount.toFixed(2).replace('.', ',') + (order.extraPayment.creditApplied > 0 ? ' (já abatidos R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' e toque em “Já paguei — conferir”. Só depois ele entra na corrida.' });
       }
       if (action === 'switch-car') {
         if (order.vehicleType === 'car') return sendErr(res, 409, 'Este pedido já é de carro.');
@@ -4723,19 +4855,20 @@ async function handleApi(req, res, pathname, body) {
           (order.searchRadiusKm || cfg.acceptRadiusKm) + cfg.courierRadiusExpandKm);
         order.lastRadiusExpandAt = Date.now();
         if (diff > 0) {
+          if (order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
+            return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
           const method = body && body.method === 'card' ? 'card' : 'pix';
-          if (!pagamentoReal()) {
-            order.extraPayment = { chargeId: null, amount: diff, method, purpose: 'switch_car', status: 'pending', createdAt: Date.now() };
-            applyDeliveryExtra(order, order.extraPayment);
-          } else {
-            try { order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, diff, method, 'diferença moto para carro'); }
-            catch (e) {
-              if (isPixUnavailable(e.message)) return sendErr(res, 409, PIX_AGUARDANDO_MSG + ' Para a diferença, pague com cartão.');
-              return sendErr(res, 502, 'Cobrança da diferença não gerada: ' + e.message);
-            }
+          try {
+            order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, diff, method, 'switch_car', 'diferença moto para carro');
+            if (!pagamentoReal() || order.extraPayment.chargeAmount <= 0) applyDeliveryExtra(order, order.extraPayment);
+          } catch (e) {
+            if (isPixUnavailable(e.message)) return sendErr(res, 409, PIX_AGUARDANDO_MSG + ' Para a diferença, pague com cartão.');
+            return sendErr(res, 502, 'Cobrança da diferença não gerada: ' + e.message);
+          }
+          if (!order.extraPayment.appliedAt) {
             await saveDb();
-            return sendJson(res, 200, { order: deliveryOrderView(order, u),
-              note: 'Trocado para carro. Pague a diferença de R$ ' + diff.toFixed(2).replace('.', ',') + ' e confira; motoristas já foram avisados.' });
+            return sendJson(res, 200, { order: deliveryOrderView(order, u), creditBalance: familyCreditBalance(order.familyId),
+              note: 'Trocado para carro. Pague o restante de R$ ' + order.extraPayment.chargeAmount.toFixed(2).replace('.', ',') + (order.extraPayment.creditApplied > 0 ? ' (já abatidos R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' e confira; motoristas já foram avisados.' });
           }
         } else {
           const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
@@ -4751,10 +4884,16 @@ async function handleApi(req, res, pathname, body) {
         if (!['pharmacy','shop'].includes(order.kind)) return sendErr(res, 409, 'Retirar no local só vale para farmácia ou lojinha.');
         recordFamilyChoice(order, 'retirar no local');
         const refundFee = round2(order.deliveryFee || 0);
-        if (refundFee > 0 && pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
+        const creditRefund = round2(Math.min(order.creditApplied || 0, refundFee));
+        const cashRefund = round2(refundFee - creditRefund);
+        if (cashRefund > 0 && pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
           try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund',
-            { value: refundFee, description: 'CuidaGo Entrega: família retira no local, estorno da entrega' }); }
+            { value: cashRefund, description: 'CuidaGo Entrega: família retira no local, estorno da entrega' }); }
           catch (e) { return sendErr(res, 502, 'Estorno da entrega não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+        }
+        if (creditRefund > 0) {
+          addFamilyCredit(order.familyId, creditRefund, order.id, 'Crédito devolvido: retirada no local');
+          order.creditApplied = round2((order.creditApplied || 0) - creditRefund);
         }
         order.total = round2(order.total - refundFee);
         order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
@@ -4828,13 +4967,10 @@ async function handleApi(req, res, pathname, body) {
       const amount = round2(60 * (order.waitPerMinute != null ? order.waitPerMinute : cfg.waitPerMinute));
       const method = body && body.method;
       if (!['pix','card'].includes(method)) return sendErr(res, 400, 'Escolha pagar a extensão com Pix ou cartão, antes de continuar esperando.');
-      if (!pagamentoReal()) {
-        order.extraPayment = { chargeId: null, amount, method, purpose: 'waiting_extension', status: 'pending', createdAt: Date.now() };
-        applyDeliveryExtra(order, order.extraPayment);
-      } else {
-        try { order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'extensão de 1h de espera do motorista'); }
-        catch (e) { return sendErr(res, 502, 'Não foi possível gerar a extensão: ' + e.message); }
-      }
+      try {
+        order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'waiting_extension', 'extensão de 1h de espera do motorista');
+        if (!pagamentoReal() || order.extraPayment.chargeAmount <= 0) applyDeliveryExtra(order, order.extraPayment);
+      } catch (e) { return sendErr(res, 502, 'Não foi possível gerar a extensão: ' + e.message); }
       order.history.push({ status: order.status, at: Date.now(), note: (order.extraPayment.appliedAt ? 'Família autorizou e pagou +1h de espera' : 'Família pediu +1h de espera; só vale após pagamento confirmado') + ' (R$ ' + amount.toFixed(2).replace('.', ',') + ').' });
       if (order.extraPayment.appliedAt) deliveryNotify(order, [order.courierId], '⏳ Família autorizou e pagou mais 1 hora de espera.');
       await saveDb();
@@ -5221,15 +5357,25 @@ async function handleApi(req, res, pathname, body) {
       const amount = round2(Number(body && body.amount));
       const methodPay = body && ['pix','card'].includes(body.method) ? body.method : 'pix';
       if (!(amount >= 1) || amount > 1000) return sendErr(res, 400, 'Informe uma gorjeta entre R$ 1 e R$ 1.000.');
-      const tip = { id: nextId('tip'), orderId: order.id, familyId: u.id, caregiverId: order.caregiverId,
-        amount, method: methodPay, status: 'pending', chargeId: null, invoiceUrl: null,
+      const tipId = nextId('tip');
+      const credit = reserveAppCredit(u.id, amount, { orderId: order.id, tipId });
+      const tip = { id: tipId, orderId: order.id, familyId: u.id, caregiverId: order.caregiverId,
+        amount, creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
+        method: methodPay, status: 'pending', chargeId: null, invoiceUrl: null,
         pixPayload: null, pixQrImage: null, credited: false, createdAt: Date.now(), paidAt: null, error: null };
       db.tips.push(tip);
+      if (credit.chargeAmount <= 0) {
+        tip.status = 'paid'; tip.paidAt = Date.now(); tip.provider = 'credito';
+        await creditTipIfPaid(tip);
+        await saveDb();
+        return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u), creditBalance: familyCreditBalance(u.id),
+          note: 'Gorjeta paga com seu crédito no app — 100% do cuidador, sem taxa da casa.' });
+      }
       if (!pagamentoReal()) {
         tip.status = 'paid'; tip.paidAt = Date.now(); tip.simulated = true;
         await creditTipIfPaid(tip);
         await saveDb();
-        return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u),
+        return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u), creditBalance: familyCreditBalance(u.id),
           note: 'Gorjeta registrada (sem provedor real conectado) — 100% do cuidador, sem taxa da casa.' });
       }
       try {
@@ -5237,21 +5383,22 @@ async function handleApi(req, res, pathname, body) {
         const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
         const charge = await asaasRequest('POST', '/payments', {
           customer, billingType: methodPay === 'card' ? 'CREDIT_CARD' : 'PIX',
-          value: amount, dueDate: due,
+          value: credit.chargeAmount, dueDate: due,
           description: 'CuidaGo — gorjeta de agradecimento (100% do cuidador)',
           externalReference: 'tip:' + tip.id,
         });
         tip.chargeId = charge.id; tip.invoiceUrl = charge.invoiceUrl || null;
         if (methodPay === 'pix') await ensurePixQr(tip);
       } catch (e) {
+        restoreAppCredit(tip, u.id, 'Crédito devolvido: gorjeta não gerada');
         tip.status = 'failed';
         tip.error = isPixUnavailable(e.message) ? PIX_AGUARDANDO_MSG : ('Gorjeta não gerada: ' + e.message + ' Nada foi cobrado nem creditado. Tente de novo ou pague com cartão.');
         await saveDb();
         return sendErr(res, 502, tip.error, { tip: tipView(tip, u) });
       }
       await saveDb();
-      return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u),
-        note: 'Pague a gorjeta para ela cair na carteira do cuidador — 100% dele, sem taxa da casa.' });
+      return sendJson(res, 201, { tip: tipView(tip, u), order: orderView(order, u), creditBalance: familyCreditBalance(u.id),
+        note: 'Pague o restante de R$ ' + credit.chargeAmount.toFixed(2).replace('.', ',') + (credit.creditApplied > 0 ? ' (já abatidos R$ ' + credit.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' para ela cair na carteira do cuidador — 100% dele, sem taxa da casa.' });
     }
     if (method === 'POST' && action === 'tip-check') {
       const u = needRole(['family']); if (!u) return;

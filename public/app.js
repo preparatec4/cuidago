@@ -51,6 +51,28 @@ const A = {
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const BRL = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+// Crédito salvo no app (cancelamento etc.): mostra total, abatimento e
+// restante que vai para Pix/cartão. Ex.: R$ 200 - R$ 4 = R$ 196.
+function appCreditBalance(){ return Math.max(0, Number((A.wallet||{}).creditBalance)||0); }
+function creditBreakdown(total, applied){
+  const t=Math.max(0,Math.round(Number(total||0)*100)/100);
+  const c=applied!=null?Math.max(0,Math.min(t,Number(applied)||0)):Math.min(t,appCreditBalance());
+  return { total:t, credit:Math.round(c*100)/100, charge:Math.round((t-c)*100)/100 };
+}
+function creditSummaryHtml(total, applied, label){
+  const b=creditBreakdown(total, applied);
+  if(!(b.credit>0)) return '';
+  return `<div class="cert-banner ok" style="border:2px solid #1a9e54">
+    <div class="kv"><span>${esc(label||'Total')}</span><b>${BRL(b.total)}</b></div>
+    <div class="kv"><span>💰 Seu crédito salvo no app</span><b>− ${BRL(b.credit)}</b></div>
+    <div class="kv"><span><b>Você paga no Pix/cartão</b></span><b>${BRL(b.charge)}</b></div>
+    <p class="small" style="margin:6px 0 0">Fique tranquilo: o crédito já foi abatido automaticamente, sem você precisar fazer nada.</p></div>`;
+}
+function creditNoteHtml(total){
+  const b=creditBreakdown(total==null?appCreditBalance():total);
+  if(!(b.credit>0)) return '';
+  return `<div class="cert-banner ok">💰 Você tem <b>${BRL(appCreditBalance())} de crédito salvo no app</b>. Ele abate automaticamente deste pagamento${total!=null?`: <b>${BRL(b.total)} − ${BRL(b.credit)} = ${BRL(b.charge)}</b> no Pix/cartão`:''}.</div>`;
+}
 const dt = iso => { if (!iso) return '—'; const d = new Date(iso); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
 const hm = iso => { if (!iso) return '—'; return new Date(iso).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
 function fmtLeft(ms){ if (ms == null) return '—'; if (ms <= 0) return '00:00:00'; const s = Math.floor(ms/1000); const h = String(Math.floor(s/3600)).padStart(2,'0'), m = String(Math.floor(s%3600/60)).padStart(2,'0'), ss = String(s%60).padStart(2,'0'); return h+':'+m+':'+ss; }
@@ -194,7 +216,11 @@ async function refreshSavedCard(force){
     const before=JSON.stringify(A.user.savedCard||null);
     A.user.savedCard=fresh.savedCard||null;
     const changed=before!==JSON.stringify(A.user.savedCard||null);
-    if(changed&&!isEditing()) render();
+    // Se o cartão foi salvo em outra aba/domínio, troca o formulário pelo
+    // botão de um toque mesmo com a tela aberta — só não remonta se a
+    // pessoa já digitou número/CVV (para não apagar o que ela escreveu).
+    const typedCard=[...document.querySelectorAll('input[id$="-number"],input[id$="-ccv"]')].some(el=>el.value.trim());
+    if(changed&&(!isEditing()||!typedCard)) render();
     return changed;
   }catch(e){ return false; }
 }
@@ -765,6 +791,7 @@ function shopOrderHtml(o){
   ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}${it.packageSize==='grande'?' 📦 grande':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
   <div class="kv"><span>Produtos</span><b>${BRL(o.subtotal)}</b></div>
   <div class="kv"><span>${o.fulfillment==='delivery'?(o.freeDelivery?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada no local'}</span><b>${o.deliveryFee>0?BRL(o.deliveryFee):'Grátis'}</b></div>
+  ${creditSummaryHtml(o.total,o.creditApplied||0,'Total da lojinha')}
   ${o.fulfillment==='pickup'?`<p class="small muted">Retirar em: ${esc(o.pickupAddress||'')}</p>`:''}
   ${o.fulfillment==='delivery'&&o.address?`<p class="small muted">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}`;
   if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
@@ -775,7 +802,7 @@ function shopOrderHtml(o){
     if (o.paymentMethod==='pix' && o.payment && o.payment.chargeId && !o.payment.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${o.payment.pixQrError ? ' Motivo: '+esc(o.payment.pixQrError) : ''} Não pague de novo e não precisa entrar no Asaas: toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkShopPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix da lojinha" src="data:image/png;base64,${pay.pixQrImage}">`;
     if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
-    h += cardFormHtml('shop-card-'+o.id,'shop',o.id,o.total);
+    h += cardFormHtml('shop-card-'+o.id,'shop',o.id,o.chargeAmount!=null?o.chargeAmount:o.total);
     h += `<button class="btn btn-green" onclick="A.checkShopPayment('${o.id}')">Já paguei — conferir</button>`;
     if (!pay.chargeId) {
       if (pay.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.checkShopPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
@@ -854,12 +881,13 @@ function viewShop(){
     h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
     ${A.shopFulfillment==='delivery'&&A.shopDeliveryVehicle!=='loja'?`<button class="btn btn-blue" onclick="A.quoteShopDelivery()">Ver taxa de entrega (${A.shopDeliveryVehicle==='car'?'carro':'moto'})</button>`:''}
     <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada'}</span><b>${fee==null?'calcular acima':fee>0?BRL(fee):'Grátis'}</b></div>
-    <div class="kv"><span><b>Total a pagar</b></span><b>${fee==null?BRL(subtotal)+' + entrega':BRL(subtotal+fee)}</b></div>
+    <div class="kv"><span><b>Total do pedido</b></span><b>${fee==null?BRL(subtotal)+' + entrega':BRL(subtotal+fee)}</b></div>
+    ${fee!=null?creditSummaryHtml(subtotal+fee):creditNoteHtml()}
     <div class="seg">
       <button class="${A.shopMethod==='pix'?'on':''}" onclick="captureShopFields();A.shopMethod='pix';render()">Pix</button>
       <button class="${A.shopMethod==='card'?'on':''}" onclick="captureShopFields();A.shopMethod='card';render()">Cartão</button>
     </div>
-    <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar${fee!=null?' '+BRL(subtotal+fee):''}</button>
+    <button class="btn btn-green" onclick="A.shopCheckout()">Fechar pedido e pagar${fee!=null?' '+BRL(creditBreakdown(subtotal+fee).charge):''}</button>
     ${prepaidNote()}<p class="small muted">Se o Pix ainda estiver aguardando aprovação do Asaas, você pode pagar com cartão.</p>`;
   }
   return h + `</div>`;
@@ -874,6 +902,7 @@ A.shopQty = function(id, delta){
 };
 async function reloadShop(){
   A.shop = await api('GET','/shop');
+  if (A.user && ['family','caregiver'].includes(A.user.role)) { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
 }
 A.shopCheckout = async function(){
   captureShopFields();
@@ -941,7 +970,7 @@ A.cancelShopOrder = async function(id){
 };
 
 /* ---------- CuidaGo Entrega: motoqueiro + farmácias + transporte cuidador -- */
-async function reloadDelivery(){ A.delivery = await api('GET','/delivery'); }
+async function reloadDelivery(){ A.delivery = await api('GET','/delivery'); if (A.user && ['family','caregiver'].includes(A.user.role)) { try { A.wallet = await api('GET','/wallet'); } catch(e){} } }
 function addrText(a){ return a ? [a.street,a.number,a.neighborhood,a.city,a.complement].filter(Boolean).join(', ') : '—'; }
 function deliveryPayHtml(o){
   const pay = o.payment || {}; let h = '';
@@ -952,7 +981,7 @@ function deliveryPayHtml(o){
     if (o.paymentMethod==='pix' && o.payment && o.payment.chargeId && !o.payment.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${o.payment.pixQrError ? ' Motivo: '+esc(o.payment.pixQrError) : ''} Não pague de novo e não precisa entrar no Asaas: toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkDeliveryPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${pay.pixQrImage}">`;
     if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
-    h += cardFormHtml('delivery-card-'+o.id,'delivery',o.id,o.total);
+    h += cardFormHtml('delivery-card-'+o.id,'delivery',o.id,o.chargeAmount!=null?o.chargeAmount:o.total);
     h += `<button class="btn btn-green" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei — conferir</button>`;
     if (!pay.chargeId && pay.provider!=='simulado') h += `<button class="btn btn-ghost" onclick="A.retryDeliveryPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
     h += `<button class="btn btn-ghost" onclick="A.cancelDelivery('${o.id}')">Cancelar</button>`;
@@ -973,7 +1002,7 @@ function deliveryPayHtml(o){
         h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Valor extra de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento.'}
         ${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}
         ${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}
-        ${paymentResultBanner(o.extraPayment,'Valor extra liberado')}${cardFormHtml('extra-card-'+o.id,'delivery-extra',o.id,o.extraPayment.amount)}
+        ${creditSummaryHtml(o.extraPayment.amount,o.extraPayment.creditApplied||0,'Total do valor extra')}${paymentResultBanner(o.extraPayment,'Valor extra liberado')}${cardFormHtml('extra-card-'+o.id,'delivery-extra',o.id,o.extraPayment.chargeAmount!=null?o.extraPayment.chargeAmount:o.extraPayment.amount)}
         <button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei o extra — conferir</button></div>`;
       }
     } else {
@@ -998,7 +1027,7 @@ function deliveryOrderHtml(o, viewerRole){
     h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
     if (o.waitAuthorizationRequired) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⚠️ <b>Tempo de espera pago acabou.</b> Autorize e pague +1h agora para o motorista continuar esperando.</div>`;
     if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
-      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${paymentResultBanner(o.extraPayment,'Extensão liberada')}${cardFormHtml('extra-card-'+o.id,'delivery-extra',o.id,o.extraPayment.amount)}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
+      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${creditSummaryHtml(o.extraPayment.amount,o.extraPayment.creditApplied||0,'Total da extensão')}${paymentResultBanner(o.extraPayment,'Extensão liberada')}${cardFormHtml('extra-card-'+o.id,'delivery-extra',o.id,o.extraPayment.chargeAmount!=null?o.extraPayment.chargeAmount:o.extraPayment.amount)}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
       else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
     }
   }
@@ -1010,6 +1039,7 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.courierAcceptAlertAt && o.status==='waiting_courier' && !o.courierId) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⏳ Nenhum ${o.vehicleType==='car'?'motorista':'motoqueiro'} aceitou ainda. Pedido continua pago e aberto; Gestora já foi avisada.</div>`;
   if (o.productSubtotal>0) h += `<div class="kv"><span>Produtos</span><b>${BRL(o.productSubtotal)}</b></div>`;
   h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
+  if (['family','caregiver'].includes(viewerRole)) h += creditSummaryHtml(o.total,o.creditApplied||0,'Total do pedido');
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
   if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua farmácia recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>`;
   if (viewerRole==='courier') h += payMethodBanner(o.paymentMethod,'corrida');
@@ -1118,7 +1148,7 @@ function viewDeliveryFamily(opts){
     </div>
     <h3>Endereço de entrega</h3>${deliveryAddressFields('pharm-drop', saved)}
     <label>Observação (opcional)</label><input id="pharm-note" placeholder="Ex.: tocar interfone">
-    <p class="small muted">A taxa de entrega é calculada pela distância e aparece no total antes de pagar.</p>
+    <p class="small muted">A taxa de entrega é calculada pela distância e aparece no total antes de pagar.</p>${creditNoteHtml()}
     <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
     <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
     <button class="btn btn-green" onclick="A.pharmacyCheckout()">Pagar antes e fechar pedido</button></div>`;
@@ -1145,7 +1175,7 @@ function viewDeliveryFamily(opts){
   ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min de tolerância grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-  ${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(A.elderlyQuote.deliveryFee)}</button>`:''}
+  ${creditSummaryHtml(A.elderlyQuote.deliveryFee)}${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(creditBreakdown(A.elderlyQuote.deliveryFee).charge)}</button>`:''}
   </div>`;
   h += `<div class="card"><h3 style="margin-top:0">📦 Buscar / levar encomenda</h3>
   <p class="small muted">Ex.: buscar remédio numa farmácia, levar exame, buscar documento. Descreva e informe coleta e entrega.</p>
@@ -1164,7 +1194,7 @@ function viewDeliveryFamily(opts){
   <h3>Entrega</h3>${deliveryAddressFields('errand-drop', saved)}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-  <button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
+  ${creditNoteHtml()}<button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
   return h;
 }
 A.pharmQty = function(pharmacyId, productId, delta){
@@ -1304,7 +1334,8 @@ function caregiverRideHtml(o){
       <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button>
       <button class="${A.deliveryMethod==='wallet'?'on':''}" onclick="A.deliveryMethod='wallet';render()">Crédito da carteira (${BRL((A.wallet||{}).available||0)})</button>
     </div>
-    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Pagar estimativa antes e chamar ${rideWho} por ${BRL(q.deliveryFee)}</button>`;
+    ${creditSummaryHtml(q.deliveryFee)}
+    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Pagar estimativa antes e chamar ${rideWho} por ${BRL(creditBreakdown(q.deliveryFee).charge)}</button>`;
   } else h += `<p class="small muted">O transporte para cuidador (moto ou carro) pode ser chamado depois que você aceitar o plantão.</p>`;
   return h + `</div>`;
 }
@@ -1567,22 +1598,61 @@ function cardFieldsHtml(prefix){
     <div style="flex:1"><label>Número do endereço</label><input id="${prefix}-address-number" placeholder="Ex.: 123"></div></div>
     <label>Celular do titular com DDD</label><input id="${prefix}-phone" inputmode="tel" autocomplete="tel" value="${esc(u.phone||'')}" placeholder="(31) 99999-9999">`;
 }
+function cardInstallmentQuote(amount,n){
+  const cfg=(A.settings&&A.settings.cardInstallments)||{};
+  const ratePct=Math.min(20,Math.max(0,Number(cfg.monthlyRatePct!=null?cfg.monthlyRatePct:2.99)||0));
+  const base=Math.round(Number(amount||0)*100)/100;
+  const rate=ratePct/100;
+  let value=n===1?base:(rate>0?base*rate/(1-Math.pow(1+rate,-n)):base/n);
+  value=Math.round(value*100)/100;
+  const total=n===1?base:Math.round(value*n*100)/100;
+  return {base,installments:n,ratePct,value,total,interest:Math.round(Math.max(0,total-base)*100)/100};
+}
+function installmentOptions(amount){
+  const cfg=(A.settings&&A.settings.cardInstallments)||{};
+  const maxCfg=Math.min(12,Math.max(1,Math.round(Number(cfg.maxInstallments)||12)));
+  let max=1;
+  for(let n=1;n<=maxCfg;n++){ if(n===1||cardInstallmentQuote(amount,n).value>=5) max=n; }
+  return Array.from({length:max},(_,i)=>i+1).map(n=>{
+    const q=cardInstallmentQuote(amount,n);
+    return `<option value="${n}">${n}x de ${BRL(q.value)}${n===1?' (à vista, sem juros)':' — total '+BRL(q.total)+' (juros '+BRL(q.interest)+')'}</option>`;
+  }).join('');
+}
+function installmentSummaryHtml(prefix,amount){
+  const q=cardInstallmentQuote(amount,1);
+  return `<div id="${prefix}-installment-summary" class="small" style="background:#eff6ff;border:1px solid #93c5fd;border-radius:10px;padding:10px;margin:8px 0">
+    <div class="kv"><span>Valor do serviço</span><b>${BRL(q.base)}</b></div>
+    <div class="kv"><span>Juros do parcelamento</span><b>${BRL(0)}</b></div>
+    <div class="kv"><span>Total no cartão</span><b>${BRL(q.total)}</b></div>
+    <p class="small muted" style="margin:6px 0 0">À vista e no Pix não têm juros. Se parcelar, os juros são do cliente e aparecem aqui antes de pagar.</p></div>`;
+}
+A.updateInstallments=function(prefix,amount,selectId,buttonId,buttonLabel){
+  const sel=document.getElementById(selectId); if(!sel) return;
+  const q=cardInstallmentQuote(amount,Number(sel.value||1));
+  const box=document.getElementById(prefix+'-installment-summary');
+  if(box) box.innerHTML=`<div class="kv"><span>Valor do serviço</span><b>${BRL(q.base)}</b></div>
+    <div class="kv"><span>Juros do parcelamento (${q.ratePct.toFixed(2).replace('.',',')}% ao mês)</span><b>${BRL(q.interest)}</b></div>
+    <div class="kv"><span>Total no cartão em ${q.installments}x</span><b>${BRL(q.total)}</b></div>
+    <p class="small muted" style="margin:6px 0 0">${q.installments===1?'À vista e no Pix não têm juros.':'Você paga '+q.installments+'x de '+BRL(q.value)+'. Os juros do parcelamento são do cliente.'}</p>`;
+  const btn=document.getElementById(buttonId);
+  if(btn&&!btn.disabled) btn.textContent=buttonLabel.replace('{total}',BRL(q.total));
+};
 function cardFormHtml(prefix, kind, id, amount, tipId){
   const u=A.user||{};
   const saved=savedCardFromUser();
-  const maxInst=Math.max(1,Math.min(12,Math.floor(Number(amount||0)/5)||1));
-  const inst=Array.from({length:maxInst},(_,i)=>i+1).map(n=>`<option value="${n}">${n}x de ${BRL(Number(amount||0)/n)}${n===1?' (à vista)':''}</option>`).join('');
+  const inst=installmentOptions(amount);
   const tipArg=tipId?`,'${tipId}'`:'';
   let h=`<div class="card" style="border:2px solid #2563eb;margin:12px 0">
     <h3 style="margin-top:0">💳 Pagar com cartão — ${BRL(amount)}</h3>
     <p class="small muted">Resultado na hora: <b style="color:#15803d">tarja verde = liberado</b>, <b style="color:#b91c1c">tarja vermelha = negado</b>.</p>`;
   const legacy=!saved?legacyDeviceCard():null;
-  if(legacy) h+=`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400">💳 Encontrei o cartão antigo final <b>${esc(legacy.last4)}</b> neste aparelho, mas ele era só uma demonstração e <b>não tinha token para cobrar</b>. Preencha uma última vez abaixo com “Salvar este cartão” marcado; depois disso fica um toque, sem formulário.</div>`;
+  if(legacy) h+=`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400;font-size:16px">💳 <b>Seu cartão final ${esc(legacy.last4)} está salvo só neste aparelho</b>, da versão antiga, sem autorização para cobrar. Por isso o formulário aparece <b>uma última vez</b>: preencha abaixo com “Salvar este cartão” marcado e pague. Depois disso, neste e em qualquer aparelho, fica só um toque, sem formulário.</div>`;
   if(saved){
     h+=`<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:14px;margin:10px 0">
       <div style="font-size:18px;font-weight:800">💳 ${savedCardLabel(saved)}</div>
       <p class="small muted" style="margin:6px 0">Cartão salvo na sua conta. É só tocar em pagar, sem digitar os dados de novo.</p>
-      <label>Parcelas</label><select id="${prefix}-saved-installments">${inst}</select>
+      <label>Parcelas</label><select id="${prefix}-saved-installments" onchange="A.updateInstallments('${prefix}',${Number(amount||0)},'${prefix}-saved-installments','${prefix}-saved-submit','Pagar {total} com ${savedCardLabel(saved)}')">${inst}</select>
+      ${installmentSummaryHtml(prefix,amount)}
       <button id="${prefix}-saved-submit" class="btn btn-blue" onclick="A.paySavedCard('${prefix}','${kind}','${id}'${tipArg})">Pagar ${BRL(amount)} com ${savedCardLabel(saved)}</button>
       <div class="row" style="gap:8px;margin-top:8px">
         <button class="btn btn-ghost btn-sm" onclick="document.getElementById('${prefix}-new-card').style.display='block';this.style.display='none'">Usar outro cartão</button>
@@ -1591,16 +1661,18 @@ function cardFormHtml(prefix, kind, id, amount, tipId){
     <div id="${prefix}-new-card" style="display:none"><h4>Outro cartão</h4>`;
   }
   h+=`${cardFieldsHtml(prefix)}
-    <label>Parcelas</label><select id="${prefix}-installments">${inst}</select>
+    <label>Parcelas</label><select id="${prefix}-installments" onchange="A.updateInstallments('${prefix}',${Number(amount||0)},'${prefix}-installments','${prefix}-submit','Pagar {total} no cartão')">${inst}</select>
+    ${saved?'':installmentSummaryHtml(prefix,amount)}
     <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="${prefix}-save-card" type="checkbox" checked style="width:auto;margin-top:3px">
       <span><b>Salvar este cartão para pagar com um toque</b><br><span class="small muted">Autorizo o Asaas a guardar um token seguro do cartão. O CuidaGo não guarda número nem CVV; você pode remover quando quiser na Conta.</span></span></label>
-    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipArg})">Pagar ${BRL(amount)} no cartão</button>
+    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipArg})">${legacy?`Ativar cartão final ${esc(legacy.last4)} e pagar ${BRL(amount)}`:`Pagar ${BRL(amount)} no cartão`}</button>
     <p class="small muted">Pagamento processado pelo Asaas dentro do aplicativo, sem abrir página externa.</p>`;
   if(saved) h+=`</div>`;
   return h+`</div>`;
 }
 async function afterCardPayment(prefix, kind, r){
   if(r.savedCard!==undefined && A.user) A.user.savedCard=r.savedCard;
+  if(r.savedCard) try{ localStorage.removeItem('cuidago_card'); }catch(e){}
   if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
   if (kind==='shop') await reloadShop();
   if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
@@ -1651,7 +1723,7 @@ function savedCardAccountHtml(){
   ${cardFieldsHtml('acc-card')}
   <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="acc-card-consent" type="checkbox" checked style="width:auto;margin-top:3px">
     <span><b>Autorizo salvar este cartão</b><br><span class="small muted">O Asaas guarda um token seguro; o CuidaGo não guarda número nem CVV. Posso remover quando quiser.</span></span></label>
-  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':'Salvar cartão'}</button>${c?'</div>':''}</div>`;
+  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':(legacy?`Ativar cartão final ${esc(legacy.last4)} para um toque`:'Salvar cartão')}</button>${c?'</div>':''}</div>`;
 }
 A.saveCardAccount = async function(){
   const prefix='acc-card';
@@ -1664,6 +1736,7 @@ A.saveCardAccount = async function(){
       card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
     if(A.user) A.user.savedCard=r.savedCard;
+    if(r.savedCard) try{ localStorage.removeItem('cuidago_card'); }catch(e){}
     A.msg=r.message; render(); window.scrollTo({top:0,behavior:'smooth'});
   }catch(e){A.err=e.message;render();}
 };
@@ -1811,7 +1884,7 @@ function viewFamilyHome(){
   <button class="btn btn-red btn-hero" onclick="A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
-  if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente no próximo plantão.</div>`;
+  if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
   h += `<h2>Pedidos ativos</h2>`;
   if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque no botão <b>Pedir cuidador</b> acima para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
@@ -1829,6 +1902,7 @@ function orderCard(o, clickable){
     <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')} · ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
     <div class="meta">📅 ${o.date?esc(o.date.split('-').reverse().join('/')):dt(o.createdAt)} · ${esc(o.windowLabel||(o.duration+'h'))}${o.arrivalTime?' · chegada '+esc(o.arrivalTime.replace(':00','h')):''} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
     <div class="price-big">${BRL(o.total)}</div>
+    ${o.creditApplied>0?`<div class="meta">💰 Crédito no app − ${BRL(o.creditApplied)} = <b>${BRL(o.chargeAmount!=null?o.chargeAmount:o.total-o.creditApplied)} no Pix/cartão</b></div>`:''}
     <div class="meta">${esc(orderPaymentNote(o))}</div>
     ${A.user && A.user.role==='caregiver' ? payMethodBanner(o.paymentMethod,'plantao') : ''}
     <div class="meta">Pedido feito em ${dt(o.createdAt)}</div>
@@ -2047,7 +2121,7 @@ function viewOrderForm(){
     <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
     <button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button>
   </div>
-  <div class="shift-info">💳 <b>Primeiro você paga, depois o chamado libera.</b> Pagando Pix ou cartão, o pedido é enviado aos cuidadores na hora da confirmação. Se não conseguir cuidador, você escolhe: <b>estorno do valor</b> ou <b>crédito no app</b> para o próximo plantão.${A.wallet && A.wallet.creditBalance>0 ? ` Seu crédito de <b>${BRL(A.wallet.creditBalance)}</b> abate automaticamente${price!=null ? ' — você pagaria <b>'+BRL(Math.max(0,price-A.wallet.creditBalance))+'</b>' : ''}.` : ''}</div>
+  <div class="shift-info">💳 <b>Primeiro você paga, depois o chamado libera.</b> Pagando Pix ou cartão, o pedido é enviado aos cuidadores na hora da confirmação. Se não conseguir cuidador, você escolhe: <b>estorno do valor</b> ou <b>crédito no app</b> para o próximo plantão.${A.wallet && A.wallet.creditBalance>0 ? ` Seu crédito salvo de <b>${BRL(A.wallet.creditBalance)}</b> abate automaticamente${price!=null ? ': <b>'+BRL(price)+' − '+BRL(Math.min(price,A.wallet.creditBalance))+' = '+BRL(Math.max(0,price-A.wallet.creditBalance))+'</b> no Pix/cartão' : ''}. Fique tranquilo, já entra descontado.` : ''}</div>
   <h2>Desconto, voucher e favorito</h2>
   <label>Cupom ou código de indicação (se tiver)</label><input id="of-coupon" placeholder="Ex.: BEMVINDO ou CUIDA-XXXXXX" value="${esc(A.orderFields['of-coupon']||'')}" oninput="A.orderFields['of-coupon']=this.value">
   ${((A.extras&&A.extras.vouchers)||[]).filter(v=>v.status==='available'&&(!v.expiresAt||v.expiresAt>Date.now())).length ? `<label>🎁 Usar voucher de plantão grátis</label>
@@ -2065,8 +2139,9 @@ function viewOrderForm(){
   ${insuranceHtml()}
   ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
     return q.pct>0 && base!=null ? `<div class="shift-info">📈 <b>Horário de maior procura:</b> neste dia/turno o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}% — ${esc(q.applied.map(x=>x.label).join(', '))}). O preço final é esse, confirmado antes de você pagar.</div>` : ''; })()}
-  <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(price):'Escolha o nível'}</b></div>
-  <button class="btn btn-red" onclick="A.submitOrder()">${f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(price):'')}</button>`;
+  ${price!=null&&!f.voucherId?creditSummaryHtml(price):''}
+  <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(f.voucherId?0:creditBreakdown(price).charge):'Escolha o nível'}</b></div>
+  <button class="btn btn-red" onclick="A.submitOrder()">${f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(creditBreakdown(price).charge):'')}</button>`;
   return h;
 }
 A.useSavedAddress = function(i){ captureOrderFields(); const a=((A.extras||{}).savedAddresses||[])[i]; if(!a)return;
@@ -2266,7 +2341,7 @@ function viewMessagesList(){
   return h;
 }
 function viewFamilyAccount(){
-  let h = `<h1>Minha conta</h1>${banner()}
+  let h = `<h1>Minha conta</h1>${banner()}${appCreditBalance()>0?`<div class="cert-banner ok">💰 <b>Crédito salvo no app: ${BRL(appCreditBalance())}</b><br>Ele abate automaticamente do próximo pagamento. Exemplo: total de R$ 200,00 − ${BRL(Math.min(200,appCreditBalance()))} de crédito = <b>${BRL(Math.max(0,200-appCreditBalance()))} no Pix/cartão</b>.</div>`:''}
   <div class="card"><h3>Foto de perfil</h3>
   ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
   <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
@@ -2487,6 +2562,7 @@ function viewCaregiverAccount(){
   const c = A.certInfo || {};
   let h = `<h1>Minha conta</h1>${banner()}${certBannerHtml()}`;
   h += `<div class="card"><h3>💰 Minha carteira</h3>
+  ${appCreditBalance()>0?`<div class="cert-banner ok">💰 <b>Crédito salvo no app: ${BRL(appCreditBalance())}</b> — abate automaticamente do próximo pagamento (entrega, lojinha, corrida ou gorjeta).</div>`:''}
   <div class="kv"><span>Disponível para saque</span><b>${BRL(w.available)}</b></div>
   <div class="kv"><span>A receber (pendente)</span><b>${BRL(w.pending)}</b></div>
   <p class="small"><b>⚡ Pix:</b> cai imediato no fim do plantão. <b>💳 Cartão:</b> cai em até 2 dias úteis — fica em “a receber” até liberar.</p>
@@ -2860,7 +2936,8 @@ function viewOrderDetail(){
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
     ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 Horário de maior procura (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
     ${o.listTotal!=null && o.discountAmount>0 ? `<div class="kv"><span>Valor do plantão</span><b>${BRL(o.listTotal)}</b></div><div class="kv"><span>${esc(o.discountLabel||'Desconto')}</span><b>− ${BRL(o.discountAmount)}</b></div>` : ''}
-    <div class="kv"><span>Total ${o.voucherId?'(voucher grátis)':'a pagar'}</span><b>${BRL(o.total)}</b></div>
+    <div class="kv"><span>Total do plantão ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
+    ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
     ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId && o.status==='pending' ? '<div class="kv"><span>Pedido direto</span><b>⭐ favorito recebe primeiro</b></div>' : ''}
     ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
@@ -2879,7 +2956,7 @@ function viewOrderDetail(){
   if (isFamily && o.status === 'awaiting_payment') {
     const amt = o.chargeAmount != null ? o.chargeAmount : o.total;
     h += `<div class="card"><h3>💳 Pague para liberar o chamado — ${BRL(amt)}</h3>
-    <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>.${o.creditApplied>0 ? ' Crédito no app aplicado: '+BRL(o.creditApplied)+'.' : ''} Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
+    <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>. Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
     h += paymentDeclinedHtml(o, `A.retryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> O Pix só libera com a conta aprovada, prova de vida feita e chave Pix cadastrada no Asaas. Seu pedido <b>não foi cancelado</b>: pague com cartão agora para liberar o chamado, ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
@@ -3025,14 +3102,15 @@ function viewOrderDetail(){
     ${pendingTip ? `<p><b>${pendingTip.status==='declined'?'❌ Cartão NEGADO na gorjeta — tente outro cartão ou Pix.':'Gorjeta de '+BRL(pendingTip.amount)+' aguardando pagamento.'}</b></p>
       ${pendingTip.pixQrImage?`<img class="preview" alt="QR Code Pix da gorjeta" src="data:image/png;base64,${pendingTip.pixQrImage}">`:''}
       ${pendingTip.pixPayload?`<label>Pix copia e cola da gorjeta</label><textarea readonly rows="3" onclick="this.select()">${esc(pendingTip.pixPayload)}</textarea>`:''}
-      ${paymentResultBanner(pendingTip,'Gorjeta liberada')}${cardFormHtml('tip-card-'+pendingTip.id,'tip',o.id,pendingTip.amount,pendingTip.id)}
+      ${creditSummaryHtml(pendingTip.amount,pendingTip.creditApplied||0,'Total da gorjeta')}${paymentResultBanner(pendingTip,'Gorjeta liberada')}${cardFormHtml('tip-card-'+pendingTip.id,'tip',o.id,pendingTip.chargeAmount!=null?pendingTip.chargeAmount:pendingTip.amount,pendingTip.id)}
       <button class="btn btn-green" onclick="A.checkTip('${o.id}','${pendingTip.id}')">Já paguei a gorjeta — conferir</button>`
     : `<div class="seg">${[10,20,50].map(v=>`<button class="${A.tipAmount===v?'on':''}" onclick="A.tipAmount=${v};render()">${BRL(v)}</button>`).join('')}</div>
     <label>Outro valor (R$)</label><input id="tip-amount" type="number" min="1" max="1000" step="0.01" placeholder="Ex.: 30" oninput="A.tipAmount=Number(this.value)||0">
     <label>Pagar com</label><div class="seg">
       <button class="${A.tipMethod==='pix'?'on':''}" onclick="A.tipMethod='pix';render()">Pix</button>
       <button class="${A.tipMethod==='card'?'on':''}" onclick="A.tipMethod='card';render()">Cartão</button></div>
-    <button class="btn btn-green" onclick="A.sendTip('${o.id}')">Enviar gorjeta ${A.tipAmount>0?'de '+BRL(A.tipAmount):''}</button>`}
+    ${A.tipAmount>0?creditSummaryHtml(A.tipAmount):creditNoteHtml()}
+    <button class="btn btn-green" onclick="A.sendTip('${o.id}')">Enviar gorjeta ${A.tipAmount>0?'pagando '+BRL(creditBreakdown(A.tipAmount).charge)+' no Pix/cartão':''}</button>`}
     </div>`;
   }
   if (isCaregiver && o.status === 'completed' && (o.tips||[]).some(t=>t.status==='paid')) {
@@ -3122,12 +3200,12 @@ A.familyCancel = async function(id, choice){
     ? 'Cancelar antes da chegada? Você paga só a taxa de atendimento de '+BRL(cp.fee)+' e recebe '+BRL(cp.refundable)+' de volta ('+(choice==='credit'?'crédito no app':'estorno')+').'
     : 'Cancelar durante o plantão? Você paga o proporcional de '+BRL(cp.proportional)+' e recebe '+BRL(cp.refundable)+' de volta ('+(choice==='credit'?'crédito no app':'estorno')+').') : 'Cancelar este plantão?';
   if (!confirm(resumo)) return;
-  try { const r = await api('POST','/orders/'+id+'/cancel',{choice, elderNotAlone: !!(notAloneEl && notAloneEl.checked)}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Plantão cancelado. Crédito guardado no app — abate no próximo plantão.' : 'Plantão cancelado. Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
+  try { const r = await api('POST','/orders/'+id+'/cancel',{choice, elderNotAlone: !!(notAloneEl && notAloneEl.checked)}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Plantão cancelado. Crédito guardado no app — abate automaticamente do próximo pagamento.' : 'Plantão cancelado. Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.refundChoice = async function(id, choice){
   if (!confirm(choice==='credit' ? 'Ficar com o valor como crédito no app para o próximo plantão?' : 'Pedir o estorno do valor pago?')) return;
-  try { const r = await api('POST','/orders/'+id+'/refund-choice',{choice}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Crédito guardado no app — abate no próximo plantão.' : 'Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
+  try { const r = await api('POST','/orders/'+id+'/refund-choice',{choice}); A.currentOrder = r; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = choice==='credit' ? 'Crédito guardado no app — abate automaticamente do próximo pagamento.' : 'Estorno solicitado — volta pelo mesmo meio de pagamento.'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.stars = 0;
@@ -3222,7 +3300,7 @@ A.sendTip = async function(id){
   if (!confirm('Enviar gorjeta de ' + BRL(amount) + '? É 100% do cuidador, sem taxa da casa.')) return;
   try {
     const r = await api('POST','/orders/'+id+'/tip',{amount, method:A.tipMethod||'pix'});
-    A.currentOrder = r.order; A.mine = await api('GET','/orders/mine');
+    A.currentOrder = r.order; A.mine = await api('GET','/orders/mine'); try { A.wallet = await api('GET','/wallet'); } catch(e){}
     A.msg = r.note; render();
   } catch(e){ A.err=e.message; try { A.currentOrder = await api('GET','/orders/'+id); } catch(_){} render(); }
 };
@@ -3611,7 +3689,7 @@ A.saveSettings = async function(ev){
 function managerExtrasHtml(){
   const fin = A.manager.finances || {};
   const st = fin.settings || {};
-  const loy = st.loyalty || {}, ref = st.referral || {}, ins = st.insurance || {}, dyn = st.dynamicPricing || {};
+  const loy = st.loyalty || {}, ref = st.referral || {}, ins = st.insurance || {}, dyn = st.dynamicPricing || {}, cardInst = st.cardInstallments || (A.settings&&A.settings.cardInstallments) || {};
   const families = (A.manager.people||[]).filter(u=>u.role==='family');
   let h = '';
   if ((fin.pendingPayouts||[]).length) h += `<div class="card red"><h3>⚠️ Repasses pendentes ao cuidador: ${BRL(fin.pendingPayoutTotal||0)}</h3>
@@ -3625,9 +3703,15 @@ function managerExtrasHtml(){
   <p class="small ${fin.asaasWebhook&&fin.asaasWebhook.ok?'':'err'}">${fin.asaasWebhook?(fin.asaasWebhook.ok?'✅ Eventos de cartão negado/análise ligados no Asaas'+(fin.asaasWebhook.updated?' (atualizei agora)':'')+'.':'⚠️ Não consegui ligar eventos de cartão negado no Asaas: '+esc(fin.asaasWebhook.error||'')):'Eventos do webhook ainda não conferidos nesta sessão.'}</p></div>`;
   const antCfg = fin.anticipationConfig;
   h += `<div class="card"><h3>💳 Antecipação automática do cartão (Asaas)</h3>
-    <p class="small">${antCfg ? (antCfg.enabled ? '✅ <b>Ligada</b> — cobrança de cartão confirmada solicita antecipação sozinha; dinheiro em até 2 dias úteis. A taxa sai da sua parte, o cuidador recebe cheio.' : '⚠️ <b>Não ligou</b>: '+esc(antCfg.error||'verifique a conta Asaas')+' — cartão sem antecipar só libera em até 32 dias.') : 'Aguardando primeira verificação no Asaas.'}</p>
-    ${(fin.anticipations||[]).length?`<p class="small muted">Taxas de antecipação registradas (sua parte): <b>${BRL(fin.anticipationFeeTotal||0)}</b></p>`+fin.anticipations.slice(0,10).map(a=>`<div class="kv"><span>${esc(a.status==='credited'?'✅ creditada':a.status==='requested'?'⏳ solicitada (até 2 dias úteis)':a.status==='denied'?'⛔ negada na análise':a.status==='documentation_required'?'📄 pede documentação':esc(a.status||''))} · cobrança ${BRL(a.amount||0)}${a.error?'<br><span class="small muted">'+esc(a.error)+'</span>':''}</span><b>${a.fee!=null?'taxa '+BRL(a.fee):''}</b></div>`).join(''):'<p class="small muted">Nenhuma antecipação solicitada ainda.</p>'}
+    <p class="small">${antCfg ? (antCfg.enabled ? '✅ <b>Ligada</b> — cobrança de cartão confirmada solicita antecipação sozinha; dinheiro em até 2 dias úteis. À vista a taxa sai da sua parte; parcelado, os juros do cliente cobrem. O cuidador recebe cheio.' : '⚠️ <b>Não ligou</b>: '+esc(antCfg.error||'verifique a conta Asaas')+' — cartão sem antecipar só libera em até 32 dias.') : 'Aguardando primeira verificação no Asaas.'}</p>
+    ${(fin.anticipations||[]).length?`<p class="small muted">Taxas de antecipação registradas: <b>${BRL(fin.anticipationFeeTotal||0)}</b> — à vista sai da sua parte; parcelado, os juros pagos pelo cliente cobrem.</p>`+fin.anticipations.slice(0,10).map(a=>`<div class="kv"><span>${esc(a.status==='credited'?'✅ creditada':a.status==='requested'?'⏳ solicitada (até 2 dias úteis)':a.status==='denied'?'⛔ negada na análise':a.status==='documentation_required'?'📄 pede documentação':esc(a.status||''))} · cobrança ${BRL(a.amount||0)}${a.error?'<br><span class="small muted">'+esc(a.error)+'</span>':''}</span><b>${a.fee!=null?'taxa '+BRL(a.fee):''}</b></div>`).join(''):'<p class="small muted">Nenhuma antecipação solicitada ainda.</p>'}
   </div>`;
+  h += `<form class="card" onsubmit="return A.saveCardInstallments(event)"><h3 style="margin-top:0">💳 Juros do parcelamento no cartão — cliente paga</h3>
+    <p class="small muted">À vista e Pix: <b>sem juros</b>. Parcelado: o cliente vê valor do serviço, juros, total e cada parcela antes de pagar, e paga os juros por cima. Você recebe o valor do serviço (menos só as taxas normais do cartão), sem bancar o parcelamento.</p>
+    <div class="row"><div><label>Taxa de juros (% ao mês)</label><input name="monthlyRatePct" type="number" step="0.01" min="0" max="20" value="${cardInst.monthlyRatePct!=null?cardInst.monthlyRatePct:2.99}"></div>
+    <div><label>Máximo de parcelas</label><input name="maxInstallments" type="number" min="1" max="12" value="${cardInst.maxInstallments||12}"></div></div>
+    <p class="small muted">Exemplo com a taxa atual em R$ 230,00: ${(()=>{const old=A.settings;A.settings={...(old||{}),cardInstallments:cardInst};const q=cardInstallmentQuote(230,3);A.settings=old;return '3x de '+BRL(q.value)+' — total '+BRL(q.total)+' (juros '+BRL(q.interest)+' do cliente)';})()}.</p>
+    <button class="btn btn-blue" type="submit">Salvar juros do parcelamento</button></form>`;
   if ((fin.houseObligations||[]).length) h += `<div class="card"><h3>🏠 Obrigações da casa (voucher/bônus/desconto): ${BRL(fin.houseObligationTotal||0)}</h3>
     <p class="small muted">É o que a Prepara Téc banca para o cuidador receber normal quando a família usa voucher, cupom ou há bônus.</p>
     ${fin.houseObligations.slice(0,10).map(o=>`<div class="kv"><span>${esc(o.date||'')} · ${o.voucher?'voucher':''}${o.bonusAmount?' bônus '+BRL(o.bonusAmount):''}${o.discountAmount?' desconto '+BRL(o.discountAmount):''}</span><b>${BRL(o.amount)}</b></div>`).join('')}</div>`;
@@ -3842,6 +3926,11 @@ A.grantVoucher = async function(ev){ ev.preventDefault(); const f=new FormData(e
     await reloadFinances(); A.msg='Voucher dado para '+(v.familyName||'a família')+'. Ela já vê no app.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
 A.revokeVoucher = async function(id){ try { await api('POST','/manager/vouchers/'+id+'/revoke'); await reloadFinances(); render(); } catch(e){ A.err=e.message; render(); } };
+A.saveCardInstallments = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
+  try { A.settings = await api('PUT','/settings',{cardInstallments:{
+    monthlyRatePct:Number(f.get('monthlyRatePct')||0), maxInstallments:Number(f.get('maxInstallments')||12)}});
+    await reloadFinances(); A.msg='Juros do parcelamento salvos — quem parcela é o cliente que paga.'; render(); }
+  catch(e){ A.err=e.message; render(); } return false; };
 A.saveDynamicPricing = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
   const on = !!f.get('dynEnabled');
   if (on && !confirm('Ativar o preço dinâmico? Os próximos pedidos nos horários das regras vão sair mais caros para a família, até o teto que você definiu.')) return false;
