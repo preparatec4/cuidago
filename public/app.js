@@ -1651,11 +1651,38 @@ function paymentResultBanner(payment, label){
   return '';
 }
 function savedCardLabel(c){ return c ? `${esc(c.brand||'Cartão salvo')}${c.last4?' •••• '+esc(c.last4):''}` : ''; }
+function formatCardExpiry(value){
+  const digits=String(value||'').replace(/\D/g,'');
+  if(digits.length<=2) return digits;
+  if(digits.length<=4) return digits.slice(0,2)+'/'+digits.slice(2);
+  // Colado/autofill como MMAAAA ou MM/AAAA: mostra só MM/AA.
+  return digits.slice(0,2)+'/'+digits.slice(-2);
+}
+A.maskCardExpiry=function(el,event){
+  if(!el) return;
+  const digits=el.value.replace(/\D/g,'');
+  // Depois de MM/AA completo, uma tecla extra não troca o ano sem querer.
+  if(event && event.inputType==='insertText' && el.dataset.expiryComplete==='1' && digits.length>4){
+    el.value=el.dataset.expiryValue||formatCardExpiry(digits.slice(0,4));
+    return;
+  }
+  el.value=formatCardExpiry(el.value);
+  el.dataset.expiryValue=el.value;
+  el.dataset.expiryComplete=el.value.length===5?'1':'0';
+};
+A.pasteCardExpiry=function(event,el){
+  const text=event.clipboardData ? event.clipboardData.getData('text') : '';
+  if(!text) return;
+  event.preventDefault();
+  el.value=formatCardExpiry(text);
+  el.dataset.expiryValue=el.value;
+  el.dataset.expiryComplete=el.value.length===5?'1':'0';
+};
 function captureCardDraft(prefix){
   const val=x=>{const el=document.getElementById(prefix+'-'+x);return el?el.value.trim():'';};
   const inst=document.getElementById(prefix+'-installments');
   const save=document.getElementById(prefix+'-save-card');
-  A.cardDrafts[prefix]={holderName:val('holder-name'),expiry:val('expiry'),name:val('name'),email:val('email'),cpf:val('cpf'),cep:val('cep'),addressNumber:val('address-number'),phone:val('phone'),installments:inst?inst.value:'1',saveCard:save?save.checked:true};
+  A.cardDrafts[prefix]={holderName:val('holder-name'),expiry:formatCardExpiry(val('expiry')),name:val('name'),email:val('email'),cpf:val('cpf'),cep:val('cep'),addressNumber:val('address-number'),phone:val('phone'),installments:inst?inst.value:'1',saveCard:save?save.checked:true};
   return A.cardDrafts[prefix];
 }
 function cardFieldsHtml(prefix){
@@ -1666,7 +1693,7 @@ function cardFieldsHtml(prefix){
     <input id="${prefix}-number" inputmode="numeric" autocomplete="cc-number" placeholder="0000 0000 0000 0000" maxlength="23">
     <label>Nome impresso no cartão</label>
     <input id="${prefix}-holder-name" autocomplete="cc-name" value="${v('holderName',u.name)}" placeholder="Nome do titular">
-    <div class="row"><div style="flex:1"><label>Validade (MM/AA)</label><input id="${prefix}-expiry" inputmode="numeric" autocomplete="cc-exp" placeholder="12/30" maxlength="7" value="${v('expiry')}"></div>
+    <div class="row"><div style="flex:1"><label>Validade (MM/AA)</label><input id="${prefix}-expiry" inputmode="numeric" autocomplete="cc-exp" placeholder="12/30" maxlength="7" value="${esc(formatCardExpiry(d.expiry||''))}" oninput="A.maskCardExpiry(this,event)" onpaste="A.pasteCardExpiry(event,this)"></div>
     <div style="flex:1"><label>CVV</label><input id="${prefix}-ccv" inputmode="numeric" autocomplete="cc-csc" placeholder="123" maxlength="4"></div></div>
     <h4>Dados do titular</h4>
     <label>Nome completo do titular</label><input id="${prefix}-name" autocomplete="name" value="${v('name',u.name)}">
@@ -1791,7 +1818,7 @@ A.payCard = async function(prefix, kind, id, tipId){
   try {
     const r=await api('POST','/card-payments',{kind,id,tipId:tipId||null,
       installments:Number(val('installments')||1), saveCard:true,
-      card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
+      card:{number:val('number'),holderName:val('holder-name'),expiry:formatCardExpiry(val('expiry')),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
     await afterCardPayment(prefix,kind,r);
   } catch(e) {
@@ -1822,7 +1849,7 @@ A.saveCardAccount = async function(){
   if(btn){btn.disabled=true;btn.textContent='⏳ Salvando com segurança…';}
   try{
     const r=await api('POST','/me/card',{consent:!!(consent&&consent.checked),
-      card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
+      card:{number:val('number'),holderName:val('holder-name'),expiry:formatCardExpiry(val('expiry')),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
     if(A.user) A.user.savedCard=r.savedCard;
     if(r.savedCard) try{ localStorage.removeItem('cuidago_card'); }catch(e){}

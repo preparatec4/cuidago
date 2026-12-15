@@ -467,7 +467,8 @@ function parseCardCheckout(body, user, amount) {
   const h = (body && body.holder) || {};
   const number = onlyDigits(c.number);
   const expiry = String(c.expiry || '').trim();
-  const m = expiry.match(/^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/);
+  // Aceita MM/AA, MM/AAAA e também colado sem barra: MMAA ou MMAAAA.
+  const m = expiry.match(/^(\d{1,2})\s*[\/\- ]\s*(\d{2}|\d{4})$/) || expiry.match(/^(\d{2})(\d{2}|\d{4})$/);
   const expiryMonth = m ? Number(m[1]) : Number(c.expiryMonth);
   let expiryYear = m ? Number(m[2]) : Number(c.expiryYear);
   if (expiryYear && expiryYear < 100) expiryYear += 2000;
