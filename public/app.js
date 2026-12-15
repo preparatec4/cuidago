@@ -1481,6 +1481,7 @@ function viewAccountGeneric(title, extra){
   <div class="card"><div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
   <div class="kv"><span>Telefone</span><b>${esc(A.user.phone||'')}</b></div>${extra||''}</div>
+  ${savedCardAccountHtml()}
   ${pushBannerHtml()}`;
 }
 
@@ -1524,50 +1525,120 @@ function paymentResultBanner(payment, label){
   if (payment.asaasStatus==='AWAITING_RISK_ANALYSIS') return `<div role="status" style="background:#b45309;color:#fff;border-radius:12px;padding:14px 16px;margin:0 0 14px;font-size:17px;font-weight:800">⏳ Cartão em análise — toque em “Já paguei — conferir”</div>`;
   return '';
 }
-function cardFormHtml(prefix, kind, id, amount, tipId){
+function savedCardLabel(c){ return c ? `${esc(c.brand||'Cartão')} •••• ${esc(c.last4||'')}` : ''; }
+function cardFieldsHtml(prefix){
   const u=A.user||{};
-  const maxInst=Math.max(1,Math.min(12,Math.floor(Number(amount||0)/5)||1));
-  const inst=Array.from({length:maxInst},(_,i)=>i+1).map(n=>`<option value="${n}">${n}x de ${BRL(Number(amount||0)/n)}${n===1?' (à vista)':''}</option>`).join('');
-  return `<div class="card" style="border:2px solid #2563eb;margin:12px 0">
-    <h3 style="margin-top:0">💳 Pagar com cartão aqui no CuidaGo — ${BRL(amount)}</h3>
-    <p class="small muted">Preencha e toque em pagar. O resultado aparece na hora: <b style="color:#15803d">tarja verde = liberado</b>, <b style="color:#b91c1c">tarja vermelha = negado</b>. Não guardamos número nem CVV do cartão.</p>
-    <label>Número do cartão</label>
+  return `<label>Número do cartão</label>
     <input id="${prefix}-number" inputmode="numeric" autocomplete="cc-number" placeholder="0000 0000 0000 0000" maxlength="23">
     <label>Nome impresso no cartão</label>
     <input id="${prefix}-holder-name" autocomplete="cc-name" value="${esc(u.name||'')}" placeholder="Nome do titular">
     <div class="row"><div style="flex:1"><label>Validade (MM/AA)</label><input id="${prefix}-expiry" inputmode="numeric" autocomplete="cc-exp" placeholder="12/30" maxlength="7"></div>
     <div style="flex:1"><label>CVV</label><input id="${prefix}-ccv" inputmode="numeric" autocomplete="cc-csc" placeholder="123" maxlength="4"></div></div>
-    <label>Parcelas</label><select id="${prefix}-installments">${inst}</select>
     <h4>Dados do titular</h4>
     <label>Nome completo do titular</label><input id="${prefix}-name" autocomplete="name" value="${esc(u.name||'')}">
     <label>E-mail do titular</label><input id="${prefix}-email" type="email" autocomplete="email" value="${esc(u.email||'')}">
     <label>CPF ou CNPJ do titular</label><input id="${prefix}-cpf" inputmode="numeric" value="${esc(u.cpf||u.cnpj||'')}" placeholder="Somente números">
     <div class="row"><div style="flex:1"><label>CEP do titular</label><input id="${prefix}-cep" inputmode="numeric" autocomplete="postal-code" placeholder="00000-000" maxlength="9"></div>
     <div style="flex:1"><label>Número do endereço</label><input id="${prefix}-address-number" placeholder="Ex.: 123"></div></div>
-    <label>Celular do titular com DDD</label><input id="${prefix}-phone" inputmode="tel" autocomplete="tel" value="${esc(u.phone||'')}" placeholder="(31) 99999-9999">
-    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipId?`,'${tipId}'`:''})">Pagar ${BRL(amount)} no cartão</button>
-    <p class="small muted">Pagamento processado pelo Asaas dentro do aplicativo, sem abrir página externa.</p>
-  </div>`;
+    <label>Celular do titular com DDD</label><input id="${prefix}-phone" inputmode="tel" autocomplete="tel" value="${esc(u.phone||'')}" placeholder="(31) 99999-9999">`;
 }
+function cardFormHtml(prefix, kind, id, amount, tipId){
+  const u=A.user||{};
+  const saved=u.savedCard&&u.savedCard.last4?u.savedCard:null;
+  const maxInst=Math.max(1,Math.min(12,Math.floor(Number(amount||0)/5)||1));
+  const inst=Array.from({length:maxInst},(_,i)=>i+1).map(n=>`<option value="${n}">${n}x de ${BRL(Number(amount||0)/n)}${n===1?' (à vista)':''}</option>`).join('');
+  const tipArg=tipId?`,'${tipId}'`:'';
+  let h=`<div class="card" style="border:2px solid #2563eb;margin:12px 0">
+    <h3 style="margin-top:0">💳 Pagar com cartão — ${BRL(amount)}</h3>
+    <p class="small muted">Resultado na hora: <b style="color:#15803d">tarja verde = liberado</b>, <b style="color:#b91c1c">tarja vermelha = negado</b>.</p>`;
+  if(saved){
+    h+=`<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:14px;margin:10px 0">
+      <div style="font-size:18px;font-weight:800">💳 ${savedCardLabel(saved)}</div>
+      <p class="small muted" style="margin:6px 0">Cartão salvo na sua conta. É só tocar em pagar, sem digitar os dados de novo.</p>
+      <label>Parcelas</label><select id="${prefix}-saved-installments">${inst}</select>
+      <button id="${prefix}-saved-submit" class="btn btn-blue" onclick="A.paySavedCard('${prefix}','${kind}','${id}'${tipArg})">Pagar ${BRL(amount)} com ${savedCardLabel(saved)}</button>
+      <div class="row" style="gap:8px;margin-top:8px">
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('${prefix}-new-card').style.display='block';this.style.display='none'">Usar outro cartão</button>
+        <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button>
+      </div></div>
+    <div id="${prefix}-new-card" style="display:none"><h4>Outro cartão</h4>`;
+  }
+  h+=`${cardFieldsHtml(prefix)}
+    <label>Parcelas</label><select id="${prefix}-installments">${inst}</select>
+    <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="${prefix}-save-card" type="checkbox" checked style="width:auto;margin-top:3px">
+      <span><b>Salvar este cartão para pagar com um toque</b><br><span class="small muted">Autorizo o Asaas a guardar um token seguro do cartão. O CuidaGo não guarda número nem CVV; você pode remover quando quiser na Conta.</span></span></label>
+    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipArg})">Pagar ${BRL(amount)} no cartão</button>
+    <p class="small muted">Pagamento processado pelo Asaas dentro do aplicativo, sem abrir página externa.</p>`;
+  if(saved) h+=`</div>`;
+  return h+`</div>`;
+}
+async function afterCardPayment(prefix, kind, r){
+  if(r.savedCard!==undefined && A.user) A.user.savedCard=r.savedCard;
+  if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
+  if (kind==='shop') await reloadShop();
+  if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
+  if (r.result==='declined') A.err=r.message; else A.msg=r.message;
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+}
+A.paySavedCard = async function(prefix, kind, id, tipId){
+  const sel=document.getElementById(prefix+'-saved-installments');
+  const btn=document.getElementById(prefix+'-saved-submit');
+  if (btn) { btn.disabled=true; btn.textContent='⏳ Processando… não toque de novo'; }
+  A.err=''; A.msg='';
+  try {
+    const r=await api('POST','/card-payments',{kind,id,tipId:tipId||null,useSavedCard:true,installments:Number(sel?sel.value:1)});
+    await afterCardPayment(prefix,kind,r);
+  } catch(e) { A.err=e.message; render(); window.scrollTo({top:0,behavior:'smooth'}); }
+};
+A.removeSavedCard = async function(){
+  if(!confirm('Remover o cartão salvo da sua conta?')) return;
+  try { const r=await api('DELETE','/me/card'); if(A.user) A.user.savedCard=null; A.msg=r.message; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.payCard = async function(prefix, kind, id, tipId){
   const val=x=>{const el=document.getElementById(prefix+'-'+x);return el?el.value.trim():'';};
+  const saveEl=document.getElementById(prefix+'-save-card');
   const btn=document.getElementById(prefix+'-submit');
   if (btn) { btn.disabled=true; btn.textContent='⏳ Processando no Asaas… não toque de novo'; }
   A.err=''; A.msg='';
   try {
     const r=await api('POST','/card-payments',{kind,id,tipId:tipId||null,
-      installments:Number(val('installments')||1),
+      installments:Number(val('installments')||1), saveCard:!!(saveEl&&saveEl.checked),
       card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
-    if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
-    if (kind==='shop') await reloadShop();
-    if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
-    if (r.result==='paid') A.msg=r.message; else if (r.result==='declined') A.err=r.message; else A.msg=r.message;
-    render(); window.scrollTo({top:0,behavior:'smooth'});
+    await afterCardPayment(prefix,kind,r);
   } catch(e) {
     A.err=e.message; render(); window.scrollTo({top:0,behavior:'smooth'});
   }
 };
+
+function savedCardAccountHtml(){
+  const c=A.user&&A.user.savedCard&&A.user.savedCard.last4?A.user.savedCard:null;
+  return `<div class="card"><h3>💳 Cartão salvo para pagar com um toque</h3>
+  ${c?`<p style="font-size:18px;font-weight:800">${savedCardLabel(c)}</p>
+  <p class="small muted">Nas próximas compras, o CuidaGo mostra este cartão e você só toca em pagar — sem digitar número, validade ou CVV de novo.</p>
+  <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button>
+  <h4>Trocar de cartão</h4>`:'<p class="muted small">Nenhum cartão salvo. Cadastre uma vez e depois pague com um toque, igual Uber e 99.</p>'}
+  ${cardFieldsHtml('acc-card')}
+  <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="acc-card-consent" type="checkbox" checked style="width:auto;margin-top:3px">
+    <span><b>Autorizo salvar este cartão</b><br><span class="small muted">O Asaas guarda um token seguro; o CuidaGo não guarda número nem CVV. Posso remover quando quiser.</span></span></label>
+  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':'Salvar cartão'}</button></div>`;
+}
+A.saveCardAccount = async function(){
+  const prefix='acc-card';
+  const val=x=>{const el=document.getElementById(prefix+'-'+x);return el?el.value.trim():'';};
+  const consent=document.getElementById('acc-card-consent');
+  const btn=document.getElementById('acc-card-submit');
+  if(btn){btn.disabled=true;btn.textContent='⏳ Salvando com segurança…';}
+  try{
+    const r=await api('POST','/me/card',{consent:!!(consent&&consent.checked),
+      card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
+      holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
+    if(A.user) A.user.savedCard=r.savedCard;
+    A.msg=r.message; render(); window.scrollTo({top:0,behavior:'smooth'});
+  }catch(e){A.err=e.message;render();}
+};
+
 function paymentCheckMessage(o, okMsg){
   const st=o.payment&&o.payment.asaasStatus;
   if(o.payment&&o.payment.status==='paid') return {msg:okMsg,state:'ok'};
@@ -2166,7 +2237,6 @@ function viewMessagesList(){
   return h;
 }
 function viewFamilyAccount(){
-  const card = JSON.parse(localStorage.getItem('cuidago_card') || 'null');
   let h = `<h1>Minha conta</h1>${banner()}
   <div class="card"><h3>Foto de perfil</h3>
   ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
@@ -2174,12 +2244,7 @@ function viewFamilyAccount(){
   <div class="card"><h3>Meus documentos</h3>
   ${(A.user.documents||[]).map(d=>`<div class="kv"><span>${esc(d.type||'Documento')}</span><span>${esc(d.name||'')}</span></div>`).join('') || '<p class="muted small">Nenhum documento enviado além do cadastro.</p>'}
   <label>Enviar outro documento</label><input type="file" accept="image/*" id="acc-doc"><button class="btn btn-blue btn-sm" onclick="A.uploadDoc()">Enviar documento</button></div>
-  <div class="card"><h3>Cartão cadastrado</h3>
-  ${card ? `<p>•••• •••• •••• ${esc(card.last4)} — ${esc(card.brand||'Cartão')}</p>` : '<p class="muted small">Nenhum cartão cadastrado.</p>'}
-  <label>Número do cartão</label><input id="card-num" inputmode="numeric" placeholder="0000 0000 0000 0000" maxlength="19">
-  <div class="row"><div><label>Validade</label><input id="card-exp" placeholder="MM/AA" maxlength="5"></div><div><label>CVV</label><input id="card-cvv" inputmode="numeric" maxlength="4" placeholder="123"></div></div>
-  <button class="btn btn-blue btn-sm" onclick="A.saveCard()">Cadastrar cartão</button>
-  <p class="small muted">O cartão fica salvo apenas neste aparelho (demonstração).</p></div>
+  ${savedCardAccountHtml()}
   <div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
@@ -2214,13 +2279,6 @@ A.uploadPhoto = async function(){
 A.uploadDoc = async function(){
   const inp = $('#acc-doc'); if (!inp || !inp.files[0]) { A.err='Escolha um documento.'; render(); return; }
   try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/documents',{type:'Documento', dataUrl, name: inp.files[0].name}); const me = await api('GET','/me'); A.user = me.user || me; A.msg='Documento enviado.'; render(); } catch(e){ A.err=e.message; render(); }
-};
-A.saveCard = function(){
-  const num = ($('#card-num')||{}).value || '';
-  const digits = num.replace(/\D/g,'');
-  if (digits.length < 15) { A.err='Número de cartão inválido.'; render(); return; }
-  localStorage.setItem('cuidago_card', JSON.stringify({last4: digits.slice(-4), brand: digits[0]==='4'?'Visa':digits[0]==='5'?'Mastercard':'Cartão'}));
-  A.msg='Cartão cadastrado.'; render();
 };
 
 /* ---------- caregiver views ---------- */
@@ -2412,6 +2470,7 @@ function viewCaregiverAccount(){
   <h3>Extrato</h3>
   ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':e.kind==='tip'?'💝 Gorjeta (100% sua)':'Recebimento')} · ${dt(e.createdAt)}${e.note?'<br><span class="small muted">'+esc(e.note)+'</span>':''}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${e.status==='pending'?'⏳ a receber':e.status==='available'?'✅ disponível':esc(e.status||'')}</span>${payMethodEntryLabel(e)}</b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
   </div>`;
+  h += savedCardAccountHtml();
   h += `<div class="card"><h3>📄 Certificado</h3>
   <div class="kv"><span>Status</span><b>${esc(c.certReview || A.user.certReview || '—')}</b></div>
   ${c.renewalDeadline ? `<div class="kv"><span>Prazo de renovação</span><b>${dt(c.renewalDeadline)}</b></div><div class="kv"><span>Dias restantes</span><b>${c.daysLeft!=null?c.daysLeft:'—'}</b></div>` : ''}

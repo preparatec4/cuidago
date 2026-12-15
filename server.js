@@ -546,9 +546,37 @@ function ensureDeclinedPayment(ctx, reason, last4) {
     if (ctx.order.status === 'expired_unpaid') ctx.order.status = 'awaiting_payment';
   }
 }
+
+function savedCardMeta(user) {
+  const c = user && user.savedCard;
+  return c && c.token ? { brand: c.brand || 'Cartão', last4: c.last4 || null, savedAt: c.savedAt || null } : null;
+}
+async function tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge) {
+  let token = charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken));
+  let brand = charge && charge.creditCard && charge.creditCard.creditCardBrand;
+  let last4 = parsed.last4;
+  if (!token) {
+    const r = await asaasRequest('POST', '/creditCard/tokenizeCreditCard', {
+      customer, creditCard: parsed.creditCard, creditCardHolderInfo: parsed.creditCardHolderInfo, remoteIp,
+    }, null, 65000);
+    token = r.creditCardToken;
+    brand = r.creditCardBrand || brand;
+    last4 = onlyDigits(r.creditCardNumber).slice(-4) || last4;
+  }
+  if (!token) throw new Error('Asaas não retornou o token do cartão.');
+  user.savedCard = { token, brand: brand || 'Cartão', last4, savedAt: Date.now(), consentAt: Date.now() };
+  return savedCardMeta(user);
+}
 async function processCardCheckout(ctx, user, body, remoteIp) {
   if (!ctx.payable) throw Object.assign(new Error('Este pagamento já foi confirmado ou encerrado. Não pague de novo.'), { statusCode: 409 });
-  const parsed = parseCardCheckout(body, user, ctx.amount);
+  const useSavedCard = !!(body && body.useSavedCard);
+  if (useSavedCard && !(user.savedCard && user.savedCard.token)) throw Object.assign(new Error('Nenhum cartão salvo nesta conta. Cadastre um cartão para pagar com um toque.'), { statusCode: 400 });
+  const installments = Math.max(1, Math.min(12, Math.round(Number(body && body.installments) || 1)));
+  const maxInstallments = Math.max(1, Math.min(12, Math.floor(round2(ctx.amount) / 5) || 1));
+  if (installments > maxInstallments) throw new Error('Para este valor, o máximo é ' + maxInstallments + 'x.');
+  const parsed = useSavedCard
+    ? { installments, creditCard: null, creditCardHolderInfo: null, last4: user.savedCard.last4 || null, brand: user.savedCard.brand || 'Cartão' }
+    : parseCardCheckout(body, user, ctx.amount);
   const oldChargeId = ctx.payment && ctx.payment.chargeId;
   // Nunca cobrar de novo se a cobrança atual já confirmou.
   if (pagamentoReal() && oldChargeId && ctx.payment.status !== 'paid') {
@@ -559,7 +587,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     } catch { /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
   }
   if (!pagamentoReal()) {
-    if (parsed.creditCard.number.endsWith('0002')) {
+    if ((parsed.creditCard && parsed.creditCard.number.endsWith('0002')) || (useSavedCard && parsed.last4 === '0002')) {
       ensureDeclinedPayment(ctx, 'Cartão negado (teste). Tente outro cartão ou pague no Pix.', parsed.last4);
       return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.' };
     }
@@ -567,21 +595,29 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     ctx.method = 'card'; ctx.payment.amount = ctx.amount; ctx.payment.cardLast4 = parsed.last4;
     ctx.payment.installments = parsed.installments; ctx.payment.status = 'pending';
     ctx.payment.declinedAt = null; ctx.payment.declineReason = null;
+    let savedCard = savedCardMeta(user);
+    if (!useSavedCard && body && body.saveCard) {
+      const brand = parsed.creditCard.number[0] === '4' ? 'Visa' : parsed.creditCard.number[0] === '5' ? 'Mastercard' : 'Cartão';
+      user.savedCard = { token: 'simulado-' + parsed.last4, brand, last4: parsed.last4, savedAt: Date.now(), consentAt: Date.now() };
+      savedCard = savedCardMeta(user);
+    }
     await ctx.onPaid();
-    return { result: 'paid', message: '✅ Pagamento confirmado — liberado.' };
+    return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard };
   }
   const customer = await ensureFamilyCustomer(user);
   const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   let charge;
   try {
     if (parsed.installments === 1 && oldChargeId && ctx.method === 'card') {
-      charge = await asaasRequest('POST', '/payments/' + oldChargeId + '/payWithCreditCard', {
-        creditCard: parsed.creditCard, creditCardHolderInfo: parsed.creditCardHolderInfo, remoteIp,
-      }, null, 65000);
+      charge = await asaasRequest('POST', '/payments/' + oldChargeId + '/payWithCreditCard',
+        useSavedCard ? { creditCardToken: user.savedCard.token, remoteIp }
+          : { creditCard: parsed.creditCard, creditCardHolderInfo: parsed.creditCardHolderInfo, remoteIp },
+        null, 65000);
     } else {
       const payload = { customer, billingType: 'CREDIT_CARD', dueDate: due,
-        description: ctx.description, externalReference: ctx.externalReference,
-        creditCard: parsed.creditCard, creditCardHolderInfo: parsed.creditCardHolderInfo, remoteIp };
+        description: ctx.description, externalReference: ctx.externalReference, remoteIp };
+      if (useSavedCard) payload.creditCardToken = user.savedCard.token;
+      else { payload.creditCard = parsed.creditCard; payload.creditCardHolderInfo = parsed.creditCardHolderInfo; }
       if (parsed.installments > 1) { payload.installmentCount = parsed.installments; payload.totalValue = ctx.amount; }
       else payload.value = ctx.amount;
       charge = await asaasRequest('POST', '/payments', payload, null, 65000);
@@ -598,7 +634,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   const payment = { ...previous, provider: 'asaas', chargeId: charge.id || oldChargeId,
     status: previous.status === 'paid' ? 'paid' : 'pending', amount: ctx.amount,
     invoiceUrl: null, pixPayload: null, pixQrImage: null, pixQrError: null,
-    cardLast4: parsed.last4, cardBrand: (charge.creditCard && charge.creditCard.creditCardBrand) || previous.cardBrand || null,
+    cardLast4: parsed.last4, cardBrand: (charge.creditCard && charge.creditCard.creditCardBrand) || parsed.brand || previous.cardBrand || null,
     installments: parsed.installments, createdAt: previous.createdAt || Date.now(),
     paidAt: previous.paidAt || null, lastCheckedAt: Date.now(), declinedAt: null, declineReason: null, checkError: null };
   ctx.payment = payment; ctx.method = 'card';
@@ -607,13 +643,18 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   if (oldChargeId && charge.id && oldChargeId !== charge.id) {
     try { await asaasRequest('DELETE', '/payments/' + oldChargeId); } catch { /* cobrança antiga não paga expira */ }
   }
-  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.' }; }
-  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.' }; }
+  let savedCard = savedCardMeta(user);
+  if (!useSavedCard && body && body.saveCard && state !== 'declined') {
+    try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); }
+    catch { /* pagamento vale mesmo se salvar falhar; pessoa pode cadastrar na Conta */ }
+  }
+  if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard }; }
+  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard }; }
   if (state === 'risk_analysis') {
     if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
-    return { result: 'risk_analysis', message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
+    return { result: 'risk_analysis', savedCard, message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
   }
-  return { result: 'pending', message: '⏳ Pagamento enviado ao Asaas. Toque em “Já paguei — conferir” para ver se liberou ou foi negado.' };
+  return { result: 'pending', savedCard, message: '⏳ Pagamento enviado ao Asaas. Toque em “Já paguei — conferir” para ver se liberou ou foi negado.' };
 }
 
 async function createOrderCharge(order) {
@@ -1139,6 +1180,8 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
     rest.backgroundCheck = { ...meta, hasFile: !!dataUrl };
   }
   if (!includeBackgroundCheck) delete rest.lastLocation;
+  if (rest.savedCard) { const { token, ...cardMeta } = rest.savedCard; rest.savedCard = cardMeta; }
+  delete rest.asaasCustomerId;
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
@@ -1338,7 +1381,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
@@ -3228,6 +3271,31 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendErr(res, e.statusCode || 400, e.message);
     }
+  }
+  if (method === 'POST' && pathname === '/api/me/card') {
+    const u = needAuth(); if (!u) return;
+    if (!(body && body.consent)) return sendErr(res, 400, 'Confirme que você autoriza salvar o cartão para pagar com um toque.');
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const remoteIp = (forwarded || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+    try {
+      const parsed = parseCardCheckout(body || {}, u, 100);
+      if (!pagamentoReal()) {
+        if (parsed.creditCard.number.endsWith('0002')) return sendErr(res, 400, '❌ Cartão NEGADO. Confira os dados ou tente outro cartão.');
+        const brand = parsed.creditCard.number[0] === '4' ? 'Visa' : parsed.creditCard.number[0] === '5' ? 'Mastercard' : 'Cartão';
+        u.savedCard = { token: 'simulado-' + parsed.last4, brand, last4: parsed.last4, savedAt: Date.now(), consentAt: Date.now() };
+      } else {
+        const customer = await ensureFamilyCustomer(u);
+        await tokenizeAndSaveCard(u, parsed, customer, remoteIp, null);
+      }
+      await saveDb();
+      return sendJson(res, 200, { ok: true, savedCard: savedCardMeta(u), message: '✅ Cartão salvo. Nas próximas compras é só tocar em pagar.' });
+    } catch (e) { return sendErr(res, e.statusCode || 400, e.message); }
+  }
+  if (method === 'DELETE' && pathname === '/api/me/card') {
+    const u = needAuth(); if (!u) return;
+    u.savedCard = null;
+    await saveDb();
+    return sendJson(res, 200, { ok: true, savedCard: null, message: 'Cartão removido da conta.' });
   }
   // ---- Me ------------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/me') {
