@@ -3152,6 +3152,11 @@ async function handleApi(req, res, pathname, body) {
       else if (e.type === 'withdraw') available -= e.amount;
     }
     await retryPendingCardPayouts();
+    let asaasAccountStatus = null;
+    if (pagamentoReal()) {
+      try { const st = await asaasRequest('GET', '/myAccount/status'); asaasAccountStatus = { general: st.general||null, documentation: st.documentation||null, commercialInfo: st.commercialInfo||null, bankAccountInfo: st.bankAccountInfo||null, checkedAt: Date.now(), error: null }; }
+      catch (e) { asaasAccountStatus = { checkedAt: Date.now(), error: e.message }; }
+    }
     const anticipationOrders = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || [])]
       .filter(o => o.payment && o.payment.anticipation)
       .map(o => ({ orderId: o.id, amount: o.payment.amount, ...o.payment.anticipation }))
@@ -3160,7 +3165,7 @@ async function handleApi(req, res, pathname, body) {
       .map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' }));
     const houseObligations = db.orders.filter(o => (o.houseObligation || 0) > 0 && ['pending','accepted','arrived','in_progress','completed'].includes(o.status))
       .map(o => ({ orderId: o.id, amount: o.houseObligation, status: o.status, voucher: !!o.voucherId, bonusAmount: o.bonusAmount || 0, discountAmount: o.discountAmount || 0, date: o.date }));
-    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts, anticipationConfig: db.settings.asaasAnticipation || null, anticipations: anticipationOrders, anticipationFeeTotal: round2(anticipationOrders.reduce((a,x)=>a+(x.fee||0),0)),
+    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts, anticipationConfig: db.settings.asaasAnticipation || null, asaasAccountStatus, webhookTokenConfigured: !!ASAAS_WEBHOOK_TOKEN, anticipations: anticipationOrders, anticipationFeeTotal: round2(anticipationOrders.reduce((a,x)=>a+(x.fee||0),0)),
       pendingPayoutTotal: round2(pendingPayouts.reduce((a,e)=>a+e.amount,0)),
       houseObligations, houseObligationTotal: round2(houseObligations.reduce((a,e)=>a+e.amount,0)),
       withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),

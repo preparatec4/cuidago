@@ -2869,7 +2869,7 @@ A.checkPayment = async function(id){
     else if (o.status==='no_caregiver') { msg='✅ Pagamento confirmado, mas o pedido já tinha expirado — escolha abaixo estorno ou crédito no app.'; state='ok'; }
     else if (checkErr) { msg='⚠️ Não consegui consultar o Asaas agora ('+checkErr+'). Seu pedido continua aqui — toque em conferir de novo em alguns segundos.'; state='err'; }
     else if (st==='AWAITING_RISK_ANALYSIS') msg='⏳ Conferi agora: o Asaas ainda está em análise de risco do cartão. Pode aparecer desconto/reserva no cartão antes da aprovação. O pedido fica em Meus pedidos e libera sozinho quando aprovar — confira de novo em alguns minutos.';
-    else if (st==='PENDING') msg='⏳ Conferi agora: o Asaas ainda mostra a cobrança como pendente (PENDING), sem confirmação. Se você pagou pelo link, aguarde alguns segundos e confira de novo; não pague outra vez.';
+    else if (st==='PENDING') msg='⏳ Conferi agora: o Asaas ainda mostra a cobrança como pendente (PENDING), sem confirmação. Isso acontece quando o cartão está em análise ou a conta recebedora aguarda aprovação de documentos no Asaas. Não pague outra vez: o pedido fica em Meus pedidos e libera sozinho quando o Asaas confirmar.';
     else if (st==='OVERDUE') { msg='⚠️ Conferi agora: a cobrança está vencida no Asaas (OVERDUE) e não foi confirmada. Não pague essa cobrança de novo — gere um novo pagamento ou faça novo pedido.'; state='err'; }
     else if (['REFUNDED','CHARGEBACK_REQUESTED'].includes(st)) { msg='↩️ Conferi agora: o Asaas mostra '+st+' (estorno/chargeback). O chamado não foi liberado.'; state='err'; }
     else if (!o.payment||!o.payment.chargeId) { msg='⚠️ Ainda não há cobrança gerada neste pedido. Use o botão de gerar pagamento acima.'; state='err'; }
@@ -3385,6 +3385,11 @@ function managerExtrasHtml(){
   if ((fin.pendingPayouts||[]).length) h += `<div class="card red"><h3>⚠️ Repasses pendentes ao cuidador: ${BRL(fin.pendingPayoutTotal||0)}</h3>
     <p class="small">Estes valores NÃO sumiram: o Asaas recusou ou falta conta de recebimento. Resolva e pague o cuidador.</p>
     ${fin.pendingPayouts.map(e=>`<div class="kv"><span>${esc(e.userName||'')} · ${dt(e.createdAt)}</span><b>${BRL(e.amount)}</b></div><p class="small muted">${esc(e.payoutError||'pendente')}</p>`).join('')}</div>`;
+  const acct = fin.asaasAccountStatus;
+  if (acct) h += `<div class="card ${acct.general==='APPROVED'?'':'red'}"><h3>🏦 Conta Asaas — ${acct.general==='APPROVED'?'✅ aprovada':'⚠️ pendente ('+esc(acct.general||'sem status')+')'}</h3>
+    <p class="small">${acct.error?'Não consegui consultar o Asaas: '+esc(acct.error):'Documentação: <b>'+esc(acct.documentation||'-')+'</b> · Dados comerciais: <b>'+esc(acct.commercialInfo||'-')+'</b> · Conta bancária: <b>'+esc(acct.bankAccountInfo||'-')+'</b>'}</p>
+    ${acct.general!=='APPROVED'?'<p class="small"><b>É isto que trava Pix e pode segurar cartão em análise:</b> reenvie no Asaas a CNH digital completa em PDF com QR Code (exportada da Carteira Digital de Trânsito) + selfie atual da titular, de frente, sem boné/óculos escuros. Enquanto não aprovar, pagamento pode ficar pendente/em análise e o chamado não libera.</p>':''}
+    <p class="small muted">Webhook: ${fin.webhookTokenConfigured?'token configurado no servidor (precisa ser o mesmo cadastrado no Asaas)':'sem token no servidor — eventos aceitos; conferência direta no botão Já paguei não depende do webhook'}.</p></div>`;
   const antCfg = fin.anticipationConfig;
   h += `<div class="card"><h3>💳 Antecipação automática do cartão (Asaas)</h3>
     <p class="small">${antCfg ? (antCfg.enabled ? '✅ <b>Ligada</b> — cobrança de cartão confirmada solicita antecipação sozinha; dinheiro em até 2 dias úteis. A taxa sai da sua parte, o cuidador recebe cheio.' : '⚠️ <b>Não ligou</b>: '+esc(antCfg.error||'verifique a conta Asaas')+' — cartão sem antecipar só libera em até 32 dias.') : 'Aguardando primeira verificação no Asaas.'}</p>
