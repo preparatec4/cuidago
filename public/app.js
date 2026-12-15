@@ -2044,16 +2044,42 @@ function basePriceFor(place, level, dur, shift){
 }
 // Preco dinamico: so se a Gestora ativou em Financas. Espelha o servidor;
 // o valor que vale e o do pedido criado (mostrado antes de pagar).
+function easterSundayClient(year){
+  const a=year%19,b=Math.floor(year/100),c=year%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25);
+  const g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4;
+  const l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451);
+  const month=Math.floor((h+l-7*m+114)/31),day=((h+l-7*m+114)%31)+1;
+  return new Date(Date.UTC(year,month-1,day));
+}
+function holidayQuote(dateStr){
+  const cfg=A.settings&&A.settings.holidayPricing;
+  if(!cfg||!cfg.enabled||!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr||''))) return null;
+  const md=String(dateStr).slice(5), year=Number(String(dateStr).slice(0,4));
+  const includes=list=>(Array.isArray(list)?list:[]).some(x=>String(x).trim()===dateStr||String(x).trim()===md);
+  if(includes(cfg.specialDates)){
+    const pct=Math.max(0,Number(cfg.specialPct!=null?cfg.specialPct:50)||0);
+    return pct>0?{pct,applied:[{label:'Natal/Ano Novo',pct}]}:null;
+  }
+  const holidays=new Set(['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25'].map(x=>year+'-'+x));
+  const easter=easterSundayClient(year);
+  holidays.add(new Date(easter.getTime()-2*86400000).toISOString().slice(0,10));
+  holidays.add(new Date(easter.getTime()+60*86400000).toISOString().slice(0,10));
+  if((holidays.has(dateStr)||includes(cfg.extraHolidayDates))&&!includes(cfg.excludedHolidayDates)){
+    const pct=Math.max(0,Number(cfg.holidayPct!=null?cfg.holidayPct:30)||0);
+    return pct>0?{pct,applied:[{label:'feriado',pct}]}:null;
+  }
+  return null;
+}
 function dynamicQuote(dateStr, dur, shift){
+  const holiday=holidayQuote(dateStr);
+  if(holiday) return holiday;
   const cfg = A.settings && A.settings.dynamicPricing;
   if (!cfg || !cfg.enabled || !dateStr) return { pct:0, applied:[] };
   const dow = new Date(dateStr + 'T12:00:00Z').getUTCDay();
-  const md = String(dateStr).slice(5);
   const applied = [];
   const add = (label,pct)=>{ pct=Number(pct||0); if(pct>0) applied.push({label,pct}); };
   if (dow===0||dow===6) add('fim de semana', cfg.weekendPct);
   if ((shift||A.orderForm.shift)==='night' || dur===24) add('noite/madrugada', cfg.nightPct);
-  if (['12-24','12-25','12-31','01-01'].includes(md)) add('feriado (Natal/Ano-Novo)', cfg.holidayPct);
   if (Number(A.settings.dynamicDemandWaiting||0) >= Math.max(1,Number(cfg.demandThreshold||3))) add('alta demanda', cfg.demandPct);
   const raw = applied.reduce((a,x)=>a+x.pct,0);
   return { pct: Math.min(raw, Math.max(0,Number(cfg.maxPct!=null?cfg.maxPct:30))), applied };
@@ -2261,7 +2287,7 @@ function viewOrderForm(){
   <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, escolha o 24h agendado às 7h.</p>'}
   ${insuranceHtml()}
   ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
-    return q.pct>0 && base!=null ? `<div class="shift-info">📈 <b>Horário de maior procura:</b> neste dia/turno o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}% — ${esc(q.applied.map(x=>x.label).join(', '))}). O preço final é esse, confirmado antes de você pagar.</div>` : ''; })()}
+    return q.pct>0 && base!=null ? `<div class="shift-info">${q.applied.some(x=>/feriado|Natal/.test(x.label))?'🎉':'📈'} <b>${esc(q.applied.map(x=>x.label).join(', '))} (+${q.pct}%):</b> neste dia o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}%). Esse é o preço final, confirmado antes de você pagar.</div>` : ''; })()}
   ${price!=null&&!f.voucherId?creditSummaryHtml(price):''}
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(f.voucherId?0:creditBreakdown(price).charge):'Escolha o nível'}</b></div>
   <button class="btn btn-red" id="of-submit" ${A.submittingOrder?'disabled':''} onclick="A.submitOrder()">${A.submittingOrder?'⏳ Enviando pedido… não toque de novo':(f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(creditBreakdown(price).charge):''))}</button>`;
@@ -2653,7 +2679,7 @@ function viewCaregiverHome(){
     ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
     <div class="meta">📅 ${dt(o.createdAt)}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="price-big">${BRL(o.total)}</div>
-    <div class="small muted">Você recebe ${BRL(o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:80)||80)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
+    <div class="small muted">Você recebe ${BRL(o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:78)||78)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
     ${moneyNote()}
     <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">Aceitar plantão</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
   });
@@ -3111,13 +3137,13 @@ function viewOrderDetail(){
     ${o.hospital ? `<div class="kv"><span>Hospital</span><b>${esc([o.hospital.name,o.hospital.sector,o.hospital.floor,o.hospital.bed].filter(Boolean).join(' · ')||'—')}</b></div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
-    ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 Horário de maior procura (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
+    ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 ${esc((o.dynamicApplied||[]).map(x=>x.label).join(', ')||'Acréscimo')} (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
     ${o.listTotal!=null && o.discountAmount>0 ? `<div class="kv"><span>Valor do plantão</span><b>${BRL(o.listTotal)}</b></div><div class="kv"><span>${esc(o.discountLabel||'Desconto')}</span><b>− ${BRL(o.discountAmount)}</b></div>` : ''}
     <div class="kv"><span>Total do plantão ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
     ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
     ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId && o.status==='pending' ? '<div class="kv"><span>Pedido direto</span><b>⭐ favorito recebe primeiro</b></div>' : ''}
-    ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:80}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:80)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
   if (isFamily && active) {
@@ -3841,7 +3867,8 @@ async function initManagerMap(){
 }
 
 function viewManagerPrices(){
-  const s = A.settings || {home:{independente:{h12:190,h24:340},semi:{h12:250,h24:440},dependente:{h12:320,h24:560}},hospital:{h12:240,h24:420},caregiverPct:80,primePrice:19.99};
+  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:19.99,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-30','12-31'],extraHolidayDates:[],excludedHolidayDates:[]}};
+  const hp=s.holidayPricing||{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-30','12-31'],extraHolidayDates:[],excludedHolidayDates:[]};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
   ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
@@ -3852,6 +3879,15 @@ function viewManagerPrices(){
   <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}">
   <label>Taxa de atendimento — cliente cancela antes do cuidador chegar (% do plantão)</label><input name="cancelFeePct" type="number" min="0" max="90" value="${s.cancelFeePct!=null?s.cancelFeePct:20}">
   <p class="small muted">Cancelando antes da chegada, o cliente paga só essa taxa e o resto volta (estorno ou crédito). Cancelando durante o plantão, paga o proporcional ao tempo que o cuidador ficou.</p></div>
+  <div class="card"><h3>🎉 Feriado, Natal e Ano Novo — automático</h3>
+  <p class="small muted">Vale para <b>qualquer plantão</b> (casa/hospital, 12h/24h). Natal/Ano Novo substitui o feriado comum, <b>não soma</b>. A família vê o valor final antes de pagar e o cuidador recebe a porcentagem dele sobre o total.</p>
+  <label style="display:block;margin:8px 0"><input type="checkbox" name="holidayEnabled" ${hp.enabled?'checked':''} style="width:auto;margin-right:8px">${hp.enabled?'✅ Automático ATIVADO — desmarque e salve para desligar':'Automático DESLIGADO — marque e salve para ligar'}</label>
+  <div class="row"><div><label>Feriado comum (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="200" value="${hp.holidayPct!=null?hp.holidayPct:30}"></div>
+  <div><label>Natal/Ano Novo (%)</label><input name="specialPct" type="number" step="0.01" min="0" max="200" value="${hp.specialPct!=null?hp.specialPct:50}"></div></div>
+  <label>Datas Natal/Ano Novo (mês-dia, separadas por vírgula)</label><input name="specialDates" value="${esc((hp.specialDates||[]).join(', '))}" placeholder="12-24, 12-25, 12-30, 12-31">
+  <label>Feriados locais extras (mês-dia ou ano-mês-dia)</label><input name="extraHolidayDates" value="${esc((hp.extraHolidayDates||[]).join(', '))}" placeholder="Ex.: 08-15, 12-08">
+  <label>Datas para NÃO cobrar como feriado</label><input name="excludedHolidayDates" value="${esc((hp.excludedHolidayDates||[]).join(', '))}" placeholder="Ex.: 06-19">
+  <p class="small muted">Feriados nacionais, Sexta-feira Santa e Corpus Christi já entram sozinhos. Use os campos acima para feriado local ou exceção.</p></div>
   <button class="btn btn-blue" type="submit">Salvar preços</button></form>
   ${moneyNote()}`;
   return h;
@@ -3859,7 +3895,11 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct') };
+  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
+    holidayPricing:{enabled:!!f.get('holidayEnabled'),holidayPct:n('holidayPct'),specialPct:n('specialPct'),
+      specialDates:String(f.get('specialDates')||'').split(/[\s,;]+/).filter(Boolean),
+      extraHolidayDates:String(f.get('extraHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
+      excludedHolidayDates:String(f.get('excludedHolidayDates')||'').split(/[\s,;]+/).filter(Boolean)} };
   try { A.settings = await api('PUT','/settings', body); A.msg='Preços salvos.'; render(); } catch(e){ A.err=e.message; render(); }
   return false;
 };
@@ -3932,12 +3972,11 @@ function managerExtrasHtml(){
     ${(fin.vouchers||[]).slice(0,10).map(v=>`<div class="kv"><span>${esc(v.familyName||'')} · ${esc(v.source)} · ${esc(v.status)} · vence ${dt(v.expiresAt)}</span>
     ${v.status==='available'?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.revokeVoucher('${v.id}')">Cancelar voucher</button>`:''}</div>`).join('')}</form>`;
   h += `<form class="card" onsubmit="return A.saveDynamicPricing(event)"><h3 style="margin-top:0">📈 Preço dinâmico — você decide</h3>
-    <p class="small muted">Igual Uber/99 em horário de pico: o preço sobe um percentual que <b>você</b> define. Fica <b>desativado</b> até você marcar e salvar. Desativado, vale o preço normal da tabela. A família vê o preço final antes de pagar, com aviso de horário de maior procura; o cuidador ganha a parte dele sobre o valor dinâmico.</p>
+    <p class="small muted">Igual Uber/99 em horário de pico: o preço sobe um percentual que <b>você</b> define. Fica <b>desativado</b> até você marcar e salvar. Desativado, vale o preço normal da tabela. A família vê o preço final antes de pagar, com aviso de horário de maior procura; o cuidador ganha a parte dele sobre o valor dinâmico. Feriado/Natal fica separado em <b>Preços</b> e não empilha com este dinâmico.</p>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="dynEnabled" ${dyn.enabled?'checked':''} style="width:auto;margin-right:8px">${dyn.enabled?'✅ Preço dinâmico ATIVADO — desmarque e salve para desativar':'Preço dinâmico DESATIVADO — marque e salve para ativar'}</label>
     <div class="row"><div><label>Fim de semana (%)</label><input name="weekendPct" type="number" step="0.01" min="0" max="100" value="${dyn.weekendPct!=null?dyn.weekendPct:10}"></div>
     <div><label>Noite / madrugada (%)</label><input name="nightPct" type="number" step="0.01" min="0" max="100" value="${dyn.nightPct!=null?dyn.nightPct:10}"></div></div>
-    <div class="row"><div><label>Feriado Natal/Ano-Novo (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="100" value="${dyn.holidayPct!=null?dyn.holidayPct:20}"></div>
-    <div><label>Alta demanda (%)</label><input name="demandPct" type="number" step="0.01" min="0" max="100" value="${dyn.demandPct!=null?dyn.demandPct:15}"></div></div>
+    <div class="row"><div><label>Alta demanda (%)</label><input name="demandPct" type="number" step="0.01" min="0" max="100" value="${dyn.demandPct!=null?dyn.demandPct:15}"></div></div>
     <div class="row"><div><label>Alta demanda a partir de quantos pedidos aguardando sem aceite</label><input name="demandThreshold" type="number" min="1" max="50" value="${dyn.demandThreshold||3}"></div>
     <div><label>Teto máximo total (%)</label><input name="maxPct" type="number" step="0.01" min="0" max="100" value="${dyn.maxPct!=null?dyn.maxPct:30}"></div></div>
     <p class="small muted">As regras somam, mas nunca passam do teto. Agora há ${st.dynamicDemandWaiting||0} pedido(s) aguardando sem aceite.</p>
@@ -4113,7 +4152,7 @@ A.saveDynamicPricing = async function(ev){ ev.preventDefault(); const f=new Form
   if (on && !confirm('Ativar o preço dinâmico? Os próximos pedidos nos horários das regras vão sair mais caros para a família, até o teto que você definiu.')) return false;
   try { A.settings = await api('PUT','/settings',{dynamicPricing:{enabled:on,
     weekendPct:Number(f.get('weekendPct')||0), nightPct:Number(f.get('nightPct')||0),
-    holidayPct:Number(f.get('holidayPct')||0), demandPct:Number(f.get('demandPct')||0),
+    holidayPct:0, demandPct:Number(f.get('demandPct')||0),
     demandThreshold:Number(f.get('demandThreshold')||3), maxPct:Number(f.get('maxPct')||0)}});
     await reloadFinances(); A.msg = on ? 'Preço dinâmico ATIVADO do jeito que você definiu.' : 'Preço dinâmico desativado — vale o preço normal da tabela.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };

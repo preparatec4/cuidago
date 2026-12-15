@@ -1015,12 +1015,13 @@ function seedData() {
     walletEntries: [],
     settings: {
       home: {
-        independente: { day12: 190, night12: 230, h24: 340 },
-        semi: { day12: 250, night12: 300, h24: 440 },
-        dependente: { day12: 320, night12: 380, h24: 560 },
+        independente: { day12: 195, night12: 215, h24: 395 },
+        semi: { day12: 225, night12: 245, h24: 455 },
+        dependente: { day12: 265, night12: 295, h24: 535 },
       },
-      hospital: { day12: 240, night12: 290, h24: 420 },
-      caregiverPct: 80,
+      hospital: { day12: 195, night12: 215, h24: 365 },
+      caregiverPct: 78,
+      priceTableVersion: 'bruno-2026-12-15-v1',
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
       primePrice: 19.99,
       primeTrialDays: 5,
@@ -1029,6 +1030,10 @@ function seedData() {
       insurance: { enabled: false, text: '' },
       // Preco dinamico DESLIGADO ate a Gestora ativar (Bruno 2026-12-14).
       dynamicPricing: { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30 },
+      // Tabela Bruno 2026-12-15: feriado +30% em qualquer plantao;
+      // 24, 25, 30 e 31/12 +50% (substitui, nao soma). Editavel na Gestora.
+      holidayPricing: { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
+        specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [] },
       // Juros do parcelamento: cliente paga (Bruno 2026-12-15), taxa editavel.
       cardInstallments: { monthlyRatePct: 2.99, maxInstallments: 12 },
       // 11/14/23/25 (Bruno 2026-12-14): configuracoes da Gestora, seguras.
@@ -1092,6 +1097,23 @@ function normalizeDb(parsed) {
   out.settings.insurance = { enabled: false, text: '', ...(out.settings.insurance || {}) };
   out.settings.dynamicPricing = { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30, ...(out.settings.dynamicPricing || {}) };
   if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
+  out.settings.holidayPricing = { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
+    specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [],
+    ...(out.settings.holidayPricing || {}) };
+  // Migracao unica da tabela aprovada pelo Bruno em 2026-12-15. Depois
+  // disso, preco/percentual que a Gestora salvar continua valendo.
+  if (out.settings.priceTableVersion !== 'bruno-2026-12-15-v1') {
+    out.settings.home = {
+      independente: { day12: 195, night12: 215, h24: 395 },
+      semi: { day12: 225, night12: 245, h24: 455 },
+      dependente: { day12: 265, night12: 295, h24: 535 },
+    };
+    out.settings.hospital = { day12: 195, night12: 215, h24: 365 };
+    out.settings.caregiverPct = 78;
+    out.settings.holidayPricing = { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
+      specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [] };
+    out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
+  }
   out.settings.cardInstallments = { monthlyRatePct: 2.99, maxInstallments: 12, ...(out.settings.cardInstallments || {}) };
   out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
   out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
@@ -1491,7 +1513,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24, 25, 30 e 31 de dezembro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
@@ -1792,7 +1814,7 @@ const MANAGER_CANCELLABLE = ['awaiting_payment','pending','no_caregiver','accept
 function managerCancelPreview(order, keepFee) {
   if (!MANAGER_CANCELLABLE.includes(order.status)) return null;
   const feePct = typeof db.settings.cancelFeePct === 'number' ? db.settings.cancelFeePct : 20;
-  const pct = db.settings.caregiverPct || 80;
+  const pct = db.settings.caregiverPct || 78;
   const total = round2(order.total || 0);
   const paid = !!(order.payment && order.payment.status === 'paid');
   let phase, kept = 0, refundable = 0, elapsedMin = null;
@@ -1979,17 +2001,61 @@ function bonusForOrder(date, shift, duration, addr) {
 function dynamicWaitingCount() {
   return db.orders.filter(o => o.status === 'pending' && !o.caregiverId).length;
 }
+function easterSunday(year) {
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(year, month - 1, day));
+}
+function isoDateUTC(d) { return d.toISOString().slice(0, 10); }
+function holidayDatesForYear(year) {
+  // Feriados nacionais + Sexta-feira Santa + Corpus Christi (feriado
+  // municipal em BH e amplamente observado na regiao). Datas locais
+  // adicionais/removidas sao editaveis pela Gestora.
+  const dates = ['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25']
+    .map(md => year + '-' + md);
+  const easter = easterSunday(year);
+  dates.push(isoDateUTC(new Date(easter.getTime() - 2 * 86400000))); // Sexta-feira Santa
+  dates.push(isoDateUTC(new Date(easter.getTime() + 60 * 86400000))); // Corpus Christi
+  return new Set(dates);
+}
+function dateListIncludes(list, date) {
+  const md = String(date || '').slice(5);
+  return (Array.isArray(list) ? list : []).some(x => String(x).trim() === date || String(x).trim() === md);
+}
+function holidayPricingForDate(date) {
+  const cfg = db.settings.holidayPricing || {};
+  if (!cfg.enabled || !/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return null;
+  if (dateListIncludes(cfg.specialDates, date)) {
+    const pct = Math.max(0, Number(cfg.specialPct != null ? cfg.specialPct : 50) || 0);
+    return pct > 0 ? { pct, label: 'Natal/Ano Novo' } : null;
+  }
+  const year = Number(String(date).slice(0, 4));
+  const isHoliday = (holidayDatesForYear(year).has(date) || dateListIncludes(cfg.extraHolidayDates, date))
+    && !dateListIncludes(cfg.excludedHolidayDates, date);
+  if (!isHoliday) return null;
+  const pct = Math.max(0, Number(cfg.holidayPct != null ? cfg.holidayPct : 30) || 0);
+  return pct > 0 ? { pct, label: 'feriado' } : null;
+}
 function dynamicForOrder(date, shift, duration) {
+  const waiting = dynamicWaitingCount();
+  // Feriado/Natal-Ano Novo: percentual exato da tabela, sem empilhar
+  // fim de semana/noite/demanda por cima.
+  const holiday = holidayPricingForDate(date);
+  if (holiday) return { pct: holiday.pct, rawPct: holiday.pct, capped: false,
+    applied: [{ label: holiday.label, pct: holiday.pct }], waiting };
   const cfg = db.settings.dynamicPricing || {};
-  if (!cfg.enabled) return { pct: 0, applied: [], waiting: dynamicWaitingCount() };
+  if (!cfg.enabled) return { pct: 0, applied: [], waiting };
   const dow = new Date(String(date) + 'T12:00:00Z').getUTCDay();
-  const md = String(date).slice(5);
   const applied = [];
   const add = (label, pct) => { pct = Number(pct || 0); if (pct > 0) applied.push({ label, pct }); };
   if (dow === 0 || dow === 6) add('fim de semana', cfg.weekendPct);
   if (shift === 'night' || Number(duration) === 24) add('noite/madrugada', cfg.nightPct);
-  if (['12-24','12-25','12-31','01-01'].includes(md)) add('feriado (Natal/Ano-Novo)', cfg.holidayPct);
-  const waiting = dynamicWaitingCount();
   if (waiting >= Math.max(1, Number(cfg.demandThreshold || 3))) add('alta demanda', cfg.demandPct);
   const raw = applied.reduce((a, x) => a + x.pct, 0);
   const cap = Math.max(0, Number(cfg.maxPct != null ? cfg.maxPct : 30));
@@ -2096,7 +2162,7 @@ async function materializeRecurrences(familyId) {
       const dynP = applyDynamic(baseTotal, date, rec.shift, rec.duration);
       const listTotal = dynP.listTotal;
       const bonus = bonusForOrder(date, rec.shift, rec.duration, rec.address);
-      const pct = db.settings.caregiverPct || 80;
+      const pct = db.settings.caregiverPct || 78;
       const caregiverPay = round2(listTotal * pct / 100 + bonus.amount);
       const fam = findUserById(rec.familyId);
       const creditApplied = round2(Math.min(fam ? familyCreditBalance(fam.id) : 0, listTotal));
@@ -3603,6 +3669,18 @@ async function handleApi(req, res, pathname, body) {
         demandThreshold: Math.min(50, Math.max(1, Math.round(Number(d.demandThreshold) || 3))),
         maxPct: clampPct(d.maxPct != null ? d.maxPct : 30) };
     }
+    if (s.holidayPricing && typeof s.holidayPricing === 'object') {
+      const clampPct = v => Math.min(200, Math.max(0, Number(v) || 0));
+      const cleanDates = list => [...new Set((Array.isArray(list) ? list : String(list || '').split(/[\s,;]+/))
+        .map(x => String(x).trim()).filter(x => /^\d{2}-\d{2}$/.test(x) || /^\d{4}-\d{2}-\d{2}$/.test(x)))].slice(0, 80);
+      const hp = s.holidayPricing;
+      db.settings.holidayPricing = { enabled: !!hp.enabled, activatedByManager: !!hp.enabled,
+        holidayPct: clampPct(hp.holidayPct != null ? hp.holidayPct : 30),
+        specialPct: clampPct(hp.specialPct != null ? hp.specialPct : 50),
+        specialDates: cleanDates(hp.specialDates),
+        extraHolidayDates: cleanDates(hp.extraHolidayDates),
+        excludedHolidayDates: cleanDates(hp.excludedHolidayDates) };
+    }
     if (s.cardInstallments && typeof s.cardInstallments === 'object') {
       db.settings.cardInstallments = {
         monthlyRatePct: Math.min(20, Math.max(0, Number(s.cardInstallments.monthlyRatePct != null ? s.cardInstallments.monthlyRatePct : db.settings.cardInstallments.monthlyRatePct) || 0)),
@@ -3826,7 +3904,7 @@ async function handleApi(req, res, pathname, body) {
           familyName: (findUserById(o.familyId) || {}).name || '',
           caregiverName: o.caregiverId ? ((findUserById(o.caregiverId) || {}).name || '') : '',
           ...o.managerCancel })).sort((a,b)=>b.at-a.at),
-      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, cardInstallments: db.settings.cardInstallments, dynamicDemandWaiting: dynamicWaitingCount(),
+      settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, holidayPricing: db.settings.holidayPricing, cardInstallments: db.settings.cardInstallments, dynamicDemandWaiting: dynamicWaitingCount(),
         nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: shopConfig(), delivery: deliveryConfig() } });
   }
   if (method === 'POST' && pathname === '/api/manager/withdraw') {
@@ -5307,7 +5385,7 @@ async function handleApi(req, res, pathname, body) {
     }
     const total = round2(listTotal - discountAmount);
     const bonus = bonusForOrder(orderDate, shiftNorm, Number(duration), addr);
-    const pct = db.settings.caregiverPct || 80;
+    const pct = db.settings.caregiverPct || 78;
     const caregiverShare = round2(listTotal * pct / 100 + bonus.amount);
     // Favorito recebe primeiro (30 min); depois abre p/ todos.
     let preferred = null;
@@ -5600,7 +5678,7 @@ async function handleApi(req, res, pathname, body) {
           return sendErr(res, 400, 'Confirme que o(a) idoso(a) não vai ficar sozinho(a) ao cancelar durante o plantão.', { needsElderConfirm: true, cancelPreview: preview });
         }
         const kept = preview.phase === 'antes_chegada' ? preview.fee : preview.proportional;
-        const pct = db.settings.caregiverPct || 80;
+        const pct = db.settings.caregiverPct || 78;
         const caregiverPart = round2(kept * pct / 100);
         const manager = db.users.find(x => x.role === 'manager');
         order.cancelledBy = 'family';
