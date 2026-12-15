@@ -45,6 +45,10 @@ const A = {
   payStatus: null, lastSavedCardRefreshAt: 0, shareResult: null, pendingShareCode: '', // {pagamentoReal, pagamentoProvedor, pagamentoAmbiente} de /manager/status
   earlyEnd: { orderId: null, open: false, reason: '', notAlone: false },
   pushState: 'unknown', // unknown|unsupported|default|granted|denied|subscribed
+  adIndex: 0, adTimer: null, highlightProductId: '', highlightShopOrderId: '',
+  pendingDeepLink: '', managerAdsConfig: null,
+  voiceHelpOpen: false, voiceHelpAnswer: '', voiceHelpQuestion: '', voiceListening: false,
+  alertedMedicationIds: new Set(),
 };
 
 /* ---------- helpers ---------- */
@@ -294,7 +298,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (tab==='monitoring') A.refreshMonitoring(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
-  if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
@@ -310,12 +314,13 @@ function render(){
   // Emergência SOS: tela VERMELHA cheia na família, em qualquer tela,
   // até confirmar que viu (sirene tocando enquanto isso).
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
+  const voiceHelp = (A.user && A.user.role === 'family' && ['app','order','chat'].includes(A.screen)) ? voiceHelpHtml() : '';
   if (A.screen === 'role') { app.innerHTML = sosOverlay + viewRole(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + viewAuth(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail(); wireOrderTimers(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail() + voiceHelp; wireOrderTimers(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat() + voiceHelp; return; }
   if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
-  if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily();
+  if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily() + voiceHelp;
   else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
   else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = viewCourier();
   else if (A.user.role === 'pharmacy') app.innerHTML = viewPharmacy();
@@ -329,10 +334,165 @@ function banner(){
   return h;
 }
 function adsStrip(){
-  if (!A.ads.length) return '';
-  return `<h3>Anúncios</h3><div class="ads-strip">` + A.ads.map(ad =>
-    `<div class="ad-card"><div class="ad-logo" style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.initials||(ad.name||'C').slice(0,2).toUpperCase())}</div><h4>${esc(ad.name)}</h4><p>${esc(ad.description||'')}</p><button style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.buttonText||'Ver oferta')}</button></div>`).join('') + `</div>`;
+  const ads = (A.ads || []).filter(ad => ad && ['shop_product','school'].includes(ad.type));
+  if (!ads.length) return '';
+  if (!A.adTimer && ads.length > 1) {
+    A.adTimer = setInterval(() => {
+      if (!A.ads || A.ads.length < 2 || isEditing() || A.voiceHelpOpen) return;
+      if (!document.querySelector('.ads-rotator')) return;
+      A.adIndex = (A.adIndex + 1) % A.ads.length;
+      render();
+    }, 5000);
+  }
+  const idx = ((A.adIndex % ads.length) + ads.length) % ads.length;
+  const ad = ads[idx];
+  const price = ad.type === 'shop_product'
+    ? `<div class="ad-price">${ad.compareAtPrice?`<s>${BRL(ad.compareAtPrice)}</s> `:''}<b>${BRL(ad.price)}</b></div>` : '';
+  return `<h3>${ad.type==='school'?'🎓 Da nossa escola':'🛒 Da nossa lojinha'}</h3>
+  <div class="ads-rotator" role="button" tabindex="0" aria-label="${esc(ad.name)}" onclick="A.openAd(${idx})">
+    <div class="ad-logo" style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.icon||ad.initials||'PT')}</div>
+    <div class="ad-main"><h4>${esc(ad.name)}</h4><p>${esc(ad.description||'')}</p>${price}
+    ${ad.promoLabel?`<span class="pill amber">${esc(ad.promoLabel)}</span>`:''}</div>
+    <button type="button" style="background:${esc(ad.color||'#0b5ed7')}">${esc(ad.buttonText||'Ver')}</button>
+  </div>
+  <div class="ad-dots">${ads.map((x,i)=>`<button type="button" aria-label="Anúncio ${i+1}" class="${i===idx?'on':''}" onclick="event.stopPropagation();A.adIndex=${i};render()"></button>`).join('')}</div>`;
 }
+A.openAd = async function(idx){
+  const ads = (A.ads || []).filter(ad => ad && ['shop_product','school'].includes(ad.type));
+  const ad = ads[idx]; if (!ad) return;
+  if (ad.type === 'school') {
+    const msg = 'Olá! Vi o anúncio da Cursos Prepara Téc no CuidaGo e quero informações sobre os cursos.';
+    window.open('https://wa.me/5531982603167?text=' + encodeURIComponent(msg), '_blank');
+    return;
+  }
+  A.highlightProductId = ad.productId || '';
+  A.screen = 'app'; A.tab = 'shop'; A.currentOrder = null; A.currentChat = null;
+  render();
+  try { await reloadShop(); } catch(e){}
+  render();
+  setTimeout(() => {
+    const el = document.getElementById('shop-product-' + A.highlightProductId);
+    if (el) el.scrollIntoView({ behavior:'smooth', block:'center' });
+  }, 80);
+};
+
+/* Ajuda por voz da familia (Bruno 2026-12-15): botao grande em toda tela,
+   explica a tela atual e responde duvida falada ou digitada, sem Prime. */
+function voiceHelpHtml(){
+  if (!A.voiceHelpOpen) {
+    return `<button type="button" class="voice-help-fab" onclick="A.openVoiceHelp()" aria-label="Ajuda por voz">🎙️<span>Ajuda<br>por voz</span></button>`;
+  }
+  const canListen = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const quick = [
+    ['Como peço um cuidador?','pedir'],['Como pago Pix ou cartão?','pagamento'],
+    ['E se meu favorito estiver em outro plantão?','favorito'],['Como funciona o remédio?','remedio'],
+    ['Como compro na lojinha?','lojinha'],['Emergência: o que faço?','emergencia'],
+  ];
+  return `<div class="voice-help-backdrop" onclick="if(event.target===this)A.closeVoiceHelp()">
+    <div class="voice-help-panel" role="dialog" aria-label="Ajuda por voz">
+      <button type="button" class="voice-help-close" onclick="A.closeVoiceHelp()" aria-label="Fechar">×</button>
+      <h2>🎙️ Ajuda por voz</h2>
+      <p>Não entendeu alguma parte? Toque em <b>Ouvir explicação desta tela</b> ou fale sua dúvida.</p>
+      <button type="button" class="btn btn-blue" onclick="A.voiceExplainScreen()">🔊 Ouvir explicação desta tela</button>
+      <button type="button" class="btn btn-green" ${canListen?'':'disabled'} onclick="A.voiceListen()">${A.voiceListening?'🎙️ Ouvindo… fale agora':'🎙️ Falar minha dúvida'}</button>
+      ${canListen?'':'<p class="small muted">Neste aparelho o microfone de dúvida não está disponível. Você pode tocar numa pergunta pronta ou digitar abaixo — a resposta sai escrita e falada.</p>'}
+      <div class="voice-quick">${quick.map(([label,key])=>`<button type="button" onclick="A.voiceAsk('${key}')">${label}</button>`).join('')}</div>
+      <label>Ou digite sua dúvida</label>
+      <div class="row"><input id="voice-help-q" value="${esc(A.voiceHelpQuestion||'')}" placeholder="Ex.: como pago no Pix?" style="margin:0">
+      <button type="button" class="btn btn-blue" style="width:auto;margin:0" onclick="A.voiceAskTyped()">Responder</button></div>
+      ${A.voiceHelpAnswer?`<div class="voice-answer" role="status">${esc(A.voiceHelpAnswer)}</div>`:''}
+      <button type="button" class="btn btn-ghost" onclick="A.voiceStop()">Parar a voz</button>
+    </div></div>
+    <button type="button" class="voice-help-fab" onclick="A.closeVoiceHelp()" aria-label="Fechar ajuda por voz">🎙️<span>Fechar<br>ajuda</span></button>`;
+}
+function speakHelp(text){
+  A.voiceHelpAnswer = text;
+  try {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'pt-BR'; u.rate = 0.95; u.volume = 1;
+      window.speechSynthesis.speak(u);
+    }
+  } catch(e){}
+  render();
+}
+A.openVoiceHelp = function(){ A.voiceHelpOpen = true; render(); };
+A.closeVoiceHelp = function(){ A.voiceHelpOpen = false; A.voiceListening = false; try{window.speechSynthesis.cancel();}catch(e){} render(); };
+A.voiceStop = function(){ try{window.speechSynthesis.cancel();}catch(e){} };
+function voiceScreenExplanation(){
+  if (A.screen === 'order' && A.currentOrder) {
+    const o = A.currentOrder;
+    if (o.status === 'awaiting_payment') return 'Esta é a tela de pagamento do plantão. Pague Pix ou cartão aqui dentro do CuidaGo. Assim que confirmar, o chamado libera para os cuidadores. Se você pediu seu favorito, ele recebe primeiro depois do pagamento.';
+    if (o.status === 'pending') return 'Pagamento confirmado e pedido buscando cuidador. Se o favorito estiver em outro plantão, recusar ou não responder em trinta minutos, o pedido passa automaticamente para outros cuidadores, sem pagar de novo.';
+    if (['accepted','arrived','in_progress'].includes(o.status)) return 'Aqui você acompanha o plantão, vê o cuidador, conversa pelo app e confere remédios, relatório e sinais vitais. Em emergência, o cuidador pode acionar o SOS Família e, com risco de vida, ligue cento e noventa e dois, SAMU.';
+    return 'Esta tela mostra os detalhes do plantão, pagamento, cuidador, remédios cadastrados, relatório e avaliação.';
+  }
+  const byTab = {
+    home:'Você está no início. O botão vermelho grande pede cuidador. Abaixo ficam seus pedidos ativos, produtos da nossa lojinha em rodízio e seus favoritos.',
+    order:'Aqui você pede o cuidador. Escolha casa ou hospital, data e turno, nível do idoso, endereço e pagamento. Se quiser, cadastre o lembrete de remédio, que é opcional. Primeiro paga, depois o chamado libera.',
+    orders:'Aqui ficam todos os seus pedidos: aguardando pagamento, buscando cuidador, em andamento, concluídos e cancelados.',
+    delivery:'Aqui você pede entrega de farmácia, mercado, lojas ou encomenda. Você paga antes por Pix ou cartão e acompanha pelo app.',
+    tutorial:'Este é o tutorial. Ele explica passo a passo como pedir cuidador, pagar e acompanhar o plantão.',
+    shop:'Esta é a lojinha da Prepara Téc, com utensílios de cuidado do idoso. Adicione ao carrinho. Buscar na loja não tem taxa e você agenda dia e horário. Na entrega, a taxa pela distância aparece antes de pagar.',
+    reports:'Aqui ficam os relatórios e sinais vitais dos plantões concluídos.',
+    messages:'Aqui você conversa com o cuidador pelo app, sem mostrar telefone.',
+    account:'Aqui ficam seus dados, cartão salvo e configurações da conta.',
+  };
+  return byTab[A.tab] || byTab.home;
+}
+A.voiceExplainScreen = function(){ speakHelp(voiceScreenExplanation()); };
+function voiceAnswerFor(q){
+  const t = String(q || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const has = (...words) => words.some(w => t.includes(w));
+  if (has('favorito','outro plantao','nao aceitar','recusar')) return 'Se você pedir seu cuidador favorito, ele recebe primeiro depois do pagamento. Se ele já estiver em outro plantão neste horário, recusar, estiver indisponível ou não responder em trinta minutos, o pedido passa automaticamente para outros cuidadores. Você não precisa fazer outro pedido nem pagar de novo.';
+  if (has('remedio','medicamento','dose')) return 'O lembrete de remédio é opcional. No pedido ou na tela do plantão, escreva o medicamento, a dose se quiser, e o horário. No horário, o cuidador recebe o aviso e, depois de dar, toca em Marcar como dado. Você vê a confirmação no app. Confira sempre nome e dose com a receita.';
+  if (has('pix','cartao','pagar','pagamento','parcel')) return 'Você paga antes, por Pix ou cartão, aqui dentro do CuidaGo. No Pix, o QR Code e o copia e cola aparecem na tela. No cartão, preencha uma vez e ele pode ficar salvo para pagar com um toque. Se o cartão for negado, aparece a faixa vermelha e você pode tentar outro cartão ou Pix.';
+  if (has('lojinha','loja','comprar','fralda','buscar','retirar','entrega da loja')) return 'Na lojinha da Prepara Téc você compra utensílios de cuidado do idoso. Adicione ao carrinho e pague Pix ou cartão. Buscar na loja não tem taxa: escolha dia e horário e, se quiser, toque no botão de WhatsApp com a mensagem pronta. Se escolher entrega, a taxa calculada pela localidade e distância aparece antes de pagar.';
+  if (has('emergencia','sos','samu','queda','falta de ar')) return 'Com risco de vida, ligue cento e noventa e dois, SAMU. Durante o plantão, o cuidador tem o botão SOS Família liberado a qualquer momento, mesmo fora da casa. Quando ele aciona, sua tela fica vermelha e toca o alarme.';
+  if (has('cancelar','estorno','credito')) return 'Para cancelar, abra o pedido. A tela mostra antes quanto volta como estorno ou crédito no app. Se nenhum cuidador aceitar, você escolhe estorno ou crédito. O crédito salvo abate automaticamente do próximo pagamento.';
+  if (has('preco','valor','quanto custa','tabela')) return 'O preço aparece antes de pagar e muda conforme casa ou hospital, nível do idoso, dia, noite ou vinte e quatro horas. Feriado pode ter acréscimo mostrado na tela. Você só paga depois de ver o valor final.';
+  if (has('endereco','hospital','upa','casa')) return 'No pedido, primeiro escolha casa ou hospital. Depois digite o endereço ou o nome do hospital e toque na opção certa que aparece. Confira número, bairro e cidade antes de pagar.';
+  if (has('data','turno','12','24','noite','dia')) return 'O plantão de doze horas é dia, das sete às dezenove, ou noite, das dezenove às sete. No de vinte e quatro horas, você escolhe entrar agora com vinte e quatro cheias, entrar agora proporcional até às sete, ou agendar das sete às sete.';
+  if (has('acompanhar','filho','familia','codigo')) return 'Na tela do plantão, em Acompanhamento da família, gere um código e envie para outro filho ou familiar. Quem entra com o código só vê localização, relatório e sinais vitais. Não cancela nem paga.';
+  if (has('entrega','farmacia','mercado','moto','carro')) return 'Na aba Entrega você pede farmácia, mercado, lojas em geral ou encomenda. Pague antes por Pix ou cartão. Idoso só viaja de carro, nunca de moto.';
+  if (has('cadastro','login','senha','entrar')) return 'Entre como cliente e família com seu e-mail e senha. Se esqueceu a senha, toque em esqueci minha senha na tela de entrada e siga o código enviado.';
+  if (has('pedir','cuidador','plantao','como funciona')) return 'Toque em Pedir cuidador. Escolha casa ou hospital, data e turno, como está o idoso, endereço e pagamento. Pague Pix ou cartão. Confirmando o pagamento, o chamado libera para os cuidadores e você acompanha tudo no app.';
+  return 'Posso ajudar com pedir cuidador, pagamento Pix ou cartão, favorito, remédio, lojinha, entrega, cancelamento e emergência. Toque numa pergunta pronta ou fale de outro jeito, por exemplo: como pago no Pix?';
+}
+A.voiceAsk = function(key){
+  const questions = { pedir:'Como peço um cuidador?', pagamento:'Como pago Pix ou cartão?',
+    favorito:'E se meu favorito estiver em outro plantão?', remedio:'Como funciona o remédio?',
+    lojinha:'Como compro na lojinha?', emergencia:'Emergência: o que faço?' };
+  A.voiceHelpQuestion = questions[key] || key;
+  speakHelp(voiceAnswerFor(A.voiceHelpQuestion));
+};
+A.voiceAskTyped = function(){
+  const el = document.getElementById('voice-help-q');
+  A.voiceHelpQuestion = el ? el.value.trim() : '';
+  if (!A.voiceHelpQuestion) { speakHelp('Digite sua dúvida ou toque em Falar minha dúvida.'); return; }
+  speakHelp(voiceAnswerFor(A.voiceHelpQuestion));
+};
+A.voiceListen = function(){
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) { speakHelp('Neste aparelho o microfone de dúvida não está disponível. Digite a dúvida ou toque numa pergunta pronta.'); return; }
+  try {
+    const rec = new Rec();
+    rec.lang = 'pt-BR'; rec.interimResults = false; rec.maxAlternatives = 1;
+    A.voiceListening = true; render();
+    rec.onresult = (event) => {
+      const text = event.results && event.results[0] && event.results[0][0] ? event.results[0][0].transcript : '';
+      A.voiceListening = false; A.voiceHelpQuestion = text;
+      speakHelp(text ? voiceAnswerFor(text) : 'Não consegui ouvir. Fale de novo, perto do celular.');
+    };
+    rec.onerror = () => { A.voiceListening = false; speakHelp('Não consegui ouvir agora. Confira a permissão do microfone ou digite sua dúvida.'); };
+    rec.onend = () => { if (A.voiceListening) { A.voiceListening = false; render(); } };
+    rec.start();
+  } catch(e) {
+    A.voiceListening = false;
+    speakHelp('Não consegui abrir o microfone. Digite sua dúvida ou toque numa pergunta pronta.');
+  }
+};
 function statusPill(st){
   const map = { awaiting_payment:['red','Aguardando pagamento'], pending:['grey','Pago · buscando cuidador'], no_caregiver:['red','Sem cuidador — escolha estorno ou crédito'], expired_unpaid:['red','Expirado — conferir pagamento'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
   const m = map[st] || ['grey', st];
@@ -493,6 +653,7 @@ async function afterLogin(data){
   A.err=''; A.msg='';
   A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
   await loadCommon();
+  await applyDeepLink();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
   render();
 }
@@ -683,7 +844,7 @@ function isEditing(){
 function orderPollSignature(o){
   if(!o) return '';
   const pay=o.payment||{};
-  return [o.id,o.status,o.caregiverId||'',o.paymentMethod||'',pay.status||'',pay.asaasStatus||'',pay.chargeId||'',pay.amount||'',pay.declineReason||'',o.refundChoice||'',o.startedAtReal||'',o.endsAt||'',o.completedAt||'',o.caregiverLat||'',o.caregiverLng||'',o.caregiverLocAt||'',(o.vitals||[]).length,o.report?JSON.stringify(o.report):''].join('|');
+  return [o.id,o.status,o.caregiverId||'',o.paymentMethod||'',pay.status||'',pay.asaasStatus||'',pay.chargeId||'',pay.amount||'',pay.declineReason||'',o.refundChoice||'',o.startedAtReal||'',o.endsAt||'',o.completedAt||'',o.caregiverLat||'',o.caregiverLng||'',o.caregiverLocAt||'',(o.vitals||[]).length,o.report?JSON.stringify(o.report):'',o.preferredStatus||'',o.preferredReleasedAt||'',(o.medicationReminders||[]).map(r=>r.id+':'+r.status+':'+(r.givenAt||'')).join(',')].join('|');
 }
 async function pollOnce(){
   if (!A.user || !A.token) return;
@@ -703,6 +864,7 @@ async function pollOnce(){
       if (!isEditing() && A.screen==='app' && A.tab==='home') render();
       if (!isEditing() && A.screen==='app' && A.tab==='agenda') render();
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(); }
+      maybeMedicationAlert();
       maybeAlert();
     } else if (A.user.role === 'family') {
       try {
@@ -712,7 +874,7 @@ async function pollOnce(){
         if (nowSos !== prevSos) render(); // tela vermelha aparece/some na hora
       } catch(e){}
       const mine = await api('GET','/orders/mine');
-      const changed = JSON.stringify(mine.map(o=>o.id+o.status+(o.payment?o.payment.status:''))) !== JSON.stringify(A.mine.map(o=>o.id+o.status+(o.payment?o.payment.status:'')));
+      const changed = JSON.stringify(mine.map(o=>orderPollSignature(o))) !== JSON.stringify(A.mine.map(o=>orderPollSignature(o)));
       A.mine = mine;
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render();
@@ -722,6 +884,22 @@ async function pollOnce(){
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
       if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(); } catch(e){} }
     } else if (A.user.role === 'manager') {
+      try {
+        const shopOrders = await api('GET','/shop/orders');
+        const paid = shopOrders.filter(o => o.payment && o.payment.status === 'paid' && o.status !== 'cancelled');
+        if (!A.managerShopSeenIds) A.managerShopSeenIds = new Set(paid.map(o=>o.id));
+        else {
+          const fresh = paid.filter(o => !A.managerShopSeenIds.has(o.id));
+          fresh.forEach(o => A.managerShopSeenIds.add(o.id));
+          if (fresh.length) {
+            const o = fresh[0]; A.highlightShopOrderId = o.id;
+            try { if (navigator.vibrate) navigator.vibrate([500,150,500,150,900]); } catch(e){}
+            if (A.audioUnlocked) playBeep();
+            A.msg = '🛒 Compra paga na lojinha: ' + (o.items||[]).map(i=>i.quantity+'x '+i.name).join(', ') + ' — ' + BRL(o.total) + '. Abra Finanças → Pedidos da lojinha.';
+            if (A.tab === 'finances') { await reloadFinances(); render(); } else render();
+          }
+        }
+      } catch(e){}
       const monitoring = await api('GET','/manager/monitoring');
       const signature = monitoringSignature(monitoring);
       A.manager.monitoring = monitoring;
@@ -787,6 +965,29 @@ function maybeAlert(){
   } else stopAlert();
 }
 function stopAlert(){ if (A.alertTimer) clearInterval(A.alertTimer); A.alertTimer = null; try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch(e){} }
+function maybeMedicationAlert(){
+  if (!A.user || A.user.role !== 'caregiver') return;
+  const due = [];
+  for (const o of (A.mine || [])) {
+    for (const r of (o.medicationReminders || [])) {
+      if (['due','overdue'].includes(r.status) && !A.alertedMedicationIds.has(r.id)) due.push({ order:o, reminder:r });
+    }
+  }
+  if (!due.length) return;
+  due.forEach(x => A.alertedMedicationIds.add(x.reminder.id));
+  try { if (navigator.vibrate) navigator.vibrate([500,150,500,150,900]); } catch(e){}
+  if (A.audioUnlocked) playBeep();
+  try {
+    if ('speechSynthesis' in window) {
+      const r = due[0].reminder;
+      const u = new SpeechSynthesisUtterance('Hora do remédio: ' + r.medication + (r.dose ? ', ' + r.dose : '') + '. Abra o plantão e marque como dado depois de administrar.');
+      u.lang = 'pt-BR'; u.rate = 0.95; u.volume = 1;
+      window.speechSynthesis.speak(u);
+    }
+  } catch(e){}
+  A.msg = '💊 Hora do remédio: ' + due.map(x=>x.reminder.medication+' às '+x.reminder.time).join(', ') + '. Abra o plantão e marque como dado.';
+  if (!isEditing()) render();
+}
 
 /* ---------- 14 perto agora / 23 lojinha ---------- */
 function nearbyHtml(){
@@ -857,19 +1058,37 @@ function shopCartItems(){
   }).filter(Boolean);
 }
 function captureShopFields(){
-  ['shop-street','shop-number','shop-neighborhood','shop-city','shop-complement','shop-note'].forEach(id=>{
+  ['shop-street','shop-number','shop-neighborhood','shop-city','shop-complement','shop-note','shop-pickup-date','shop-pickup-time'].forEach(id=>{
     const el=document.getElementById(id); if (el) A.shopFields[id]=el.value;
   });
 }
+function shopWhatsAppUrl(message){
+  return 'https://wa.me/5531982603167?text=' + encodeURIComponent(message);
+}
+function shopPickupMessage(items, total, scheduleLabel, order){
+  const lines = (items || []).map(it => {
+    const name = it.name || (it.product && it.product.name) || 'Produto';
+    const size = it.size || (it.product && it.product.size) || '';
+    return '• ' + it.quantity + 'x ' + name + (size ? ' (' + size + ')' : '');
+  }).join('\n');
+  return 'Olá! Sou ' + ((A.user && A.user.name) || 'cliente') + ' e fiz uma compra na lojinha da Prepara Téc pelo CuidaGo.\n'
+    + (order ? 'Pedido: ' + order.id + '\n' : '')
+    + lines + '\nTotal: ' + BRL(total) + '\n'
+    + 'Vou BUSCAR na loja, sem taxa de entrega.\n'
+    + 'Horário agendado para buscar: ' + (scheduleLabel || 'a combinar') + '.\n'
+    + 'Pode confirmar, por favor?';
+}
+A.shopAddressChanged = function(){ captureShopFields(); A.shopQuoteFee = null; A.shopQuote = null; };
 function shopOrderHtml(o){
   const pay = o.payment || {};
-  let h = `<div class="card">${paymentResultBanner(o.payment,'Pagamento da lojinha liberado')}<div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${o.fulfillment==='delivery'?(o.deliveryVehicle==='car'?'🚗 Entrega de carro':o.deliveryVehicle==='moto'?'🛵 Entrega de moto':'🛵 Entrega'):'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
+  let h = `<div class="card ${A.highlightShopOrderId===o.id?'highlight-card':''}" id="shop-order-${o.id}">${paymentResultBanner(o.payment,'Pagamento da lojinha liberado')}<div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${o.fulfillment==='delivery'?(o.deliveryVehicle==='car'?'🚗 Entrega de carro':o.deliveryVehicle==='moto'?'🛵 Entrega de moto':'🛵 Entrega'):'🏪 Buscar na loja — sem taxa'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
   ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}${it.packageSize==='grande'?' 📦 grande':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
   <div class="kv"><span>Produtos</span><b>${BRL(o.subtotal)}</b></div>
   <div class="kv"><span>${o.fulfillment==='delivery'?(o.freeDelivery?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada no local'}</span><b>${o.deliveryFee>0?BRL(o.deliveryFee):'Grátis'}</b></div>
   ${creditSummaryHtml(o.total,o.creditApplied||0,'Total da lojinha')}
-  ${o.fulfillment==='pickup'?`<p class="small muted">Retirar em: ${esc(o.pickupAddress||'')}</p>`:''}
-  ${o.fulfillment==='delivery'&&o.address?`<p class="small muted">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}`;
+  ${o.fulfillment==='pickup'?`<p class="small"><b>🏪 Buscar sem taxa</b>${o.pickupSchedule?' no dia <b>'+esc(o.pickupSchedule.label)+'</b>':''}<br><span class="muted">Local: ${esc(o.pickupAddress||'')}</span></p>
+  <a class="btn btn-green" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="${shopWhatsAppUrl(shopPickupMessage(o.items,o.total,o.pickupSchedule&&o.pickupSchedule.label,o))}">💬 Avisar no WhatsApp — 31 98260-3167</a>`:''}
+  ${o.fulfillment==='delivery'&&o.address?`<p class="small muted">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}${o.distanceKm!=null?' · cerca de '+String(o.distanceKm).replace('.',',')+' km':''}${o.deliveryFeeNote?'<br>'+esc(o.deliveryFeeNote):''}</p>`:''}`;
   if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
     h += `<p class="muted small">${esc(asaasStatusLabel(o))}${o.paymentExpiresAt ? ' · Prazo para confirmar: até '+hm(o.paymentExpiresAt)+'. Se expirar, o pedido continua em Meus pedidos para você conferir.' : ''}</p>`;
     h += paymentDeclinedHtml(o, `A.retryShopPayment('${o.id}',`);
@@ -899,16 +1118,18 @@ function viewShop(){
     h += `<h2>Meus pedidos da lojinha</h2>` + shop.myOrders.map(shopOrderHtml).join('');
   }
   if (!shop.enabled || !(shop.products||[]).length) {
-    return h + `<div class="empty">A lojinha ainda está vazia.<br>Quando a Gestora cadastrar os produtos da Prepara Téc, eles aparecem aqui.</div>`;
+    return h + `<div class="empty">A lojinha está sendo abastecida.<br>Os utensílios de cuidado do idoso aparecem aqui assim que estiverem disponíveis.</div>`;
   }
   h += shop.products.map(pr=>{
     const qty = Math.max(0, Math.round(Number((A.shopCart||{})[pr.id])||0));
     const avail = pr.stockAvailable!=null ? pr.stockAvailable : pr.stock;
-    return `<div class="card">
-    ${pr.photo ? `<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">` : ''}
+    return `<div class="card ${A.highlightProductId===pr.id?'highlight-card':''}" id="shop-product-${pr.id}">
+    ${pr.photo ? `<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">` : `<div class="product-icon">${esc(pr.icon||'🛒')}</div>`}
+    ${pr.promoLabel?`<span class="pill amber">🏷️ ${esc(pr.promoLabel)}</span>`:''}
+    ${pr.category?`<span class="pill blue">${esc(pr.category)}</span>`:''}
     <h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
     ${pr.description?`<p>${esc(pr.description)}</p>`:''}${pr.packageSize==='grande'?'<p class="small">📦 <b>Pacote grande</b> — recomendamos entrega de <b>carro</b> (pode não caber na moto).</p>':''}
-    <div class="price-big">${BRL(pr.price)}</div>
+    <div class="price-big">${pr.compareAtPrice?`<s class="compare-price">${BRL(pr.compareAtPrice)}</s> `:''}${BRL(pr.price)}</div>
     <p class="small ${avail>0?'muted':'err'}">${avail>0?avail+' em estoque':'Esgotado no momento'}</p>
     <div class="row" style="align-items:center">
       <button class="btn btn-ghost" style="width:auto" ${qty<=0?'disabled':''} onclick="A.shopQty('${pr.id}',-1)">−</button>
@@ -920,9 +1141,7 @@ function viewShop(){
   const subtotal = Math.round(items.reduce((a,it)=>a+it.lineTotal,0)*100)/100;
   const sugg = cartSuggestion(items);
   const fee = A.shopFulfillment==='delivery'
-    ? (A.shopDeliveryVehicle==='loja'
-      ? (cfg.freeAbove>0 && subtotal>=cfg.freeAbove ? 0 : Number(cfg.deliveryFee||0))
-      : (A.shopQuoteFee!=null ? A.shopQuoteFee : null)) : 0;
+    ? (A.shopQuoteFee!=null ? A.shopQuoteFee : null) : 0;
   const f = A.shopFields || {};
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🧺 Seu carrinho</h3>`;
@@ -931,32 +1150,43 @@ function viewShop(){
     h += items.map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.product.name)}${it.product.size?' ('+esc(it.product.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('');
     h += `<div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
     <div class="seg">
-      ${cfg.pickupEnabled!==false?`<button class="${A.shopFulfillment==='pickup'?'on':''}" onclick="captureShopFields();A.shopFulfillment='pickup';render()">🏪 Retirar no local<br><span class="small">sem taxa</span></button>`:''}
-      ${cfg.deliveryEnabled!==false?`<button class="${A.shopFulfillment==='delivery'?'on':''}" onclick="captureShopFields();A.shopFulfillment='delivery';render()">🛵🚗 Entrega<br><span class="small">loja, moto ou carro</span></button>`:''}
+      ${cfg.pickupEnabled!==false?`<button class="${A.shopFulfillment==='pickup'?'on':''}" onclick="captureShopFields();A.shopFulfillment='pickup';A.shopQuoteFee=null;A.shopQuote=null;render()">🏪 Buscar na loja<br><span class="small">sem taxa · agende o horário</span></button>`:''}
+      ${cfg.deliveryEnabled!==false?`<button class="${A.shopFulfillment==='delivery'?'on':''}" onclick="captureShopFields();A.shopFulfillment='delivery';A.shopQuoteFee=null;A.shopQuote=null;render()">🛵🚗 Entrega<br><span class="small">taxa pela distância, antes de pagar</span></button>`:''}
     </div>`;
     if (A.shopFulfillment==='delivery') {
       h += sugg.suggestedVehicle==='car'
         ? `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> recomendamos <b>entrega de carro</b> — fralda e pacote grande podem não caber na moto. Você escolhe abaixo.</div>`
         : `<p class="small muted">Pacote pequeno/leve: moto costuma bastar e sai mais barato. Pacote grande/pesado, escolha carro.</p>`;
-      h += `<label>Quem entrega?</label><div class="seg">
-        <button class="${A.shopDeliveryVehicle==='loja'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='loja';A.shopQuoteFee=null;render()">🏪 Entrega da loja<br><span class="small">${cfg.freeAbove>0&&subtotal>=cfg.freeAbove?'frete grátis':'+ '+BRL(cfg.deliveryFee||0)}</span></button>
-        <button class="${A.shopDeliveryVehicle==='moto'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='moto';A.shopQuoteFee=null;render()">🛵 Motoqueiro<br><span class="small">pela distância</span></button>
-        <button class="${A.shopDeliveryVehicle==='car'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='car';A.shopQuoteFee=null;render()">🚗 Carro${sugg.suggestedVehicle==='car'?' ⭐':''}<br><span class="small">pacote grande</span></button>
+      h += `<div class="shift-info">📍 A taxa é calculada pela <b>localidade e distância</b> da loja até o endereço. Toque em <b>Calcular taxa de entrega</b> e veja o valor <b>antes de pagar</b>.</div>
+      <label>Quem entrega?</label><div class="seg">
+        <button class="${A.shopDeliveryVehicle==='loja'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='loja';A.shopQuoteFee=null;A.shopQuote=null;render()">🏪 Entrega da loja<br><span class="small">${cfg.freeAbove>0&&subtotal>=cfg.freeAbove?'frete grátis':'+ '+BRL(cfg.deliveryFee||0)}</span></button>
+        <button class="${A.shopDeliveryVehicle==='moto'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='moto';A.shopQuoteFee=null;A.shopQuote=null;render()">🛵 Motoqueiro<br><span class="small">pela distância</span></button>
+        <button class="${A.shopDeliveryVehicle==='car'?'on':''}" onclick="captureShopFields();A.shopDeliveryVehicle='car';A.shopQuoteFee=null;A.shopQuote=null;render()">🚗 Carro${sugg.suggestedVehicle==='car'?' ⭐':''}<br><span class="small">pacote grande</span></button>
       </div>`;
     }
     if (A.shopFulfillment==='pickup') {
-      h += `<p class="small muted">Retirar em: <b>${esc(cfg.pickupAddress||'')}</b>. Avisamos aqui no app quando estiver pronto.</p>`;
+      const today = saoPauloNow().date;
+      const pickupDate = f['shop-pickup-date'] || today;
+      const pickupTime = f['shop-pickup-time'] || '10:00';
+      const scheduleLabel = pickupDate.split('-').reverse().join('/') + ' às ' + pickupTime;
+      h += `<div class="shift-info">🏪 <b>Buscar na loja: sem taxa.</b> Escolha o dia e o horário. Depois de pagar, avisamos aqui quando estiver pronto.</div>
+      <div class="row"><div><label>Dia para buscar</label><input id="shop-pickup-date" type="date" min="${today}" value="${esc(pickupDate)}" onchange="captureShopFields();render()"></div>
+      <div><label>Horário para buscar</label><input id="shop-pickup-time" type="time" value="${esc(pickupTime)}" onchange="captureShopFields();render()"></div></div>
+      <p class="small muted">Local: <b>${esc(cfg.pickupAddress||'')}</b></p>
+      <a class="btn btn-green" style="display:block;text-align:center;text-decoration:none" target="_blank" rel="noopener" href="${shopWhatsAppUrl(shopPickupMessage(items,subtotal,scheduleLabel,null))}">💬 Agendar pelo WhatsApp — 31 98260-3167</a>
+      <p class="small muted">O botão já abre o WhatsApp com a mensagem pronta. A compra fica confirmada depois do pagamento aqui no app.</p>`;
     } else {
-      if (A.shopDeliveryVehicle==='loja' && cfg.freeAbove>0 && subtotal<cfg.freeAbove) h += `<p class="small muted">Faltam ${BRL(cfg.freeAbove-subtotal)} em produtos para o frete da loja sair grátis. Moto/carro é pela distância, sem frete grátis.</p>`;
-      h += `<label>Rua</label><input id="shop-street" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
-      <div class="row"><div><label>Número</label><input id="shop-number" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
-      <div><label>Bairro</label><input id="shop-neighborhood" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
-      <div class="row"><div><label>Cidade</label><input id="shop-city" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||'Contagem'))}"></div>
-      <div><label>Complemento</label><input id="shop-complement" value="${esc(f['shop-complement']||'')}"></div></div>`;
+      if (A.shopDeliveryVehicle==='loja' && cfg.freeAbove>0 && subtotal<cfg.freeAbove) h += `<p class="small muted">Faltam ${BRL(cfg.freeAbove-subtotal)} em produtos para a entrega da loja sair grátis. Moto/carro é pela distância, sem frete grátis.</p>`;
+      if (A.shopQuote) h += `<div class="cert-banner ok">📍 <b>Taxa de entrega: ${BRL(A.shopQuote.deliveryFee)}</b>${A.shopQuote.distanceKm!=null?' · cerca de '+String(A.shopQuote.distanceKm).replace('.',',')+' km':''} · ${esc(A.shopQuote.locality||'')}<br><span class="small">${esc(A.shopQuote.note||'')}</span></div>`;
+      h += `<label>Rua</label><input id="shop-street" oninput="A.shopAddressChanged()" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
+      <div class="row"><div><label>Número</label><input id="shop-number" oninput="A.shopAddressChanged()" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
+      <div><label>Bairro</label><input id="shop-neighborhood" oninput="A.shopAddressChanged()" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
+      <div class="row"><div><label>Cidade</label><input id="shop-city" oninput="A.shopAddressChanged()" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||'Contagem'))}"></div>
+      <div><label>Complemento</label><input id="shop-complement" oninput="A.shopAddressChanged()" value="${esc(f['shop-complement']||'')}"></div></div>`;
     }
     h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
-    ${A.shopFulfillment==='delivery'&&A.shopDeliveryVehicle!=='loja'?`<button class="btn btn-blue" onclick="A.quoteShopDelivery()">Ver taxa de entrega (${A.shopDeliveryVehicle==='car'?'carro':'moto'})</button>`:''}
-    <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Retirada'}</span><b>${fee==null?'calcular acima':fee>0?BRL(fee):'Grátis'}</b></div>
+    ${A.shopFulfillment==='delivery'?`<button class="btn btn-blue" onclick="A.quoteShopDelivery()">📍 Calcular taxa de entrega (${A.shopDeliveryVehicle==='car'?'carro':A.shopDeliveryVehicle==='moto'?'moto':'loja'})</button>`:''}
+    <div class="kv"><span>${A.shopFulfillment==='delivery'?(fee===0?'Entrega (frete grátis)':'Taxa de entrega'):'Buscar na loja'}</span><b>${fee==null?'calcule acima antes de pagar':fee>0?BRL(fee):'Sem taxa'}</b></div>
     <div class="kv"><span><b>Total do pedido</b></span><b>${fee==null?BRL(subtotal)+' + entrega':BRL(subtotal+fee)}</b></div>
     ${fee!=null?creditSummaryHtml(subtotal+fee):creditNoteHtml()}
     <div class="seg">
@@ -974,10 +1204,12 @@ A.shopQty = function(id, delta){
   const avail = pr ? (pr.stockAvailable!=null?pr.stockAvailable:pr.stock) : 0;
   A.shopCart[id] = Math.min(avail, Math.max(0, (Math.round(Number(A.shopCart[id])||0) + delta)));
   if (!A.shopCart[id]) delete A.shopCart[id];
+  A.shopQuoteFee = null; A.shopQuote = null;
   render();
 };
 async function reloadShop(){
   A.shop = await api('GET','/shop');
+  try { A.ads = await api('GET','/ads'); } catch(e){}
   if (A.user && ['family','caregiver'].includes(A.user.role)) { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
 }
 A.shopCheckout = async function(){
@@ -987,6 +1219,14 @@ A.shopCheckout = async function(){
   const f = A.shopFields || {};
   const body = { items, fulfillment: A.shopFulfillment, deliveryVehicle: A.shopDeliveryVehicle, paymentMethod: A.shopMethod,
     note: String(f['shop-note']||'').trim() };
+  if (A.shopFulfillment==='pickup') {
+    body.pickupDate = String(f['shop-pickup-date']||'').trim();
+    body.pickupTime = String(f['shop-pickup-time']||'').trim();
+    if (!body.pickupDate || !body.pickupTime) { A.err='Para buscar sem taxa, escolha o dia e o horário da retirada.'; render(); return; }
+  }
+  if (A.shopFulfillment==='delivery' && A.shopQuoteFee==null) {
+    A.err='Toque em Calcular taxa de entrega para ver a taxa pela distância antes de pagar.'; render(); return;
+  }
   if (A.shopFulfillment==='delivery') {
     body.address = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
       neighborhood:String(f['shop-neighborhood']||'').trim(), city:String(f['shop-city']||'').trim(),
@@ -995,7 +1235,8 @@ A.shopCheckout = async function(){
   }
   try {
     const r = await api('POST','/shop/checkout', body);
-    A.shopCart = {};
+    A.shopCart = {}; A.shopQuoteFee = null; A.shopQuote = null;
+    if (r.order) A.highlightShopOrderId = r.order.id;
     await reloadShop();
     A.msg = r.note || 'Pedido criado. Pague para confirmar.';
     if (r.order && r.order.paymentError) { A.err = r.order.paymentError; A.msg=''; }
@@ -1005,15 +1246,18 @@ A.shopCheckout = async function(){
 A.quoteShopDelivery = async function(){
   captureShopFields();
   const f = A.shopFields || {};
-  const dropoffAddress = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
-    neighborhood:String(f['shop-neighborhood']||'').trim(), city:String(f['shop-city']||'').trim() };
-  if (!dropoffAddress.street || !dropoffAddress.city) { A.err='Informe rua e cidade de entrega para calcular.'; render(); return; }
-  const cfg = (A.shop||{}).config || {};
+  const address = { street:String(f['shop-street']||'').trim(), number:String(f['shop-number']||'').trim(),
+    neighborhood:String(f['shop-neighborhood']||'').trim(), city:String(f['shop-city']||'').trim(),
+    complement:String(f['shop-complement']||'').trim() };
+  if (!address.street || !address.city) { A.err='Informe rua e cidade para calcular a entrega pela distância.'; render(); return; }
+  const items = shopCartItems();
+  const subtotal = Math.round(items.reduce((a,it)=>a+it.lineTotal,0)*100)/100;
   try {
-    const r = await api('POST','/delivery/quote',{pickupAddress:{street:cfg.pickupAddress||'Prepara Téc',city:'Contagem'},
-      dropoffAddress, vehicleType:A.shopDeliveryVehicle});
+    const r = await api('POST','/shop/delivery-quote',{ address, deliveryVehicle:A.shopDeliveryVehicle, subtotal });
+    A.shopQuote = r;
     A.shopQuoteFee = r.deliveryFee;
-    A.msg = 'Taxa de entrega ('+(A.shopDeliveryVehicle==='car'?'carro':'moto')+'): '+BRL(r.deliveryFee)+(r.distanceKm!=null?' · '+String(r.distanceKm).replace('.',',')+' km':' (estimativa)');
+    A.msg = 'Taxa de entrega: ' + BRL(r.deliveryFee) + (r.distanceKm!=null ? ' · cerca de ' + String(r.distanceKm).replace('.',',') + ' km' : ' · estimativa pela localidade') + '. Esse valor entra no total antes de pagar.';
+    A.err = '';
     render();
   } catch(e){ A.err=e.message; render(); }
 };
@@ -1923,7 +2167,7 @@ function familyExtrasHtml(){
   if (vouchers.length) h += `<div class="cert-banner ok">🎁 Você tem <b>${vouchers.length} voucher(s) de plantão grátis</b> — escolha no próximo pedido. Validade: ${vouchers.map(v=>dt(v.expiresAt)).join(', ')}.</div>`;
   if (x.loyalty && x.loyalty.enabled) h += `<p class="small muted">🎁 Fidelidade: ${x.loyaltyCount||0} plantão(ões) concluído(s). A cada ${x.loyalty.everyN||10}, você ganha 1 plantão grátis.</p>`;
   if ((x.favorites||[]).length) {
-    h += `<h2>⭐ Meus cuidadores favoritos</h2>` + x.favorites.map(c=>`<div class="card"><h3>${esc(c.name)}${verifiedBadge(c.verified)}</h3>
+    h += `<h2>⭐ Meus cuidadores favoritos</h2>` + preferredExplanationHtml('') + x.favorites.map(c=>`<div class="card"><h3>${esc(c.name)}${verifiedBadge(c.verified)}</h3>
     <p class="small muted">${c.experienceYears!=null?c.experienceYears+' ano(s) de experiência · ':''}${c.online?'online agora':'offline agora'}</p>
     <button class="btn btn-green btn-sm" onclick="A.reorderFavorite('${c.id}')">Pedir de novo para ${esc((c.name||'').split(' ')[0])}</button>
     <button class="btn btn-ghost btn-sm" onclick="A.toggleFavorite('${c.id}',false)">Tirar dos favoritos</button></div>`).join('');
@@ -1965,7 +2209,7 @@ function supportHtml(tickets){
 }
 A.copyText = async function(t){ try { await navigator.clipboard.writeText(t); A.msg='Copiado: '+t; } catch(e){ A.msg='Código: '+t; } render(); };
 A.toggleFavorite = async function(id, fav){
-  try { await api('POST','/family/favorites',{caregiverId:id, favorite:fav}); A.extras = await api('GET','/family/extras'); A.msg=fav?'Favoritado! No próximo pedido ele recebe primeiro.':'Tirado dos favoritos.'; render(); }
+  try { await api('POST','/family/favorites',{caregiverId:id, favorite:fav}); A.extras = await api('GET','/family/extras'); A.msg=fav?'Favoritado! No próximo pedido ele recebe primeiro. Se estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para outros cuidadores.':'Tirado dos favoritos.'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
 A.reorderFavorite = function(id){
@@ -2030,6 +2274,9 @@ function orderCard(o, clickable){
     <div class="price-big">${BRL(o.total)}</div>
     ${o.creditApplied>0?`<div class="meta">💰 Crédito no app − ${BRL(o.creditApplied)} = <b>${BRL(o.chargeAmount!=null?o.chargeAmount:o.total-o.creditApplied)} no Pix/cartão</b></div>`:''}
     <div class="meta">${esc(orderPaymentNote(o))}</div>
+    ${o.preferredStatus==='waiting'&&o.status==='pending'?`<div class="meta">⭐ ${esc(o.preferredCaregiverName||'Favorito')} recebeu primeiro. Se estiver em outro plantão ou não responder em 30 min, passa para outros.</div>`:''}
+    ${o.preferredStatus==='released'&&o.status==='pending'?`<div class="meta">⭐ Favorito não pôde — pedido já passou para outros cuidadores.</div>`:''}
+    ${(o.medicationReminders||[]).some(r=>['due','overdue'].includes(r.status))?`<div class="meta" style="color:var(--red-dark);font-weight:800">💊 Remédio aguardando confirmação</div>`:''}
     ${A.user && A.user.role==='caregiver' ? payMethodBanner(o.paymentMethod,'plantao') : ''}
     <div class="meta">Pedido feito em ${dt(o.createdAt)}</div>
   </div>`;
@@ -2160,7 +2407,7 @@ function shiftAvailability(dateStr){
   }
   return av;
 }
-const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes','of-coupon','of-address-search'];
+const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes','of-coupon','of-address-search','of-med-name','of-med-dose','of-med-time','of-med-instructions'];
 function captureOrderFields(){
   OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; });
   if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date'];
@@ -2289,9 +2536,16 @@ function viewOrderForm(){
   ${A.extras.vouchers.filter(v=>v.status==='available'&&(!v.expiresAt||v.expiresAt>Date.now())).map(v=>`<option value="${v.id}" ${f.voucherId===v.id?'selected':''}>Plantão grátis — vale até ${dt(v.expiresAt)}</option>`).join('')}</select>
   ${f.voucherId?'<div class="shift-info">🎁 Com o voucher você paga <b>R$ 0</b> neste plantão. O cuidador recebe normalmente, por conta da Prepara Téc.</div>':''}` : ''}
   ${((A.extras&&A.extras.favorites)||[]).length ? `<label>⭐ Pedir direto para meu favorito (ele recebe primeiro)</label>
-  <select id="of-preferred" onchange="A.orderForm.preferredCaregiverId=this.value"><option value="">Qualquer cuidador disponível</option>
+  <select id="of-preferred" onchange="captureOrderFields();A.orderForm.preferredCaregiverId=this.value;render()"><option value="">Qualquer cuidador disponível</option>
   ${A.extras.favorites.map(c=>`<option value="${c.id}" ${f.preferredCaregiverId===c.id?'selected':''}>${esc(c.name)}${c.verified?' ✔ verificado':''}</option>`).join('')}</select>
-  <p class="small muted">Se o favorito recusar ou não responder em 30 minutos, o pedido abre para todos.</p>` : ''}
+  ${f.preferredCaregiverId ? preferredExplanationHtml(((A.extras.favorites||[]).find(c=>c.id===f.preferredCaregiverId)||{}).name) : '<p class="small muted">Escolha um favorito para ele receber primeiro. Se estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para outros cuidadores.</p>'}` : `<div class="shift-info">⭐ Depois que um cuidador trabalhar para você, toque em <b>Favoritar</b> no plantão. No próximo pedido, ele recebe primeiro; se estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para outros.</div>`}
+  <h2>💊 Lembrete de remédio (opcional)</h2>
+  <div class="shift-info">Só preencha se quiser. No horário escolhido, o cuidador recebe o aviso e marca como dado depois de administrar. <b>Deixar em branco não atrapalha o pedido.</b></div>
+  <label>Medicamento (opcional)</label><input id="of-med-name" placeholder="Ex.: Losartana" value="${ofVal('of-med-name')}">
+  <div class="row"><div><label>Dose (opcional)</label><input id="of-med-dose" placeholder="Ex.: 1 comprimido" value="${ofVal('of-med-dose')}"></div>
+  <div><label>Horário do remédio</label><input id="of-med-time" type="time" value="${ofVal('of-med-time')}"></div></div>
+  <label>Instruções (opcional)</label><input id="of-med-instructions" placeholder="Ex.: depois do café" value="${ofVal('of-med-instructions')}">
+  <p class="small muted">Confira nome, dose e horário com a receita. Você também pode adicionar ou cancelar lembretes depois, na tela do plantão.</p>
   ${!(f.duration===24 && f.h24Mode!=='scheduled') ? `<label style="display:block;margin:10px 0"><input type="checkbox" id="of-recurrence" ${f.recurrence?'checked':''} style="width:auto;margin-right:8px" onchange="captureOrderFields();A.orderForm.recurrence=this.checked;render()">🔁 Repetir toda semana neste horário</label>
   ${f.recurrence ? `<label>Quais dias?</label><div class="row" style="flex-wrap:wrap">${['dom','seg','ter','qua','qui','sex','sáb'].map((d,i)=>`<button type="button" class="btn ${f.weekdays.includes(i)?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.toggleWeekday(${i})">${d}</button>`).join('')}</div>
   <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, escolha o 24h agendado às 7h.</p>'}
@@ -2479,6 +2733,11 @@ A.submitOrder = async function(){
   if (couponVal) { if (couponVal.startsWith('CUIDA-')) body.referralCode = couponVal; else body.couponCode = couponVal; }
   if (f.voucherId) body.voucherId = f.voucherId;
   if (f.preferredCaregiverId) body.preferredCaregiverId = f.preferredCaregiverId;
+  const medName = val('of-med-name'), medDose = val('of-med-dose'), medTime = val('of-med-time'), medInstructions = val('of-med-instructions');
+  if (medName || medDose || medTime || medInstructions) {
+    if (!medName || !medTime) return orderError('No lembrete de remédio opcional, escreva o medicamento e escolha o horário — ou apague tudo para pedir sem lembrete.');
+    body.medicationReminders = [{ medication: medName, dose: medDose, time: medTime, instructions: medInstructions }];
+  }
   body.saveAddress = false; body.saveElder = true;
   const geo = A.confirmedGeo || (f.place==='hospital' ? A.hospitalGeo : A.lastGps);
   if (geo) { body.lat = geo.lat; body.lng = geo.lng; }
@@ -2520,6 +2779,13 @@ function viewTutorial(){
     <p><b>5.</b> Se quiser, escolha o <b>horário de chegada</b> dentro do plantão — por exemplo, chegada às 9h no plantão do dia: ela fica até às 19h, pelo valor cheio do plantão.</p>
     <p><b>6.</b> Digite o <b>endereço ou o nome do hospital/UPA</b> com calma: as opções aparecem enquanto você digita, <b>toque na certa e vai direto</b>. Confira o local confirmado, depois preencha o nome do(a) idoso(a) e o pagamento (Pix ou cartão).</p>
     <p><b>7.</b> Toque em <b>Pagar e pedir cuidador</b> e pague Pix ou cartão. <b>Primeiro você paga, depois o chamado libera</b> para os cuidadores. Se não conseguir cuidador, você escolhe <b>estorno</b> ou <b>crédito no app</b> para o próximo plantão.</p>
+  </div>
+  <h2>Favorito, remédio e ajuda por voz</h2>
+  <div class="card">
+    <p>⭐ <b>Cuidador favorito:</b> ele recebe primeiro depois do pagamento. Se já estiver em outro plantão neste horário, recusar ou não responder em 30 minutos, o pedido passa automaticamente para outros cuidadores. Você não faz outro pedido nem paga de novo.</p>
+    <p>💊 <b>Lembrete de remédio (opcional):</b> escreva medicamento e horário no pedido ou na tela do plantão. O cuidador é avisado e marca como dado. Deixar em branco não atrapalha.</p>
+    <p>🎙️ <b>Ajuda por voz:</b> toque no botão grande no canto da tela para ouvir a explicação da tela ou falar sua dúvida.</p>
+    <p>🛒 <b>Lojinha:</b> buscar na loja não tem taxa e você agenda dia/horário. Na entrega, a taxa pela distância aparece antes de pagar.</p>
   </div>
   <h2>Alertas e emergência</h2>
   <div class="card">
@@ -2642,12 +2908,20 @@ function activeShiftPanelHtml(){
       <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
       <button type="button" class="btn-emergency btn-sos" onclick="A.openOrderAt('${o.id}','sos-box')">🚨 SOS Família<span>liberado a qualquer momento</span></button>
     </div>
+    ${(() => { const meds=(o.medicationReminders||[]).filter(r=>!['given','cancelled'].includes(r.status));
+      if (!meds.length) return '';
+      const due=meds.filter(r=>['due','overdue'].includes(r.status));
+      const next=meds.slice().sort((a,b)=>a.scheduledAt-b.scheduledAt)[0];
+      return `<div class="cert-banner ${due.length?'':'ok'}" style="${due.length?'background:#fde8e8;border:2px solid #c0392b;color:#7b1d12':''}">
+        <b>💊 ${due.length?'Hora do remédio: '+esc(due.map(r=>r.medication+' às '+r.time).join(', ')):'Próximo remédio: '+esc(next.medication+' às '+next.time)}</b>
+        <button type="button" class="btn ${due.length?'btn-red':'btn-blue'} btn-sm" onclick="A.openOrderAt('${o.id}','medication-box')">${due.length?'Abrir e marcar como dado':'Ver lembretes de remédio'}</button></div>`; })()}
     <h3 style="margin:8px 0 4px">Atividades do plantão</h3>
     <div class="activity-grid">
       <button class="btn btn-blue" onclick="A.openOrderAt('${o.id}','report-box')"${lock}>📋 Relatório</button>
       <button class="btn btn-blue" onclick="A.openOrderAt('${o.id}','vitals-box')"${lock}>🩺 Sinais vitais</button>
       <button class="btn btn-blue" onclick="A.openChecklist()"${lock}>✅ Checklist</button>
       <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Família</button>
+      <button class="btn btn-blue" onclick="A.openOrderAt('${o.id}','medication-box')">💊 Remédios</button>
     </div>
     ${lockNote}
     ${o.status==='accepted' ? caregiverRideHtml(o) : ''}
@@ -3141,6 +3415,103 @@ A.subscribePrime=async function(){ try{ const r=await api('POST','/prime/subscri
 
 /* ---------- order detail / shift ---------- */
 function stepIndex(st){ return {pending:0, accepted:1, arrived:2, in_progress:3, completed:3}[st] ?? 0; }
+function preferredExplanationHtml(name){
+  return `<div class="shift-info">⭐ <b>${name?esc(name)+' recebe primeiro':'Seu favorito recebe primeiro'}</b> depois que o pagamento confirmar. Se ele <b>já estiver em outro plantão neste horário</b>, recusar, estiver indisponível ou não responder em <b>30 minutos</b>, o pedido <b>passa automaticamente para outros cuidadores</b>. Você <b>não precisa fazer outro pedido nem pagar de novo</b>.</div>`;
+}
+function preferredStatusHtml(o){
+  if (!o || !o.preferredCaregiverId) return '';
+  const name = esc(o.preferredCaregiverName || 'Seu favorito');
+  if (o.preferredStatus === 'awaiting_payment' || o.status === 'awaiting_payment') {
+    return `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">⭐ Pedido direto para <b>${name}</b>: assim que o pagamento confirmar, ele recebe primeiro. Se estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para outros cuidadores — sem novo pedido e sem pagar de novo.</div>`;
+  }
+  if (o.preferredStatus === 'waiting' && o.status === 'pending') {
+    return `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">⭐ <b>${name}</b> recebeu primeiro e tem até <b>${o.preferredUntil?hm(o.preferredUntil):'30 minutos'}</b> para aceitar. Se estiver em outro plantão, recusar ou não responder, o pedido passa automaticamente para outros cuidadores.</div>`;
+  }
+  if (o.preferredStatus === 'released' && o.status === 'pending') {
+    const why = { busy:'já estava em outro plantão neste horário', refused:'não pôde aceitar',
+      timeout:'não respondeu em 30 minutos', unavailable:'não estava disponível' }[o.preferredReleaseReason] || 'não pôde aceitar';
+    return `<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400">⭐ <b>${name}</b> ${why}. <b>O pedido já passou automaticamente para outros cuidadores.</b> Você não precisa fazer outro pedido nem pagar de novo.</div>`;
+  }
+  if (o.preferredStatus === 'accepted') return `<div class="cert-banner ok">⭐ Seu favorito <b>${name}</b> aceitou o plantão.</div>`;
+  return '';
+}
+function medicationStatusHtml(r){
+  const map = {
+    scheduled:['blue','Agendado'], due:['red','⏰ Hora de dar agora'],
+    overdue:['red','⚠️ Ainda não marcado como dado'], given:['green','✅ Dado'],
+    missed:['grey','Não marcado'], cancelled:['grey','Cancelado'],
+  };
+  const m = map[r.status] || ['grey',r.status];
+  return `<span class="pill ${m[0]}">${m[1]}</span>`;
+}
+function medicationRemindersHtml(o){
+  const me = A.user || {};
+  const isFamily = me.role === 'family';
+  const isCaregiver = me.role === 'caregiver';
+  const reminders = o.medicationReminders || [];
+  if (!isFamily && !isCaregiver) return '';
+  if (isCaregiver && o.caregiverId !== me.id && !reminders.length) {
+    return o.medicationReminderCount ? `<div class="card"><h3>💊 Remédio</h3><p class="small muted">A família cadastrou ${o.medicationReminderCount} lembrete(s). Os detalhes aparecem depois que você aceitar o plantão.</p></div>` : '';
+  }
+  let h = `<div class="card" id="medication-box"><h3>💊 Lembrete de remédio <span class="small muted">(opcional)</span></h3>`;
+  if (!reminders.length) {
+    h += isFamily && !o.readOnlyShare
+      ? `<p class="small muted">Se quiser, cadastre medicamento e horário. No horário, o cuidador recebe o aviso e marca como dado. Se não quiser, deixe em branco — não é obrigatório.</p>`
+      : `<p class="small muted">Nenhum lembrete de remédio cadastrado para este plantão.</p>`;
+  } else {
+    h += reminders.map(r=>`<div class="medication-row ${['due','overdue'].includes(r.status)?'due':''}">
+      <div><b>${esc(r.medication)}</b>${r.dose?' — '+esc(r.dose):''}<br>
+      <span class="small">⏰ ${esc(r.time)} · ${dt(r.scheduledAt)} ${medicationStatusHtml(r)}</span>
+      ${r.instructions?`<br><span class="small muted">${esc(r.instructions)}</span>`:''}
+      ${r.status==='given'?`<br><span class="small">✅ Marcado como dado por ${esc(r.givenByName||'cuidador(a)')} às ${hm(r.givenAt)}.</span>`:''}
+      </div>
+      <div>
+      ${isCaregiver && o.caregiverId===me.id && ['arrived','in_progress'].includes(o.status) && !['given','cancelled'].includes(r.status)
+        ? `<button type="button" class="btn btn-green btn-sm" onclick="A.markMedicationGiven('${o.id}','${r.id}')">✅ Marcar como dado</button>` : ''}
+      ${isFamily && !o.readOnlyShare && !['given','cancelled'].includes(r.status) && !['completed','cancelled'].includes(o.status)
+        ? `<button type="button" class="btn btn-ghost btn-sm" onclick="A.cancelMedicationReminder('${o.id}','${r.id}')">Cancelar lembrete</button>` : ''}
+      </div></div>`).join('');
+  }
+  if (isFamily && !o.readOnlyShare && !['completed','cancelled','no_caregiver'].includes(o.status)) {
+    h += `<h4>Adicionar lembrete</h4>
+    <label>Medicamento</label><input id="med-name" placeholder="Ex.: Losartana">
+    <div class="row"><div><label>Dose (opcional)</label><input id="med-dose" placeholder="Ex.: 1 comprimido"></div>
+    <div><label>Horário</label><input id="med-time" type="time"></div></div>
+    <label>Instruções (opcional)</label><input id="med-instructions" placeholder="Ex.: depois do café">
+    <button type="button" class="btn btn-blue" onclick="A.addMedicationReminder('${o.id}')">💊 Salvar lembrete de remédio</button>
+    <p class="small muted">Confira nome, dose e horário com a receita. O lembrete ajuda a não esquecer, mas não substitui a receita.</p>`;
+  }
+  return h + `</div>`;
+}
+A.addMedicationReminder = async function(orderId){
+  const reminder = {
+    medication: String((document.getElementById('med-name')||{}).value||'').trim(),
+    dose: String((document.getElementById('med-dose')||{}).value||'').trim(),
+    time: String((document.getElementById('med-time')||{}).value||'').trim(),
+    instructions: String((document.getElementById('med-instructions')||{}).value||'').trim(),
+  };
+  if (!reminder.medication || !reminder.time) { A.err='Escreva o medicamento e escolha o horário do lembrete.'; render(); return; }
+  try {
+    const r = await api('POST','/orders/'+orderId+'/medication-reminders',{ reminder });
+    A.currentOrder = r.order; A.msg = r.note; A.err=''; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.cancelMedicationReminder = async function(orderId, reminderId){
+  if (!confirm('Cancelar este lembrete de remédio?')) return;
+  try {
+    const r = await api('POST','/orders/'+orderId+'/medication-cancel',{ reminderId });
+    A.currentOrder = r.order; A.msg = r.note; A.err=''; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.markMedicationGiven = async function(orderId, reminderId){
+  if (!confirm('Você já deu este remédio ao idoso? Marque somente depois de administrar.')) return;
+  try {
+    const r = await api('POST','/orders/'+orderId+'/medication-given',{ reminderId });
+    A.currentOrder = r.order; A.msg = r.note; A.err='';
+    try { A.mine = await api('GET','/orders/mine'); } catch(e){}
+    render();
+  } catch(e){ A.err=e.message; render(); }
+};
 function viewOrderDetail(){
   const o = A.currentOrder, me = A.user;
   const isCaregiver = me.role === 'caregiver';
@@ -3163,7 +3534,7 @@ function viewOrderDetail(){
     <div class="kv"><span>Total do plantão ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
     ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
     ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
-    ${o.preferredCaregiverId && o.status==='pending' ? '<div class="kv"><span>Pedido direto</span><b>⭐ favorito recebe primeiro</b></div>' : ''}
+    ${o.preferredCaregiverId ? `<div class="kv"><span>Pedido direto</span><b>⭐ ${esc(o.preferredCaregiverName||'favorito')}</b></div>` : ''}
     ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
@@ -3212,6 +3583,8 @@ function viewOrderDetail(){
   } else if (o.payment && ['refunded','credited'].includes(o.payment.status)) {
     h += `<div class="cert-banner ok">${o.payment.status==='credited' ? '💰 Valor ficou como crédito no app para o próximo plantão.' : '↩️ Estorno solicitado — volta pelo mesmo meio de pagamento.'}</div>`;
   }
+  h += preferredStatusHtml(o);
+  h += medicationRemindersHtml(o);
   // live timer
   if (o.status === 'in_progress' && o.startedAtReal && o.endsAt) {
     const endMs = new Date(o.endsAt).getTime();
@@ -4022,13 +4395,16 @@ function managerExtrasHtml(){
   const shopCfg2 = fin.shopConfig || shopCfg || {};
   const shopOrders = fin.shopOrders || [];
   h += `<div class="card"><h3 style="margin-top:0">🛒 Lojinha da Prepara Téc — sua loja, sem comissão</h3>
-    <p class="small muted">Produto é <b>seu</b>: o cliente paga Pix/cartão no app e o dinheiro cai para você. <b>Retirada sem taxa</b> ou <b>entrega com taxa</b> que você define. A loja nasce vazia — cadastre fralda e produtos quando quiser. Vendas pagas registradas: <b>${BRL(fin.shopSalesTotal||0)}</b>.</p>
+    <p class="small muted">Produto é <b>seu</b>: o cliente paga Pix/cartão no app e o dinheiro cai para você. <b>Retirada sem taxa</b> ou <b>entrega com taxa</b> que você define. A loja está ativa com utensílios de cuidado do idoso. Confira preços e estoque reais e ajuste quando quiser. Compra paga vibra e manda push para a Gestora; tocar abre direto a compra. Vendas pagas registradas: <b>${BRL(fin.shopSalesTotal||0)}</b>.</p>
     <form onsubmit="return A.saveShopConfig(event)">
     <label style="display:block;margin:8px 0"><input type="checkbox" name="shopEnabled" ${shopCfg2.enabled?'checked':''} style="width:auto;margin-right:8px">${shopCfg2.enabled?'✅ Loja ABERTA — desmarque e salve para esconder':'Loja FECHADA — cadastrar produto ativo também abre'}</label>
     <label>Endereço de retirada</label><input name="pickupAddress" value="${esc(shopCfg2.pickupAddress||'')}">
     <div class="row"><div><label>Taxa de entrega fixa (R$)</label><input name="deliveryFee" type="number" step="0.01" min="0" value="${shopCfg2.deliveryFee!=null?shopCfg2.deliveryFee:10}"></div>
     <div><label>Frete grátis a partir de (R$, 0 = nunca)</label><input name="freeAbove" type="number" step="0.01" min="0" value="${shopCfg2.freeAbove!=null?shopCfg2.freeAbove:150}"></div></div>
     <div class="row"><div><label>Taxa extra por km (R$, opcional)</label><input name="deliveryPerKm" type="number" step="0.01" min="0" value="${shopCfg2.deliveryPerKm||0}"></div></div>
+    <div class="row"><div><label>Latitude da loja (p/ distância)</label><input name="pickupLat" type="number" step="any" value="${shopCfg2.pickupLat!=null?shopCfg2.pickupLat:''}" placeholder="Automática pelo endereço"></div>
+    <div><label>Longitude da loja</label><input name="pickupLng" type="number" step="any" value="${shopCfg2.pickupLng!=null?shopCfg2.pickupLng:''}" placeholder="Automática pelo endereço"></div></div>
+    <p class="small muted">Entrega da loja: taxa fixa + valor por km. Moto/carro: fórmula própria pela distância. O cliente vê a taxa antes de pagar. Buscar na loja: sem taxa, com dia/horário agendados.</p>
     <p class="small muted">Sugestão: taxa fixa de R$ 10 na região e frete grátis a partir de R$ 150 — pacote de fralda é pesado, então o cliente prefere entrega, e o frete grátis faz ele comprar mais para atingir o valor. Ajuste quando quiser.</p>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="pickupEnabled" ${shopCfg2.pickupEnabled!==false?'checked':''} style="width:auto;margin-right:8px">Aceitar retirada no local</label>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="deliveryEnabled" ${shopCfg2.deliveryEnabled!==false?'checked':''} style="width:auto;margin-right:8px">Aceitar entrega</label>
@@ -4042,20 +4418,27 @@ function managerExtrasHtml(){
     <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno">Pequeno/leve (moto)</option><option value="grande">Grande/pesado (carro ⭐)</option></select></div>
     <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="0"></div></div>
     <p class="small muted">Fralda pacote grande/pesado: marque <b>grande</b> — o app recomenda entrega de carro para o cliente.</p>
+    <div class="row"><div><label>Categoria</label><input name="category" placeholder="Ex.: Higiene" value="Cuidado do idoso"></div>
+    <div><label>Ícone</label><input name="icon" placeholder="🧷" value="🛒"></div></div>
+    <div class="row"><div><label>Preço antes da promoção (opcional)</label><input name="compareAtPrice" type="number" step="0.01" min="0" placeholder="69,90"></div>
+    <div><label>Texto da promoção</label><input name="promoLabel" placeholder="Ex.: Promoção da lojinha"></div></div>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="featured" style="width:auto;margin-right:8px">Produto em destaque</label>
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="adEnabled" checked style="width:auto;margin-right:8px">Anunciar no rodízio da Início</label>
     <label>Foto (link https, opcional)</label><input name="photo" placeholder="https://.../foto.jpg">
     <label>Descrição</label><textarea name="description" placeholder="Marca, quantidade, observação…"></textarea>
     <button class="btn btn-green" type="submit">Cadastrar produto na minha lojinha</button></form>
-    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' · '+esc(pr.size):''} · ${BRL(pr.price)} · estoque ${pr.stock} (disponível ${pr.stockAvailable!=null?pr.stockAvailable:pr.stock}) · ${pr.active?'ativo':'desativado'}</span>
+    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.icon||'🛒')} ${esc(pr.name)}</b>${pr.size?' · '+esc(pr.size):''} · ${pr.compareAtPrice?'<s>'+BRL(pr.compareAtPrice)+'</s> ':''}${BRL(pr.price)}${pr.promoLabel?' · '+esc(pr.promoLabel):''} · estoque ${pr.stock} (disponível ${pr.stockAvailable!=null?pr.stockAvailable:pr.stock}) · ${pr.active?'ativo':'desativado'} · ${pr.adEnabled!==false?'anuncia no rodízio':'sem anúncio'}</span>
     <span><button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.editShopStock('${pr.id}',${pr.stock})">Estoque/preço</button>
     ${pr.active?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.deactivateShopProduct('${pr.id}')">Desativar</button>`
       :`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.activateShopProduct('${pr.id}')">Ativar</button>`}</span></div>`).join('') || '<p class="small muted">Nenhum produto cadastrado ainda — a lojinha está vazia para o cliente.</p>'}
   </div>`;
   h += `<h2>🧾 Pedidos da lojinha</h2>`;
-  h += shopOrders.length ? shopOrders.slice(0,20).map(o=>`<div class="card">
+  h += shopOrders.length ? shopOrders.slice(0,20).map(o=>`<div class="card ${A.highlightShopOrderId===o.id?'highlight-card':''}" id="manager-shop-order-${o.id}">
     <div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.userName||'')} · ${o.fulfillment==='delivery'?'🛵 Entrega':'🏪 Retirada'} · ${dt(o.createdAt)}</span><b>${BRL(o.total)}</b></div>
     ${(o.items||[]).map(it=>`<div class="kv"><span>${it.quantity}x ${esc(it.name)}${it.size?' ('+esc(it.size)+')':''}</span><b>${BRL(it.lineTotal)}</b></div>`).join('')}
     <p class="small muted">Produtos ${BRL(o.subtotal)} · ${o.fulfillment==='delivery'?'entrega '+BRL(o.deliveryFee):'retirada grátis'} · pagamento ${esc(o.paymentMethod||'')} ${o.payment?'('+esc(o.payment.status||'')+')':''}${o.userPhone?' · tel. '+esc(o.userPhone):''}</p>
-    ${o.fulfillment==='delivery'&&o.address?`<p class="small">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}
+    ${o.fulfillment==='pickup'?`<p class="small"><b>🏪 Buscar na loja sem taxa</b>${o.pickupSchedule?' · agendado para <b>'+esc(o.pickupSchedule.label)+'</b>':''}</p>`:''}
+    ${o.fulfillment==='delivery'&&o.address?`<p class="small">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}${o.distanceKm!=null?' · cerca de '+String(o.distanceKm).replace('.',',')+' km':''}${o.deliveryFeeNote?'<br>'+esc(o.deliveryFeeNote):''}</p>`:''}
     ${o.note?`<p class="small">Obs.: ${esc(o.note)}</p>`:''}
     ${o.status==='paid'?`<button class="btn btn-blue btn-sm" onclick="A.shopOrderStatus('${o.id}','preparing')">🧺 Separar pedido</button>`:''}
     ${['paid','preparing'].includes(o.status)&&o.fulfillment==='pickup'?`<button class="btn btn-green btn-sm" onclick="A.shopOrderStatus('${o.id}','ready_pickup')">✅ Pronto para retirada</button>`:''}
@@ -4195,6 +4578,7 @@ A.saveShopConfig = async function(ev){ ev.preventDefault(); const f=new FormData
     enabled:!!f.get('shopEnabled'), pickupAddress:f.get('pickupAddress')||'',
     deliveryFee:Number(f.get('deliveryFee')||0), freeAbove:Number(f.get('freeAbove')||0),
     deliveryPerKm:Number(f.get('deliveryPerKm')||0),
+    pickupLat:f.get('pickupLat')||'', pickupLng:f.get('pickupLng')||'',
     pickupEnabled:!!f.get('pickupEnabled'), deliveryEnabled:!!f.get('deliveryEnabled')}});
     await reloadFinances(); A.msg='Lojinha e entrega salvos do jeito que você deixou.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
@@ -4202,7 +4586,11 @@ A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormD
   try { await api('POST','/manager/shop/products',{name:f.get('name'),size:f.get('size')||'',
     packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),
     price:Number(f.get('price')),stock:Number(f.get('stock')||0),
+    category:f.get('category')||'',icon:f.get('icon')||'🛒',
+    compareAtPrice:Number(f.get('compareAtPrice')||0)||null,promoLabel:f.get('promoLabel')||'',
+    featured:!!f.get('featured'),adEnabled:!!f.get('adEnabled'),
     photo:f.get('photo')||'',description:f.get('description')||''});
+    try { A.ads = await api('GET','/ads'); } catch(e){}
     await reloadFinances(); A.msg='Produto seu cadastrado — lojinha aberta para o cliente.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
 A.editShopStock = async function(id, currentStock){
@@ -4255,26 +4643,31 @@ A.managerWithdraw = async function(){
   catch(e){ A.err=e.message; render(); }
 };
 function viewManagerAds(){
-  const ads = A.manager.ads.length ? A.manager.ads : A.ads;
-  let h = `<h1>Anúncios</h1>${banner()}<p class="muted small">Estes anúncios aparecem no carrossel da Início da família e do(a) cuidador(a). Não são anúncios de home care.</p>`;
-  ads.forEach((ad,i)=>{
-    h += `<div class="card"><label>Nome</label><input data-ad="${i}" data-f="name" value="${esc(ad.name||'')}">
-    <label>Descrição</label><input data-ad="${i}" data-f="description" value="${esc(ad.description||'')}">
-    <label>Iniciais</label><input data-ad="${i}" data-f="initials" value="${esc(ad.initials||'')}">
-    <label>Cor</label><input data-ad="${i}" data-f="color" value="${esc(ad.color||'#0b5ed7')}">
-    <label>Texto do botão</label><input data-ad="${i}" data-f="buttonText" value="${esc(ad.buttonText||'Ver oferta')}">
-    <button class="btn btn-red btn-sm" onclick="A.removeAd(${i})">Remover</button></div>`;
-  });
-  h += `<button class="btn btn-ghost" onclick="A.addAd()">＋ Adicionar anúncio</button>
-  <button class="btn btn-blue" onclick="A.saveAds()">Salvar anúncios</button>`;
+  const cfg = A.managerAdsConfig || { schoolEnabled:true, schoolTitle:'Cursos Prepara Téc', schoolDescription:'' };
+  const ads = (A.manager.ads && A.manager.ads.length ? A.manager.ads : A.ads) || [];
+  let h = `<h1>Anúncios em rodízio</h1>${banner()}
+  <div class="card"><h3 style="margin-top:0">🛒 Só produtos próprios + escola opcional</h3>
+  <p class="small muted">Na Início da família e do cuidador, os anúncios rodam automaticamente a cada poucos segundos. Entram somente <b>produtos próprios da lojinha</b> ativos, com estoque e anúncio ligado — principalmente promoções/destaques. Clicando, abre direto o produto na lojinha. <b>Farmácia, supermercado ou empresa de terceiros não entra.</b></p>
+  <form onsubmit="return A.saveAds(event)">
+    <label style="display:block;margin:8px 0"><input type="checkbox" name="schoolEnabled" ${cfg.schoolEnabled!==false?'checked':''} style="width:auto;margin-right:8px">Mostrar também o anúncio da escola (opcional)</label>
+    <label>Título do anúncio da escola</label><input name="schoolTitle" value="${esc(cfg.schoolTitle||'Cursos Prepara Téc')}">
+    <label>Descrição</label><textarea name="schoolDescription">${esc(cfg.schoolDescription||'')}</textarea>
+    <button class="btn btn-blue" type="submit">Salvar anúncio da escola</button>
+  </form></div><h2>Rodízio atual</h2>`;
+  h += ads.length ? ads.map(ad=>`<div class="card"><b>${esc(ad.icon||'🛒')} ${esc(ad.name)}</b>
+    <p class="small muted">${esc(ad.description||'')}</p>
+    ${ad.type==='shop_product'?`<p><b>${BRL(ad.price)}</b>${ad.compareAtPrice?' <s>'+BRL(ad.compareAtPrice)+'</s>':''} · estoque ${ad.stockAvailable}</p>`:'<p class="small">Anúncio opcional da escola — clique abre WhatsApp com mensagem pronta.</p>'}
+    </div>`).join('') : '<div class="empty">Nenhum produto próprio disponível para anunciar agora. Confira estoque e “anunciar no rodízio” em Finanças → Lojinha.</div>';
   return h;
 }
-A.addAd = function(){ (A.manager.ads.length?A.manager.ads:A.ads).push({id:'ad-'+Date.now(), name:'Nova empresa', description:'', initials:'NE', color:'#0b5ed7', buttonText:'Ver oferta'}); render(); };
-A.removeAd = function(i){ const list = A.manager.ads.length?A.manager.ads:A.ads; list.splice(i,1); render(); };
-A.saveAds = async function(){
-  const list = A.manager.ads.length?A.manager.ads:A.ads;
-  document.querySelectorAll('[data-ad]').forEach(el=>{ const i=Number(el.dataset.ad); if (list[i]) list[i][el.dataset.f]=el.value; });
-  try { await api('PUT','/manager/ads', list); A.ads = list; A.msg='Anúncios salvos.'; render(); } catch(e){ A.err=e.message; render(); }
+A.saveAds = async function(ev){
+  ev.preventDefault(); const f = new FormData(ev.target);
+  try {
+    const r = await api('PUT','/manager/ads',{ schoolEnabled:!!f.get('schoolEnabled'), schoolTitle:f.get('schoolTitle')||'', schoolDescription:f.get('schoolDescription')||'' });
+    A.manager.ads = r.ads || []; A.ads = r.ads || []; A.managerAdsConfig = r.config || {};
+    A.msg='Anúncios salvos: produtos próprios em rodízio' + (r.config && r.config.schoolEnabled ? ' + escola.' : ', sem escola.'); render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
 };
 function viewManagerAlerts(){
   let h = `<h1>Alertas</h1>${banner()}<p class="muted small">O alerta vai para todos os(as) cuidadores(as) e aparece na Início deles.</p>
@@ -4544,7 +4937,7 @@ A.enablePush = async function(){
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') { A.pushState='denied'; A.err='Permissão de notificação negada. Ative nas configurações do navegador para receber alertas fora do app.'; render(); return; }
     await subscribePush();
-    A.msg='Alertas fora do app ativados neste aparelho. Você recebe pedido novo e SOS mesmo com o app fechado.';
+    A.msg=A.user&&A.user.role==='manager'?'Alertas da Gestora ativados: compra paga na lojinha vibra fora do app e tocar abre direto a compra.':'Alertas fora do app ativados neste aparelho. Você recebe pedido novo e SOS mesmo com o app fechado.';
   } catch(e){ A.err='Não foi possível ativar os alertas: ' + e.message; }
   render();
 };
@@ -4556,8 +4949,8 @@ A.testPush = async function(){
   render();
 };
 function pushBannerHtml(){
-  if (!A.user || A.user.role==='manager') return '';
-  if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas de emergência <b>sempre ativados</b> neste aparelho. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
+  if (!A.user) return '';
+  if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas fora do app <b>sempre ativados</b> neste aparelho${A.user.role==='manager'?' — compra paga na lojinha vibra e abre direto na compra':''}. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
   if (A.pushState==='denied') return `<div class="push-bar" style="background:#fde8e8;border:2px solid #c0392b;color:#7b1410;padding:12px;border-radius:12px;font-weight:600">🔕 <b>ATENÇÃO: notificações bloqueadas neste aparelho.</b> Sem isso você NÃO recebe ${A.user.role==='family'?'o SOS de emergência':'pedido novo'} com o app fechado. Abra as configurações do navegador → Notificações → permita para este site, depois feche e abra o CuidaGo de novo.</div>`;
   if (A.pushState==='unsupported') return `<div class="push-bar" style="background:#fff4d6;border:2px solid #d9a400;padding:12px;border-radius:12px">⚠️ ${/iPhone|iPad/i.test(navigator.userAgent) ? 'No iPhone: toque em Compartilhar → <b>Adicionar à Tela de Início</b> e abra o CuidaGo por lá para receber alertas com o app fechado.' : 'Este navegador não suporta alerta fora do app. Use o Chrome no Android para receber alertas com o app fechado.'}</div>`;
   return `<div class="push-bar">🔔 Alertas de emergência ativando automaticamente… quando o celular perguntar, toque em <b>Permitir</b>.</div>`;
@@ -4568,7 +4961,7 @@ function pushBannerHtml(){
    permissao inicial — nao existe ativar com zero permissao pelo link. */
 let autoPushTried = false;
 async function autoEnableAlerts(fromLogin){
-  if (!A.user || A.user.role==='manager' || !A.token) return;
+  if (!A.user || !A.token) return;
   if (!pushSupported()) { if (A.pushState!=='unsupported'){ A.pushState='unsupported'; render(); } return; }
   if (Notification.permission==='granted') {
     if (A.pushState!=='subscribed') { try { await subscribePush(); render(); } catch(e){} }
@@ -4608,11 +5001,30 @@ function handleDeepLink(){
     if (acomp) { A.pendingShareCode = acomp.trim().toUpperCase(); A.msg='Código de acompanhamento recebido: '+A.pendingShareCode+'. Entre como família e toque em Acompanhar.'; }
     const abrir = params.get('abrir');
     if (!abrir) { if (acomp) history.replaceState(null,'',location.pathname); return; }
+    A.pendingDeepLink = abrir;
     history.replaceState(null,'',location.pathname);
-    if (!A.user) return;
-    if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; }
-    else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; }
-    else if (abrir.startsWith('pedido:')) { const id=abrir.slice(7); if (id) { A.openOrder(id); return; } }
+  } catch(e){}
+}
+async function applyDeepLink(){
+  const abrir = A.pendingDeepLink;
+  if (!abrir || !A.user) return;
+  A.pendingDeepLink = '';
+  try {
+    if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; render(); }
+    else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; render(); }
+    else if (abrir.startsWith('pedido:')) { const id=abrir.slice(7); if (id) await A.openOrder(id); }
+    else if (abrir.startsWith('lojinha:')) {
+      A.highlightShopOrderId = abrir.slice(8);
+      A.screen='app'; A.tab='shop'; A.currentOrder=null; A.currentChat=null;
+      await reloadShop(); render();
+      setTimeout(()=>{ const el=document.getElementById('shop-order-'+A.highlightShopOrderId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80);
+    }
+    else if (abrir.startsWith('compra-lojinha:') && A.user.role==='manager') {
+      A.highlightShopOrderId = abrir.slice(15);
+      A.screen='app'; A.tab='finances'; A.currentOrder=null; A.currentChat=null;
+      await reloadFinances(); render();
+      setTimeout(()=>{ const el=document.getElementById('manager-shop-order-'+A.highlightShopOrderId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80);
+    }
   } catch(e){}
 }
 
@@ -4651,7 +5063,7 @@ A.render = render; // exposed for debugging / automated checks
     render();
     startPolling();
     // Dados da tela inicial atrás, sem travar: redesenha quando chegarem.
-    loadCommon().then(() => { if (!isEditing() && A.screen==='app') render(); }).catch(()=>{});
+    loadCommon().then(async () => { await applyDeepLink(); if (!isEditing() && A.screen==='app') render(); }).catch(()=>{});
     if (A.user.role === 'manager') refreshPayStatus();
   } else if (!A.user) {
     render();

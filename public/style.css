@@ -214,3 +214,24 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .monitor-marker.way{background:var(--blue)}.monitor-marker.stale{background:var(--amber)}
 .monitor-dest-icon{background:transparent;border:0;font-size:28px;text-shadow:0 2px 4px rgba(0,0,0,.35)}
 @media(max-width:380px){.monitor-filters{grid-template-columns:repeat(2,1fr)}.manager-map{height:330px}}
+
+/* Favorito/remedio/voz/lojinha/anuncios proprios (Bruno 2026-12-15) */
+.ads-rotator{display:flex;gap:12px;align-items:center;background:linear-gradient(135deg,#eef6ff,#fff);border:2px solid #93c5fd;border-radius:16px;padding:14px;margin:8px 0 4px;cursor:pointer;box-shadow:0 4px 16px rgba(11,94,215,.12)}
+.ads-rotator .ad-logo{width:58px;height:58px;flex:none;border-radius:14px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:28px}
+.ads-rotator .ad-main{flex:1;min-width:0}.ads-rotator h4{margin:0 0 3px;font-size:17px}.ads-rotator p{margin:0 0 5px;color:var(--muted);font-size:13px}
+.ads-rotator>button{border:0;border-radius:10px;padding:10px 12px;font-weight:800;color:#fff;cursor:pointer;flex:none}
+.ad-price s{color:var(--muted);font-size:13px}.ad-price b{color:var(--blue-dark);font-size:20px}
+.ad-dots{display:flex;justify-content:center;gap:6px;margin:5px 0 10px}.ad-dots button{width:9px;height:9px;border-radius:50%;border:0;background:#cbd5e1;padding:0;cursor:pointer}.ad-dots button.on{background:var(--blue);width:24px;border-radius:999px}
+.voice-help-fab{position:fixed;right:14px;bottom:92px;z-index:90;width:82px;height:82px;border-radius:50%;border:3px solid #fff;background:linear-gradient(145deg,#0b5ed7,#d62828);color:#fff;font-size:30px;font-weight:900;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.28);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer}
+.voice-help-fab span{font-size:12px;line-height:1.05}
+.voice-help-backdrop{position:fixed;inset:0;z-index:95;background:rgba(15,23,42,.62);display:flex;align-items:flex-end;justify-content:center;padding:12px}
+.voice-help-panel{position:relative;background:#fff;width:100%;max-width:480px;max-height:88vh;overflow:auto;border-radius:22px;padding:20px 16px 16px;box-shadow:0 18px 50px rgba(0,0,0,.35)}
+.voice-help-panel h2{margin:0 36px 6px 0}.voice-help-close{position:absolute;right:12px;top:10px;width:38px;height:38px;border-radius:50%;border:0;background:#eef2f7;font-size:26px;cursor:pointer}
+.voice-quick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.voice-quick button{border:1.5px solid #93c5fd;background:#eef6ff;color:var(--blue-dark);border-radius:12px;padding:11px 8px;font-weight:800;cursor:pointer}
+.voice-answer{background:#e3f5e9;border:2px solid #1a9e54;border-radius:14px;padding:14px;margin:12px 0;font-size:16px;line-height:1.45}
+.medication-row{display:flex;justify-content:space-between;gap:12px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:11px;margin:8px 0;background:#fff}
+.medication-row.due{border:2px solid #c0392b;background:#fde8e8}
+.product-icon{font-size:54px;text-align:center;background:#eef6ff;border-radius:14px;padding:18px;margin-bottom:8px}
+.compare-price{color:var(--muted);font-size:15px}
+.highlight-card{border:3px solid #f59e0b!important;box-shadow:0 0 0 4px rgba(245,158,11,.22)}
+@media(max-width:420px){.voice-help-fab{width:74px;height:74px;bottom:88px}.ads-rotator{align-items:flex-start}.ads-rotator>button{padding:9px 8px;font-size:13px}.voice-quick{grid-template-columns:1fr}}

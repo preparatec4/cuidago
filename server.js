@@ -136,11 +136,13 @@ async function sendPushToUsers(userIds, payload, opts) {
   } catch (e) { return { sent: 0, failed: 0 }; }
 }
 function pushNewOrder(order, onlyUserId) {
-  const preferredActive = order.preferredCaregiverId && order.preferredUntil && Date.now() < order.preferredUntil
+  const preferredActive = order.preferredCaregiverId && order.preferredStatus === 'waiting'
+    && order.preferredUntil && Date.now() < order.preferredUntil
     && !(order.refusedBy || []).includes(order.preferredCaregiverId);
   const targets = db.users
     .filter(u => u.role === 'caregiver' && u.online && !isBlocked(u)
       && !(order.refusedBy || []).includes(u.id)
+      && !caregiverShiftConflict(u.id, order)
       && (!preferredActive || u.id === order.preferredCaregiverId) && (!onlyUserId || u.id === onlyUserId))
     .map(u => u.id);
   order.dispatchLog = order.dispatchLog || [];
@@ -751,6 +753,7 @@ function markOrderPaid(order, via) {
   if (order.status === 'awaiting_payment') {
     order.status = 'pending';
     order.dispatchedAt = Date.now();
+    preparePreferredDispatch(order);
     db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento confirmado. Chamado liberado para os cuidadores.', kind: 'system', createdAt: Date.now() });
     return true;
   }
@@ -1041,19 +1044,17 @@ function seedData() {
       geofence: { radiusM: 300, minMinutes: 3 },
       // Lojinha PROPRIA da Prepara Tec (Bruno 2026-12-14): sem parceiro,
       // sem comissao. Nasce vazia/desativada ate ele cadastrar produtos.
-      shop: { enabled: false, activatedByManager: false,
+      shop: { enabled: true, activatedByManager: true,
         pickupAddress: 'Prepara Téc — Av. José Faria da Rocha, 6202, Sala 7, Eldorado, Contagem/MG',
         pickupEnabled: true, deliveryEnabled: true,
-        deliveryFee: 10, deliveryPerKm: 0, freeAbove: 150,
-        pickupLat: null, pickupLng: null },
+        deliveryFee: 10, deliveryPerKm: 1, freeAbove: 150,
+        pickupLat: null, pickupLng: null, catalogVersion: 'utensilios-idoso-2026-12-15' },
+      ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
+        schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
       delivery: { commissionOwnDeliveryPct: 10, commissionMotoPct: 18,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true },
     },
-    ads: [
-      { id: 'ad1', name: 'Farmácia Bem Cuidar', description: 'Medicamentos e produtos de cuidado com entrega rápida.', initials: 'FB', color: '#1d4ed8', buttonText: 'Ver ofertas' },
-      { id: 'ad2', name: 'Supermercado Bom Preço', description: 'Compras do mês com preços baixos perto de você.', initials: 'SB', color: '#dc2626', buttonText: 'Ver ofertas' },
-      { id: 'ad3', name: 'Sua empresa aqui', description: 'Anuncie no CuidaGo e alcance famílias da região.', initials: 'SE', color: '#64748b', buttonText: 'Anunciar' },
-    ],
+    ads: [], // anuncios sao gerados dos produtos proprios + escola opcional
     alerts: [],
     sessions: [], // {token, userId, createdAt}
     resetCodes: {}, // email -> {code, expiresAt} (nunca para a Gestora)
@@ -1063,13 +1064,41 @@ function seedData() {
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
-    tips: [], shopProducts: [], shopOrders: [], waitlist: [],
+    tips: [], shopProducts: defaultShopProducts(), shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
 }
 
+function defaultShopProducts() {
+  const base = Date.now();
+  const rows = [
+    ['fralda-g','Fralda geriátrica','G — pacote com 30',59.90,69.90,20,'grande',3,'🧷','Higiene','Promoção da lojinha'],
+    ['fralda-m','Fralda geriátrica','M — pacote com 30',54.90,64.90,20,'grande',3,'🧷','Higiene','Promoção da lojinha'],
+    ['lenco-umedecido','Lenço umedecido para adulto','Pacote com 80 unidades',19.90,24.90,50,'pequeno',0.6,'🧻','Higiene','Leve junto'],
+    ['protetor-colchao','Protetor de colchão impermeável','Casal',79.90,null,10,'pequeno',1,'🛏️','Conforto',''],
+    ['cadeira-banho','Cadeira de banho dobrável','Com apoio para os pés',289.90,329.90,5,'grande',8,'🪑','Mobilidade','Produto em destaque'],
+    ['andador','Andador articulado','Altura regulável',249.90,null,5,'grande',4,'🦯','Mobilidade',''],
+    ['bengala','Bengala regulável','Ponta de borracha antiderrapante',69.90,null,10,'pequeno',0.5,'🦯','Mobilidade',''],
+    ['termometro','Termômetro digital','Ponta flexível',24.90,null,30,'pequeno',0.1,'🌡️','Saúde em casa',''],
+    ['pressao','Aparelho de pressão digital','De braço, com braçadeira',149.90,179.90,10,'pequeno',0.8,'🩺','Saúde em casa','Promoção da lojinha'],
+    ['oximetro','Oxímetro de dedo','Mede saturação e pulso',89.90,null,10,'pequeno',0.2,'🫁','Saúde em casa',''],
+    ['luvas','Luvas descartáveis','Caixa com 100 unidades',34.90,null,30,'pequeno',0.5,'🧤','Higiene',''],
+    ['alcool','Álcool 70%','500 ml',12.90,null,40,'pequeno',0.5,'🧴','Higiene',''],
+    ['pomada','Pomada para prevenção de assaduras','90 g',29.90,null,25,'pequeno',0.2,'🧴','Pele',''],
+    ['copo','Copo com canudo e alças','Facilita beber sem derramar',24.90,null,20,'pequeno',0.3,'🥤','Alimentação',''],
+    ['barra-apoio','Barra de apoio para banheiro','40 cm',59.90,null,12,'pequeno',0.8,'🛁','Segurança',''],
+    ['almofada','Almofada antiescaras','Para cadeira ou cama',99.90,119.90,8,'pequeno',1,'💺','Conforto','Promoção da lojinha'],
+    ['meia-compressao','Meia de compressão','Par — consulte o tamanho',49.90,null,15,'pequeno',0.2,'🧦','Saúde em casa',''],
+    ['kit-higiene-bucal','Kit de higiene bucal','Escova macia e itens de cuidado',19.90,null,30,'pequeno',0.3,'🪥','Higiene',''],
+  ];
+  return rows.map((r,i)=>({ id:'prod-cuidago-'+r[0], slug:r[0], name:r[1], size:r[2], price:r[3],
+    compareAtPrice:r[4], stock:r[5], packageSize:r[6], weightKg:r[7], icon:r[8], category:r[9],
+    promoLabel:r[10], description:'Produto próprio da lojinha Prepara Téc para o cuidado do idoso em casa ou no hospital.',
+    photo:null, active:true, featured:i<6 || !!r[10], adEnabled:true,
+    createdAt:base+i*1000, updatedAt:base+i*1000 }));
+}
 let db = null;
 let writeQueue = Promise.resolve();
 let saveQueued = false;
@@ -1122,7 +1151,12 @@ function normalizeDb(parsed) {
     pickupEnabled: true, deliveryEnabled: true,
     deliveryFee: 10, deliveryPerKm: 0, freeAbove: 150, pickupLat: null, pickupLng: null,
     ...(out.settings.shop || {}) };
-  if (out.settings.shop.activatedByManager !== true) out.settings.shop.enabled = false;
+  out.settings.ads = { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
+    schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.',
+    ...(out.settings.ads || {}) };
+  // Bruno 2026-12-15: anuncio so de produto proprio em promocao e, se quiser,
+  // da escola. Farmacia/supermercado/outra empresa nao entra no rodizio.
+  out.ads = (Array.isArray(out.ads) ? out.ads : []).filter(ad => ad && ad.type === 'school');
   out.settings.delivery = { commissionOwnDeliveryPct: 10, commissionMotoPct: 18, errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, ...(out.settings.delivery || {}) };
   // Preco do carro na faixa Uber/99Pop (Bruno 2026-12-14): migra o padrao
   // antigo (min R$10, R$1,80/km) uma unica vez; depois vale o que a Gestora
@@ -1139,6 +1173,22 @@ function normalizeDb(parsed) {
     if (!pr.size) pr.size = '';
     if (!['pequeno','grande'].includes(pr.packageSize)) pr.packageSize = 'pequeno';
     if (typeof pr.weightKg !== 'number') pr.weightKg = 0;
+    if (!pr.category) pr.category = 'Cuidado do idoso';
+    if (!pr.icon) pr.icon = '🛒';
+    if (pr.adEnabled == null) pr.adEnabled = true;
+    if (pr.featured == null) pr.featured = !!pr.promoLabel;
+  }
+  // Bruno 2026-12-15: ativar a lojinha com utensilios de cuidado do idoso.
+  // Migracao unica: depois, a Gestora pode editar preco/estoque ou fechar.
+  if (out.settings.shop.catalogVersion !== 'utensilios-idoso-2026-12-15') {
+    out.settings.shop.enabled = true;
+    out.settings.shop.activatedByManager = true;
+    out.settings.shop.pickupEnabled = true;
+    out.settings.shop.deliveryEnabled = true;
+    if (!(Number(out.settings.shop.deliveryPerKm) > 0)) out.settings.shop.deliveryPerKm = 1;
+    const slugs = new Set(out.shopProducts.map(pr => pr.slug || pr.id));
+    for (const prod of defaultShopProducts()) if (!slugs.has(prod.slug) && !slugs.has(prod.id)) out.shopProducts.push(prod);
+    out.settings.shop.catalogVersion = 'utensilios-idoso-2026-12-15';
   }
   for (const pr of out.pharmacyProducts) {
     if (!['pequeno','grande'].includes(pr.packageSize)) pr.packageSize = 'pequeno';
@@ -1514,9 +1564,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-15';
+const TERMS_VERSION = '2026-12-15.2';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026.',
+  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026 (atualização 2).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -1530,12 +1580,16 @@ const TERMS_BY_ROLE = {
     '7. Você responde pelas informações do pedido (endereço, estado do idoso, remédios, alergias, cadeira de rodas, acompanhante) e pelas condições seguras do local. O cuidado em si é prestado pelo cuidador que aceita o plantão; a família deve conferir identidade, acompanhar os relatórios e comunicar qualquer problema pelo app/suporte.',
     '8. Idoso só viaja de CARRO, nunca de moto. Informe se ele usa cadeira de rodas, se precisa de ajuda para embarcar e se vai acompanhante/cuidador junto. Se escolher transporte de carro ou entrega de moto/carro, vale a cláusula 3: é serviço escolhido por você, conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro, sem excluir seus direitos legais.',
     '9. Na compra em loja/farmácia, quem responde pelo produto (qualidade, validade, embalagem, nota e informações) é a loja. Depois que o condutor coleta, a guarda da mercadoria é dele até a entrega com foto e nome de quem recebeu. Confira na entrega e avise pelo app se algo vier errado, quebrado ou faltando.',
+    '10. Cuidador favorito: se você pedir direto para um favorito, ele recebe primeiro depois do pagamento confirmado. Se ele já estiver em outro plantão no mesmo horário, recusar, estiver indisponível ou não responder em 30 minutos, o pedido passa automaticamente para outros cuidadores, sem novo pedido e sem pagar de novo. Isso não garante que o favorito aceitará.',
+    '11. Lembrete de remédio é opcional: você pode informar medicamento, dose, instruções e horário para o cuidador ser avisado e marcar como dado. Você responde por conferir nome, dose e horário com a receita/orientação do profissional de saúde. O lembrete ajuda a não esquecer, mas não substitui receita, conferência da embalagem nem atendimento de emergência (192).',
+    '12. Lojinha da Prepara Téc: retirar no local não tem taxa e pode ter dia/horário agendados no pedido; a confirmação do horário depende do pagamento confirmado e da separação do pedido. Na entrega, a taxa é calculada pela localidade/distância e mostrada antes do pagamento; confira endereço, produtos, taxa e total antes de pagar.',
   ].join('\n'),
   caregiver: TERMS_COMMON + '\n' + [
     'TERMOS DO CUIDADOR:',
     '7. Você responde pelo cuidado prestado: conduta, técnica, pontualidade, sigilo, respeito ao idoso, à família e aos bens da residência/hospital, e pelos seus documentos (certificado e atestado de bons antecedentes verdadeiros e atualizados). O CuidaGo não é seu empregador; você aceita os plantões que quiser.',
     '8. Transporte até o plantão é opcional e escolhido por você: ao aceitar um plantão, você pode chamar moto ou carro do CuidaGo, com preço mostrado antes, ou ir por conta própria. Se chamar, vale a cláusula 3: quem conduz é o motorista/motoqueiro; acidente de trânsito é responsabilidade do condutor/terceiros/seguro, e a empresa não se responsabiliza por conduzir veículo que ela não conduz — sem excluir direitos previstos em lei.',
     '9. Não compartilhe telefone da família nem combine plantão por fora para burlar a comissão. Em emergência, ligue 192 (SAMU), acione o SOS do app e avise a família.',
+    '10. Lembrete de remédio: quando a família cadastrar, o app avisa no horário informado. Confira medicamento, dose e instruções com a embalagem/receita disponível e marque como dado somente depois de administrar. Se houver dúvida, divergência ou reação do idoso, não administre por conta própria: fale com a família pelo app e, em emergência, ligue 192.',
   ].join('\n'),
   transport: TERMS_COMMON + '\n' + [
     'TERMOS DO MOTORISTA/MOTOQUEIRO:',
@@ -1586,6 +1640,195 @@ function shiftEndsAt(order){
   const startHour = order.shift==='night'?19:7;
   return Date.UTC(+m[1],+m[2]-1,+m[3],startHour+3+Number(order.duration||12),0,0);
 }
+
+// ---- Favorito com repasse automatico + lembrete de remedio opcional -----
+// Bruno 2026-12-15: favorito recebe primeiro DEPOIS do pagamento. Se ele
+// estiver em outro plantao no mesmo horario, recusar, estiver bloqueado ou
+// nao responder em 30 min, abre automaticamente para os outros cuidadores.
+// A familia nao precisa fazer outro pedido nem pagar de novo.
+function orderPlannedWindow(order) {
+  if (!order) return { startsAt: Date.now(), endsAt: Date.now() + 12 * 3600000 };
+  let startsAt = order.plannedStartsAt || null;
+  if (!startsAt) {
+    const startHour = order.shift === 'night' ? 19 : 7;
+    startsAt = spDateMs(order.date, startHour);
+  }
+  if (!startsAt) startsAt = order.createdAt || Date.now();
+  let endsAt = order.plannedEndsAt || shiftEndsAt(order);
+  if (order.status === 'in_progress' && order.endsAt) endsAt = Number(order.endsAt) || endsAt;
+  if (!(endsAt > startsAt)) endsAt = startsAt + Number(order.duration || 12) * 3600000;
+  return { startsAt, endsAt };
+}
+function caregiverShiftConflict(caregiverId, order) {
+  if (!caregiverId || !order || !db || !Array.isArray(db.orders)) return null;
+  const win = orderPlannedWindow(order);
+  return db.orders.find(o => o.id !== order.id && o.caregiverId === caregiverId
+    && ['accepted','arrived','in_progress'].includes(o.status)
+    && (() => { const w = orderPlannedWindow(o); return win.startsAt < w.endsAt && w.startsAt < win.endsAt; })()) || null;
+}
+function preferredCaregiverName(order) {
+  if (!order || !order.preferredCaregiverId) return null;
+  const cg = findUserById(order.preferredCaregiverId);
+  return (cg && cg.name) || order.preferredCaregiverName || 'seu cuidador favorito';
+}
+const PREFERRED_RELEASE_TEXT = {
+  busy: 'já está em outro plantão neste horário',
+  refused: 'não pôde aceitar este plantão',
+  timeout: 'não respondeu em 30 minutos',
+  unavailable: 'não está disponível agora',
+};
+function releasePreferredOrder(order, reason, dispatch) {
+  if (!order || order.status !== 'pending' || !order.preferredCaregiverId || order.preferredStatus === 'released') return false;
+  const name = preferredCaregiverName(order);
+  order.preferredStatus = 'released';
+  order.preferredReleasedAt = Date.now();
+  order.preferredReleaseReason = reason || 'unavailable';
+  order.preferredUntil = Date.now();
+  const why = PREFERRED_RELEASE_TEXT[order.preferredReleaseReason] || PREFERRED_RELEASE_TEXT.unavailable;
+  const text = '⭐ Seu favorito ' + name + ' ' + why + '. Não se preocupe: o pedido passou automaticamente para outros cuidadores disponíveis. Você não precisa fazer outro pedido nem pagar de novo.';
+  db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId,
+    fromUserId: 'manager', fromRole: 'manager', text, kind: 'preferred_released', createdAt: Date.now() });
+  sendPushToUsers([order.familyId], { title: 'Pedido passou para outros cuidadores',
+    body: name + ' ' + why + '. Já chamamos outros cuidadores — sem novo pedido e sem pagar de novo.',
+    tag: 'favorito-repasse-' + order.id, url: '/?abrir=pedido:' + order.id,
+    kind: 'preferred_released', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+  if (dispatch !== false) pushNewOrder(order);
+  return true;
+}
+function preparePreferredDispatch(order) {
+  if (!order || !order.preferredCaregiverId) { if (order) order.preferredStatus = null; return false; }
+  const cg = findUserById(order.preferredCaregiverId);
+  if (cg && cg.name) order.preferredCaregiverName = cg.name;
+  if ((order.refusedBy || []).includes(order.preferredCaregiverId)) return releasePreferredOrder(order, 'refused', false);
+  if (!cg || cg.role !== 'caregiver' || cg.deletedAt || isBlocked(cg)) return releasePreferredOrder(order, 'unavailable', false);
+  if (caregiverShiftConflict(cg.id, order)) return releasePreferredOrder(order, 'busy', false);
+  order.preferredStatus = 'waiting';
+  order.preferredReleasedAt = null;
+  order.preferredReleaseReason = null;
+  order.preferredUntil = Date.now() + 30 * 60000;
+  return false;
+}
+function processPreferredReleases(now) {
+  if (!db || !Array.isArray(db.orders)) return false;
+  let changed = false;
+  const at = now || Date.now();
+  for (const order of db.orders) {
+    if (order.status !== 'pending' || !order.preferredCaregiverId || order.preferredStatus !== 'waiting') continue;
+    const cg = findUserById(order.preferredCaregiverId);
+    let reason = null;
+    if ((order.refusedBy || []).includes(order.preferredCaregiverId)) reason = 'refused';
+    else if (!cg || cg.deletedAt || isBlocked(cg)) reason = 'unavailable';
+    else if (caregiverShiftConflict(cg.id, order)) reason = 'busy';
+    else if (order.preferredUntil && at >= order.preferredUntil) reason = 'timeout';
+    if (reason && releasePreferredOrder(order, reason, true)) changed = true;
+  }
+  return changed;
+}
+function spTimeMs(date, time) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(time || ''));
+  const base = spDateMs(date, 0);
+  if (!m || base == null) return null;
+  return base + (Number(m[1]) * 60 + Number(m[2])) * 60000;
+}
+function cleanMedicationTemplates(raw) {
+  if (raw == null) return { templates: [] };
+  if (!Array.isArray(raw)) return { error: 'Lembrete de remédio inválido.' };
+  if (raw.length > 12) return { error: 'No máximo 12 lembretes de remédio por plantão.' };
+  const templates = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const medication = String(item.medication || item.name || '').trim().slice(0, 120);
+    const dose = String(item.dose || '').trim().slice(0, 80);
+    const instructions = String(item.instructions || item.note || '').trim().slice(0, 300);
+    const time = String(item.time || '').trim();
+    if (!medication && !dose && !instructions && !time) continue;
+    if (!medication) return { error: 'No lembrete de remédio, escreva o nome do medicamento.' };
+    if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(time)) return { error: 'No lembrete de ' + medication + ', escolha o horário do remédio.' };
+    templates.push({ medication, dose, instructions, time });
+  }
+  return { templates };
+}
+function materializeMedicationReminders(raw, orderLike, familyId, opts) {
+  const clean = cleanMedicationTemplates(raw);
+  if (clean.error) return clean;
+  const win = orderPlannedWindow(orderLike);
+  const reminders = [];
+  for (const t of clean.templates) {
+    const dates = [orderLike.date, addDaysStr(orderLike.date, 1), addDaysStr(orderLike.date, -1)];
+    let scheduledAt = null;
+    for (const date of dates) {
+      const at = spTimeMs(date, t.time);
+      if (at != null && at >= win.startsAt - 60000 && at <= win.endsAt) { scheduledAt = at; break; }
+    }
+    if (scheduledAt == null) {
+      return { error: 'O horário ' + t.time + ' do remédio ' + t.medication + ' está fora deste plantão. Escolha um horário dentro do plantão.' };
+    }
+    if (opts && opts.requireFuture && scheduledAt < Date.now() - 5 * 60000) {
+      return { error: 'O horário ' + t.time + ' já passou. Escolha um horário que ainda vai chegar neste plantão.' };
+    }
+    reminders.push({ id: nextId('med'), medication: t.medication, dose: t.dose,
+      instructions: t.instructions, time: t.time, scheduledAt, status: 'scheduled',
+      createdBy: familyId || null, createdAt: Date.now(), alertedAt: null,
+      overdueAlertedAt: null, givenAt: null, givenBy: null, givenByName: null, note: '' });
+  }
+  return { reminders };
+}
+function medicationLabel(r) {
+  return [r.medication, r.dose].filter(Boolean).join(' — ') + (r.time ? ' às ' + r.time : '');
+}
+function processMedicationReminders(now) {
+  if (!db || !Array.isArray(db.orders)) return false;
+  let changed = false;
+  const at = now || Date.now();
+  for (const order of db.orders) {
+    if (!Array.isArray(order.medicationReminders) || !order.medicationReminders.length) continue;
+    for (const r of order.medicationReminders) {
+      if (['given','cancelled','missed'].includes(r.status)) continue;
+      if (order.status === 'cancelled' || order.status === 'no_caregiver') {
+        r.status = 'cancelled'; changed = true; continue;
+      }
+      if (order.status === 'completed') {
+        r.status = 'missed'; changed = true; continue;
+      }
+      if (!order.caregiverId || !['accepted','arrived','in_progress'].includes(order.status)) continue;
+      if (r.status === 'scheduled' && at >= r.scheduledAt) {
+        r.status = 'due'; r.alertedAt = at; changed = true;
+        const text = '💊 Hora do remédio: ' + medicationLabel(r) + (r.instructions ? '. ' + r.instructions : '') + '. Depois de dar, toque em “Marcar como dado” no plantão.';
+        db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.caregiverId,
+          fromUserId: 'manager', fromRole: 'manager', text, kind: 'medication', createdAt: at });
+        db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId,
+          fromUserId: 'manager', fromRole: 'manager',
+          text: '💊 Chegou o horário do remédio ' + medicationLabel(r) + '. O cuidador foi avisado no app e vai marcar quando der.',
+          kind: 'medication', createdAt: at });
+        sendPushToUsers([order.caregiverId], { title: '💊 Hora do remédio',
+          body: medicationLabel(r) + (r.instructions ? ' — ' + r.instructions : '') + '. Toque para abrir e marcar como dado.',
+          tag: 'remedio-' + r.id, url: '/?abrir=pedido:' + order.id, kind: 'medication', orderId: order.id },
+          { urgency: 'high', ttl: 86400 });
+      } else if (r.status === 'due' && !r.overdueAlertedAt && at >= r.scheduledAt + 15 * 60000) {
+        r.status = 'overdue'; r.overdueAlertedAt = at; changed = true;
+        const text = '⚠️ Remédio ainda não marcado como dado: ' + medicationLabel(r) + '. Confira e marque no plantão quando der.';
+        db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.caregiverId,
+          fromUserId: 'manager', fromRole: 'manager', text, kind: 'medication_overdue', createdAt: at });
+        db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId,
+          fromUserId: 'manager', fromRole: 'manager',
+          text: '⚠️ O remédio ' + medicationLabel(r) + ' ainda não foi marcado como dado pelo cuidador. Fale pelo chat do plantão se precisar.',
+          kind: 'medication_overdue', createdAt: at });
+        sendPushToUsers([order.caregiverId, order.familyId], { title: '⚠️ Remédio aguardando confirmação',
+          body: medicationLabel(r) + ' ainda não foi marcado como dado.',
+          tag: 'remedio-atraso-' + r.id, url: '/?abrir=pedido:' + order.id, kind: 'medication', orderId: order.id },
+          { urgency: 'high', ttl: 86400 });
+      }
+    }
+  }
+  return changed;
+}
+function processOrderAutomations() {
+  if (!db) return false;
+  const a = processPreferredReleases();
+  const b = processMedicationReminders();
+  return a || b;
+}
+
 async function requireNearAddress(order, lat, lng, actionLabel){
   if(!isFinite(lat)||!isFinite(lng)) return {error:'Ative o GPS e envie sua localização para '+actionLabel+'. Sem GPS não dá.'};
   if(order.lat==null||order.lng==null){
@@ -1930,6 +2173,12 @@ function orderView(order, viewer) {
     o.insurance = db.settings.insurance && db.settings.insurance.enabled
       ? { enabled: true, text: db.settings.insurance.text || '' } : { enabled: false, text: '' };
     o.readOnlyShare = !!(viewer.role === 'family' && order.familyId !== viewer.id && shareForOrder(order.id, viewer.id));
+    o.preferredCaregiverName = preferredCaregiverName(order);
+    o.preferredStatus = order.preferredStatus || (order.preferredCaregiverId ? (order.status === 'awaiting_payment' ? 'awaiting_payment' : 'waiting') : null);
+    const meds = Array.isArray(order.medicationReminders) ? order.medicationReminders : [];
+    o.medicationReminderCount = meds.filter(r => !['cancelled'].includes(r.status)).length;
+    const canSeeMeds = viewer.role === 'manager' || order.familyId === viewer.id || o.readOnlyShare || order.caregiverId === viewer.id;
+    o.medicationReminders = canSeeMeds ? meds : [];
     if (viewer.role === 'family') { delete o.split; delete o.houseObligation; const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
     if (viewer.role === 'caregiver' && order.status === 'pending' && order.caregiverId !== viewer.id) {
       // Antes de aceitar: bairro/cidade e bonus, sem endereco exato.
@@ -2187,7 +2436,10 @@ async function materializeRecurrences(familyId) {
         split: { caregiver: caregiverPay, manager: round2(listTotal - caregiverPay) },
         houseObligation: round2(Math.max(0, caregiverPay - listTotal)),
         preferredCaregiverId: rec.preferredCaregiverId || null,
-        preferredUntil: rec.preferredCaregiverId ? Date.now() + 30 * 60000 : null,
+        preferredCaregiverName: rec.preferredCaregiverName || null,
+        preferredStatus: rec.preferredCaregiverId ? 'awaiting_payment' : null,
+        preferredUntil: null, preferredReleasedAt: null, preferredReleaseReason: null,
+        medicationReminders: [],
         recurrenceId: rec.id, recurrenceKey: key,
         status: 'awaiting_payment', paymentExpiresAt: Date.now() + 7 * 86400000,
         dispatchedAt: null, paidAt: null, refundChoice: null,
@@ -2197,6 +2449,8 @@ async function materializeRecurrences(familyId) {
         refusedBy: [], vitals: [], report: null, ratings: {}, createdAt: Date.now(),
         reminderSentAt: null,
       };
+      const medMade = materializeMedicationReminders(rec.medicationReminderTemplates || [], order, rec.familyId);
+      order.medicationReminders = medMade.reminders || [];
       db.orders.push(order);
       if (creditApplied > 0) db.walletEntries.push({ id: nextId('w'), userId: rec.familyId, orderId: order.id, type: 'debit', amount: creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
       if (chargeAmount <= 0) { order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null }; markOrderPaid(order, 'credito'); }
@@ -2368,6 +2622,7 @@ function shopConfig() {
     freeAbove: Math.max(0, round2(Number(c.freeAbove != null ? c.freeAbove : 150) || 0)),
     pickupLat: c.pickupLat != null && isFinite(Number(c.pickupLat)) ? Number(c.pickupLat) : null,
     pickupLng: c.pickupLng != null && isFinite(Number(c.pickupLng)) ? Number(c.pickupLng) : null,
+    catalogVersion: c.catalogVersion || null,
   };
 }
 function shopReservedQty(productId, exceptOrderId) {
@@ -2390,9 +2645,34 @@ function shopProductView(prod, viewer) {
   out.stock = Math.max(0, Math.floor(Number(prod.stock) || 0));
   out.stockAvailable = shopStockAvailable(prod);
   out.size = prod.size || '';
+  out.category = prod.category || 'Cuidado do idoso';
+  out.icon = prod.icon || '🛒';
+  out.promoLabel = prod.promoLabel || '';
+  out.compareAtPrice = prod.compareAtPrice != null && Number(prod.compareAtPrice) > Number(prod.price) ? round2(prod.compareAtPrice) : null;
+  out.featured = !!prod.featured;
+  out.adEnabled = prod.adEnabled !== false;
   out.packageSize = cleanPackageSize(prod.packageSize);
   out.weightKg = cleanWeightKg(prod.weightKg);
   return out;
+}
+function publicAds() {
+  const cfg = shopConfig();
+  const products = cfg.enabled ? (db.shopProducts || [])
+    .filter(pr => pr.active && pr.adEnabled !== false && shopStockAvailable(pr) > 0)
+    .sort((a,b)=>((b.featured?1:0)-(a.featured?1:0)) || ((b.promoLabel?1:0)-(a.promoLabel?1:0)) || (b.createdAt-a.createdAt))
+    .slice(0, 12)
+    .map(pr => ({ id:'ad-prod-'+pr.id, type:'shop_product', productId:pr.id, name:pr.name,
+      description:[pr.size, pr.promoLabel || 'Produto próprio da Prepara Téc'].filter(Boolean).join(' · '),
+      price:round2(pr.price), compareAtPrice:pr.compareAtPrice != null && Number(pr.compareAtPrice)>Number(pr.price)?round2(pr.compareAtPrice):null,
+      promoLabel:pr.promoLabel || '', photo:pr.photo || null, icon:pr.icon || '🛒', category:pr.category || '',
+      initials:'PT', color:'#0b5ed7', buttonText:'Ver na lojinha', stockAvailable:shopStockAvailable(pr) })) : [];
+  const adCfg = (db.settings && db.settings.ads) || {};
+  if (adCfg.schoolEnabled !== false) {
+    products.push({ id:'ad-escola-preparatec', type:'school', name:adCfg.schoolTitle || 'Cursos Prepara Téc',
+      description:adCfg.schoolDescription || 'Cursos de cuidador de idosos e ciências mortuárias em Contagem.',
+      icon:'🎓', initials:'PT', color:'#b91c1c', buttonText:'Quero informações' });
+  }
+  return products;
 }
 function shopDeliveryFee(subtotal, fulfillment, lat, lng) {
   if (fulfillment !== 'delivery') return 0;
@@ -2428,8 +2708,50 @@ function shopNotify(order, text, title) {
     toUserId: order.userId, fromUserId: 'manager', fromRole: 'manager',
     text, kind: 'shop', createdAt: Date.now() });
   sendPushToUsers([order.userId], { title: title || '🛒 Lojinha CuidaGo', body: text,
-    tag: 'shop-' + order.id, url: '/', kind: 'shop', shopOrderId: order.id },
+    tag: 'shop-' + order.id, url: '/?abrir=lojinha:' + order.id, kind: 'shop', shopOrderId: order.id },
     { urgency: 'high', ttl: 86400 });
+}
+async function calculateShopDelivery(subtotal, address, vehicle) {
+  const cfg = shopConfig();
+  const pickupGeo = { street: cfg.pickupAddress, number: '', neighborhood: 'Eldorado', city: 'Contagem',
+    complement: '', lat: cfg.pickupLat, lng: cfg.pickupLng };
+  await ensureAddressGeo(pickupGeo);
+  if (pickupGeo.lat != null && pickupGeo.lng != null && db.settings && db.settings.shop) {
+    db.settings.shop.pickupLat = pickupGeo.lat;
+    db.settings.shop.pickupLng = pickupGeo.lng;
+  }
+  const dropoff = address ? { ...address } : null;
+  if (dropoff) await ensureAddressGeo(dropoff);
+  const distanceKm = deliveryDistanceKm(pickupGeo, dropoff);
+  const locality = [dropoff && dropoff.neighborhood, dropoff && dropoff.city].filter(Boolean).join(', ') || 'localidade informada';
+  let deliveryFee;
+  let estimated = distanceKm == null;
+  if (vehicle === 'moto' || vehicle === 'car') {
+    deliveryFee = deliveryFeeFor(distanceKm, vehicle);
+  } else if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove) {
+    deliveryFee = 0;
+  } else if (distanceKm != null) {
+    deliveryFee = round2(cfg.deliveryFee + cfg.deliveryPerKm * distanceKm);
+  } else {
+    const city = normTxt(dropoff && dropoff.city || '');
+    const extra = city.includes('contagem') ? 0 : (city.includes('belo horizonte') || city.includes('betim') ? 5 : 10);
+    deliveryFee = round2(cfg.deliveryFee + extra);
+  }
+  const note = deliveryFee === 0
+    ? 'Entrega da loja grátis neste pedido.'
+    : 'Taxa de entrega calculada pela localidade/distância (' + locality + (distanceKm != null ? ', cerca de ' + String(distanceKm).replace('.', ',') + ' km' : ', estimativa pela cidade') + ') e mostrada antes de pagar.';
+  return { deliveryFee, distanceKm, locality, estimated, note, pickupGeo, dropoffAddress: dropoff };
+}
+function cleanPickupSchedule(body) {
+  const date = String((body && (body.pickupDate || (body.pickupSchedule && body.pickupSchedule.date))) || '').trim();
+  const time = String((body && (body.pickupTime || (body.pickupSchedule && body.pickupSchedule.time))) || '').trim();
+  if (!date || !time) return { error: 'Para buscar na loja sem taxa, escolha o dia e o horário da retirada.' };
+  const scheduledAt = spTimeMs(date, time);
+  if (scheduledAt == null) return { error: 'Escolha um dia e horário válidos para buscar na loja.' };
+  if (scheduledAt < Date.now() - 15 * 60000) return { error: 'Esse horário de retirada já passou. Escolha um horário que ainda vai chegar.' };
+  if (scheduledAt > Date.now() + 60 * 86400000) return { error: 'Agende a retirada para no máximo 60 dias.' };
+  return { schedule: { date, time, scheduledAt,
+    label: date.split('-').reverse().join('/') + ' às ' + time } };
 }
 function expireShopOrders() {
   let changed = false;
@@ -2518,9 +2840,23 @@ function markShopOrderPaid(order, via) {
         : '✅ Pagamento confirmado! Seu pedido da lojinha foi recebido. Avisamos aqui quando estiver pronto para retirada em ' + shopConfig().pickupAddress + '.',
       '🛒 Pedido da lojinha pago');
     const managerIds = db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id);
-    sendPushToUsers(managerIds, { title: '🛒 Novo pedido pago na lojinha',
-      body: order.items.map(i => i.quantity + 'x ' + i.name).join(', ') + ' — ' + (order.fulfillment === 'delivery' ? 'entrega' : 'retirada') + '.',
-      tag: 'shop-manager-' + order.id, url: '/', kind: 'shop', shopOrderId: order.id },
+    const buyer = findUserById(order.userId);
+    const itemsTxt = order.items.map(i => i.quantity + 'x ' + i.name).join(', ');
+    const howTxt = order.fulfillment === 'delivery'
+      ? 'Entrega em ' + ([order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ') || 'endereço do pedido') + ' · taxa R$ ' + Number(order.deliveryFee || 0).toFixed(2).replace('.', ',')
+      : 'Retirada sem taxa' + (order.pickupSchedule ? ' agendada para ' + order.pickupSchedule.label : '');
+    const managerText = '🛒 COMPRA PAGA NA LOJINHA: ' + (buyer ? buyer.name : 'Cliente') + ' comprou ' + itemsTxt
+      + ' — total R$ ' + Number(order.total || 0).toFixed(2).replace('.', ',') + '. ' + howTxt + '. Toque para abrir a compra.';
+    for (const managerId of managerIds) {
+      db.messages.push({ id: nextId('m'), orderId: null, shopOrderId: order.id, toUserId: managerId,
+        fromUserId: order.userId, fromRole: order.role || 'family', text: managerText,
+        kind: 'shop_sale', createdAt: Date.now() });
+    }
+    sendPushToUsers(managerIds, { title: '🛒 Compra paga na lojinha!',
+      body: (buyer ? buyer.name + ' — ' : '') + itemsTxt + ' · R$ ' + Number(order.total || 0).toFixed(2).replace('.', ',') + '. ' + howTxt + '. Toque para abrir a compra.',
+      tag: 'shop-manager-' + order.id, url: '/?abrir=compra-lojinha:' + order.id,
+      kind: 'shop_sale', shopOrderId: order.id, requireInteraction: true,
+      vibrate: [500, 150, 500, 150, 900] },
       { urgency: 'high', ttl: 86400 });
     return true;
   }
@@ -3157,6 +3493,7 @@ function serveStatic(req, res, pathname, search) {
 async function handleApi(req, res, pathname, body) {
   const seg = pathname.split('/').filter(Boolean); // ['api', ...]
   const method = req.method;
+  if (processOrderAutomations()) await saveDb();
 
   const needAuth = () => {
     const u = authUser(req);
@@ -3716,6 +4053,7 @@ async function handleApi(req, res, pathname, body) {
         freeAbove: money(sh.freeAbove, cur.freeAbove),
         pickupLat: sh.pickupLat != null && sh.pickupLat !== '' && isFinite(Number(sh.pickupLat)) ? Number(sh.pickupLat) : cur.pickupLat,
         pickupLng: sh.pickupLng != null && sh.pickupLng !== '' && isFinite(Number(sh.pickupLng)) ? Number(sh.pickupLng) : cur.pickupLng,
+        catalogVersion: cur.catalogVersion || 'utensilios-idoso-2026-12-15',
       };
     }
     if (s.delivery && typeof s.delivery === 'object') {
@@ -3746,17 +4084,24 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, db.settings);
   }
-  if (method === 'GET' && pathname === '/api/ads') return sendJson(res, 200, db.ads, { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=300' });
+  if (method === 'GET' && pathname === '/api/ads') return sendJson(res, 200, publicAds(), { 'Cache-Control': 'public, max-age=30, stale-while-revalidate=300' });
   if (method === 'GET' && pathname === '/api/manager/ads') {
     const u = needRole(['manager']); if (!u) return;
-    return sendJson(res, 200, db.ads);
+    return sendJson(res, 200, { ads: publicAds(), config: db.settings.ads || {},
+      products: (db.shopProducts || []).map(pr => shopProductView(pr, u)).sort((a,b)=>b.createdAt-a.createdAt),
+      note: 'O rodízio mostra só produtos próprios da lojinha em promoção/destaque. O anúncio da escola é opcional. Farmácia ou empresa de terceiros não entra.' });
   }
   if (method === 'PUT' && pathname === '/api/manager/ads') {
     const u = needRole(['manager']); if (!u) return;
-    if (!Array.isArray(body)) return sendErr(res, 400, 'lista de anúncios inválida');
-    db.ads = body;
+    const cfg = Array.isArray(body) ? {} : (body || {});
+    db.settings.ads = {
+      schoolEnabled: cfg.schoolEnabled !== false,
+      schoolTitle: String(cfg.schoolTitle || 'Cursos Prepara Téc').slice(0, 120),
+      schoolDescription: String(cfg.schoolDescription || 'Cursos de cuidador de idosos e ciências mortuárias em Contagem.').slice(0, 300),
+    };
+    db.ads = [];
     await saveDb();
-    return sendJson(res, 200, db.ads);
+    return sendJson(res, 200, { ads: publicAds(), config: db.settings.ads });
   }
   if (method === 'GET' && pathname === '/api/alerts') {
     const u = needRole(['caregiver']); if (!u) return;
@@ -4099,12 +4444,22 @@ async function handleApi(req, res, pathname, body) {
     if (Number(b.duration) === 24 && b.h24Mode !== 'scheduled') return sendErr(res, 400, 'Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, use o 24h agendado começando às 7h.');
     if (!b.address || !b.address.street || !b.address.city) return sendErr(res, 400, 'Preencha o endereço do plantão recorrente.');
     if (b.place === 'home' && !['independente','semi','dependente'].includes(b.level)) return sendErr(res, 400, 'Escolha o nível de dependência.');
+    const medClean = cleanMedicationTemplates(b.medicationReminders);
+    if (medClean.error) return sendErr(res, 400, medClean.error);
+    const medCheck = materializeMedicationReminders(medClean.templates,
+      { date: b.startDate || saoPauloParts(nowMs()).date, duration: Number(b.duration), shift: shiftNorm,
+        plannedStartsAt: Number(b.duration) === 24 ? spDateMs(b.startDate || saoPauloParts(nowMs()).date, 7) : null,
+        plannedEndsAt: Number(b.duration) === 24 ? spDateMs(b.startDate || saoPauloParts(nowMs()).date, 7) + 24 * 3600000 : null }, u.id);
+    if (medCheck.error) return sendErr(res, 400, medCheck.error);
+    const preferredCg = b.preferredCaregiverId ? findUserById(b.preferredCaregiverId) : null;
     const rec = { id: nextId('rec'), familyId: u.id, active: true, weekdays,
       startDate: b.startDate || saoPauloParts(nowMs()).date, endDate: b.endDate || null,
       place: b.place, duration: Number(b.duration), shift: shiftNorm, level: b.place === 'home' ? b.level : null,
       address: b.address, hospital: b.hospital || null, elder: b.elder || {},
       arrivalTime: b.arrivalTime || null, paymentMethod: ['pix','card'].includes(b.paymentMethod) ? b.paymentMethod : 'pix',
       preferredCaregiverId: b.preferredCaregiverId || null,
+      preferredCaregiverName: preferredCg ? preferredCg.name : null,
+      medicationReminderTemplates: medClean.templates,
       lat: isFinite(Number(b.lat)) && b.lat != null ? Number(b.lat) : null,
       lng: isFinite(Number(b.lng)) && b.lng != null ? Number(b.lng) : null,
       createdAt: Date.now() };
@@ -4357,6 +4712,17 @@ async function handleApi(req, res, pathname, body) {
     for (const o of list) if (o.status === 'awaiting_payment') await refreshShopPaymentStatus(o);
     return sendJson(res, 200, list.sort((a,b)=>b.createdAt-a.createdAt).map(o => shopOrderView(o, u)));
   }
+  if (method === 'POST' && pathname === '/api/shop/delivery-quote') {
+    const u = needRole(['family','caregiver','manager']); if (!u) return;
+    const b = body || {};
+    const address = cleanAddress(b.address);
+    if (!address) return sendErr(res, 400, 'Informe rua e cidade para calcular a entrega pela distância.');
+    const vehicle = ['loja','moto','car'].includes(b.deliveryVehicle) ? b.deliveryVehicle : 'loja';
+    const subtotal = Math.max(0, round2(Number(b.subtotal) || 0));
+    const quote = await calculateShopDelivery(subtotal, address, vehicle);
+    return sendJson(res, 200, { deliveryFee: quote.deliveryFee, distanceKm: quote.distanceKm,
+      locality: quote.locality, estimated: quote.estimated, note: quote.note, vehicle });
+  }
   if (method === 'POST' && pathname === '/api/shop/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
     if (expireShopOrders()) await saveDb();
@@ -4405,18 +4771,19 @@ async function handleApi(req, res, pathname, body) {
     const suggestion = packageSuggestion(items);
     const deliveryVehicle = fulfillment === 'delivery'
       ? (['moto','car'].includes(b.deliveryVehicle) ? b.deliveryVehicle : 'loja') : null;
-    let pickupGeo = null, distanceKm = null, deliveryFee;
-    if (deliveryVehicle === 'moto' || deliveryVehicle === 'car') {
-      // Corrida CuidaGo: taxa pela distancia loja -> cliente (sem frete gratis,
-      // porque o motoqueiro/motorista precisa receber). Produto sem comissao.
-      pickupGeo = { street: cfg.pickupAddress, number: '', neighborhood: '', city: 'Contagem', complement: '',
-        lat: cfg.pickupLat, lng: cfg.pickupLng };
-      await ensureAddressGeo(pickupGeo);
-      await ensureAddressGeo(address);
-      distanceKm = deliveryDistanceKm(pickupGeo, address);
-      deliveryFee = deliveryFeeFor(distanceKm, deliveryVehicle);
-    } else {
-      deliveryFee = shopDeliveryFee(subtotal, fulfillment, address && address.lat, address && address.lng);
+    let pickupSchedule = null;
+    if (fulfillment === 'pickup') {
+      const cleanSchedule = cleanPickupSchedule(b);
+      if (cleanSchedule.error) return sendErr(res, 400, cleanSchedule.error);
+      pickupSchedule = cleanSchedule.schedule;
+    }
+    let pickupGeo = null, distanceKm = null, deliveryFee = 0, deliveryQuote = null;
+    if (fulfillment === 'delivery') {
+      deliveryQuote = await calculateShopDelivery(subtotal, address, deliveryVehicle);
+      pickupGeo = deliveryQuote.pickupGeo;
+      distanceKm = deliveryQuote.distanceKm;
+      deliveryFee = deliveryQuote.deliveryFee;
+      if (deliveryQuote.dropoffAddress) address = deliveryQuote.dropoffAddress;
     }
     const total = round2(subtotal + deliveryFee);
     const orderId = nextId('shopord');
@@ -4424,6 +4791,11 @@ async function handleApi(req, res, pathname, body) {
     const order = { id: orderId, userId: u.id, role: u.role, items,
       subtotal, deliveryFee, freeDelivery: fulfillment === 'delivery' && deliveryFee === 0,
       deliveryVehicle, distanceKm, pickupGeo,
+      deliveryLocality: deliveryQuote ? deliveryQuote.locality : null,
+      deliveryFeeNote: deliveryQuote ? deliveryQuote.note : null,
+      deliveryEstimated: deliveryQuote ? deliveryQuote.estimated : false,
+      pickupSchedule, pickupDate: pickupSchedule ? pickupSchedule.date : null,
+      pickupTime: pickupSchedule ? pickupSchedule.time : null,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       total, creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
@@ -4535,6 +4907,10 @@ async function handleApi(req, res, pathname, body) {
     }
     const prod = { id: nextId('prod'), name, size, packageSize: cleanPackageSize(b.packageSize), weightKg: cleanWeightKg(b.weightKg), price, stock,
       photo: photo || null, description: String(b.description || '').slice(0, 600),
+      category: String(b.category || 'Cuidado do idoso').slice(0, 80), icon: String(b.icon || '🛒').slice(0, 8),
+      promoLabel: String(b.promoLabel || '').slice(0, 80),
+      compareAtPrice: Number(b.compareAtPrice) > price ? round2(Number(b.compareAtPrice)) : null,
+      featured: !!b.featured, adEnabled: b.adEnabled !== false,
       active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
     db.shopProducts.push(prod);
     // Cadastrar produto ativo e a acao explicita da Gestora que abre a loja.
@@ -4563,6 +4939,12 @@ async function handleApi(req, res, pathname, body) {
         if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
         prod.photo = photo || null;
       }
+      if (b.category != null) prod.category = String(b.category || 'Cuidado do idoso').slice(0, 80);
+      if (b.icon != null) prod.icon = String(b.icon || '🛒').slice(0, 8);
+      if (b.promoLabel != null) prod.promoLabel = String(b.promoLabel || '').slice(0, 80);
+      if (b.compareAtPrice != null) prod.compareAtPrice = Number(b.compareAtPrice) > prod.price ? round2(Number(b.compareAtPrice)) : null;
+      if (b.featured != null) prod.featured = !!b.featured;
+      if (b.adEnabled != null) prod.adEnabled = !!b.adEnabled;
       if (b.active != null) prod.active = !!b.active;
       if (/home\s*care/i.test(prod.name + ' ' + (prod.description || ''))) return sendErr(res, 400, 'Produto/serviço de home care concorrente não entra na lojinha.');
       if (prod.active) { db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
@@ -5311,7 +5693,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, saveAddress, saveElder } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, medicationReminders, saveAddress, saveElder } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
@@ -5406,6 +5788,8 @@ async function handleApi(req, res, pathname, body) {
       if (!u.favoriteCaregiverIds.includes(cg.id)) return sendErr(res, 403, 'Favorite este cuidador antes de pedir direto para ele.');
       preferred = cg;
     }
+    const medClean = cleanMedicationTemplates(medicationReminders);
+    if (medClean.error) return sendErr(res, 400, medClean.error);
     if (saveAddress && addr && addr.street) {
       const exists = u.savedAddresses.some(a => a.street === addr.street && a.number === addr.number && a.city === addr.city);
       if (!exists) u.savedAddresses.push({ label: place === 'hospital' ? 'Hospital' : 'Casa', street: addr.street, number: addr.number || '', neighborhood: addr.neighborhood || '', city: addr.city });
@@ -5432,7 +5816,10 @@ async function handleApi(req, res, pathname, body) {
       voucherId: voucher ? voucher.id : null, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
       houseObligation: round2(Math.max(0, caregiverShare - total)),
       preferredCaregiverId: preferred ? preferred.id : null,
-      preferredUntil: preferred ? Date.now() + 30 * 60000 : null,
+      preferredCaregiverName: preferred ? preferred.name : null,
+      preferredStatus: preferred ? 'awaiting_payment' : null,
+      preferredUntil: null, preferredReleasedAt: null, preferredReleaseReason: null,
+      medicationReminders: [],
       total, creditApplied, chargeAmount, refundableAmount: total,
       split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
       status: 'awaiting_payment',
@@ -5444,6 +5831,9 @@ async function handleApi(req, res, pathname, body) {
       paymentMethod, refusedBy: [], vitals: [], report: null,
       ratings: {}, createdAt: Date.now(),
     };
+    const medMade = materializeMedicationReminders(medClean.templates, order, u.id);
+    if (medMade.error) return sendErr(res, 400, medMade.error);
+    order.medicationReminders = medMade.reminders;
     db.orders.push(order);
     if (coupon) coupon.usedCount = (coupon.usedCount || 0) + 1;
     if (voucher) { voucher.status = 'used'; voucher.usedOrderId = order.id; voucher.usedAt = Date.now(); }
@@ -5485,12 +5875,13 @@ async function handleApi(req, res, pathname, body) {
     if (expireOrders()) await saveDb();
     for (const o of db.orders.filter(x => x.status === 'awaiting_payment')) await refreshPaymentStatus(o);
     const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id)
-      && !(o.preferredCaregiverId && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id));
+      && !caregiverShiftConflict(u.id, o)
+      && !(o.preferredCaregiverId && o.preferredStatus === 'waiting' && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id));
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share-revoke|share|favorite|tip|tip-check))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share-revoke|share|favorite|tip|tip-check|medication-reminders|medication-given|medication-cancel))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -5531,6 +5922,58 @@ async function handleApi(req, res, pathname, body) {
       share.revokedAt = Date.now();
       await saveDb();
       return sendJson(res, 200, { ok: true, order: orderView(order, u), note: 'Código revogado. Quem tinha esse código não acompanha mais este plantão.' });
+    }
+    if (method === 'POST' && action === 'medication-reminders') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família deste plantão pode cadastrar lembrete de remédio.');
+      if (['completed','cancelled','no_caregiver'].includes(order.status)) return sendErr(res, 409, 'Este plantão já terminou. O lembrete é para plantão que ainda vai acontecer ou está acontecendo.');
+      const raw = body && body.reminder ? [body.reminder] : (body && body.medicationReminders);
+      const made = materializeMedicationReminders(raw, order, u.id, { requireFuture: true });
+      if (made.error) return sendErr(res, 400, made.error);
+      if (!made.reminders.length) return sendErr(res, 400, 'Escreva o medicamento e o horário do lembrete.');
+      order.medicationReminders = [...(order.medicationReminders || []), ...made.reminders];
+      if (order.caregiverId) {
+        for (const r of made.reminders) {
+          db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.caregiverId,
+            fromUserId: u.id, fromRole: 'family',
+            text: '💊 Novo lembrete de remédio da família: ' + medicationLabel(r) + (r.instructions ? '. ' + r.instructions : '') + '. O app avisa no horário.',
+            kind: 'medication', createdAt: Date.now() });
+        }
+      }
+      processMedicationReminders();
+      await saveDb();
+      return sendJson(res, 201, { order: orderView(order, u), reminders: made.reminders,
+        note: 'Lembrete salvo. O cuidador será avisado no horário e marca como dado no app.' });
+    }
+    if (method === 'POST' && action === 'medication-cancel') {
+      const u = needRole(['family']); if (!u) return;
+      if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família deste plantão pode cancelar o lembrete.');
+      const r = (order.medicationReminders || []).find(x => x.id === (body && body.reminderId));
+      if (!r) return sendErr(res, 404, 'Lembrete de remédio não encontrado.');
+      if (r.status === 'given') return sendErr(res, 409, 'Este remédio já foi marcado como dado.');
+      r.status = 'cancelled'; r.cancelledAt = Date.now(); r.cancelledBy = u.id;
+      await saveDb();
+      return sendJson(res, 200, { order: orderView(order, u), note: 'Lembrete cancelado.' });
+    }
+    if (method === 'POST' && action === 'medication-given') {
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'Só o cuidador deste plantão pode marcar o remédio como dado.');
+      if (!['arrived','in_progress'].includes(order.status)) return sendErr(res, 409, 'Marque como dado depois de chegar ao local do cuidado.');
+      const r = (order.medicationReminders || []).find(x => x.id === (body && body.reminderId));
+      if (!r) return sendErr(res, 404, 'Lembrete de remédio não encontrado.');
+      if (r.status === 'given') return sendJson(res, 200, { order: orderView(order, u), note: 'Este remédio já estava marcado como dado.' });
+      if (r.status === 'cancelled') return sendErr(res, 409, 'Este lembrete foi cancelado pela família.');
+      r.status = 'given'; r.givenAt = Date.now(); r.givenBy = u.id; r.givenByName = u.name;
+      r.note = String((body && body.note) || '').slice(0, 300);
+      const text = '✅ Remédio marcado como dado: ' + medicationLabel(r) + ' — confirmado por ' + (u.name || 'cuidador(a)') + ' no app.';
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId,
+        fromUserId: u.id, fromRole: 'caregiver', text, kind: 'medication_given', createdAt: Date.now() });
+      sendPushToUsers([order.familyId], { title: '✅ Remédio dado',
+        body: medicationLabel(r) + ' foi marcado como dado pelo cuidador.',
+        tag: 'remedio-dado-' + r.id, url: '/?abrir=pedido:' + order.id, kind: 'medication', orderId: order.id },
+        { urgency: 'high', ttl: 86400 });
+      await saveDb();
+      return sendJson(res, 200, { order: orderView(order, u), note: 'Remédio marcado como dado. A família foi avisada.' });
     }
     if (method === 'POST' && action === 'favorite') {
       const u = needRole(['family']); if (!u) return;
@@ -5722,12 +6165,16 @@ async function handleApi(req, res, pathname, body) {
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
       if (!(order.payment && order.payment.status === 'paid')) return sendErr(res, 409, 'Este chamado ainda não foi pago pela família.');
-      if (order.preferredCaregiverId && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
-        return sendErr(res, 403, 'Este pedido foi direto para o cuidador favorito da família. Se ele recusar ou o prazo passar, abre para todos.');
+      if (order.preferredCaregiverId && order.preferredStatus === 'waiting' && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
+        return sendErr(res, 403, 'Este pedido foi direto para o cuidador favorito da família. Se ele estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para os outros.');
+      }
+      if (caregiverShiftConflict(u.id, order)) {
+        return sendErr(res, 409, 'Você já tem um plantão aceito neste mesmo horário. Este pedido vai para outro cuidador disponível.');
       }
       order.status = 'accepted';
       order.caregiverId = u.id;
       order.acceptedAt = Date.now();
+      if (order.preferredCaregiverId === u.id) order.preferredStatus = 'accepted';
       await saveDb();
       sendPushToUsers([order.familyId], {
         title: 'Cuidador a caminho',
@@ -5739,12 +6186,12 @@ async function handleApi(req, res, pathname, body) {
 
     if (method === 'POST' && action === 'refuse') {
       const u = needRole(['caregiver']); if (!u) return;
+      order.refusedBy = order.refusedBy || [];
       if (!order.refusedBy.includes(u.id)) order.refusedBy.push(u.id);
       const wasPreferred = order.preferredCaregiverId === u.id;
-      if (wasPreferred) order.preferredUntil = Date.now();
+      if (wasPreferred && order.status === 'pending') releasePreferredOrder(order, 'refused', true);
       await saveDb();
-      if (wasPreferred && order.status === 'pending') pushNewOrder(order);
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, preferredReleased: wasPreferred && order.preferredStatus === 'released' });
     }
 
     if (method === 'POST' && action === 'location') {
@@ -5859,6 +6306,12 @@ async function handleApi(req, res, pathname, body) {
           startedAtReal: null, endsAt: null, completedAt: null,
           endedEarly: false, earlyEndReason: null,
           paymentMethod: order.paymentMethod, refusedBy: [order.caregiverId], vitals: [], report: null,
+          preferredCaregiverId: null, preferredCaregiverName: null, preferredStatus: null, preferredUntil: null,
+          medicationReminders: (order.medicationReminders || [])
+            .filter(r => !['given','cancelled','missed'].includes(r.status))
+            .map(r => ({ ...r, id: nextId('med'), status: r.scheduledAt <= now ? 'due' : 'scheduled',
+              alertedAt: r.scheduledAt <= now ? now : null, overdueAlertedAt: null,
+              givenAt: null, givenBy: null, givenByName: null })),
           listTotal: order.listTotal || order.total, discountAmount: order.discountAmount || 0,
           voucherId: order.voucherId || null, bonusAmount: order.bonusAmount || 0, bonusApplied: order.bonusApplied || [],
           houseObligation: order.houseObligation || 0,
@@ -6403,6 +6856,7 @@ initDb()
     ensureAutomaticAnticipation(true).then(cfg => { ensureAsaasWebhookEvents(true).catch(() => {});
       if (cfg) console.log('Antecipacao automatica Asaas:', cfg.enabled ? 'LIGADA' : 'nao ligou: ' + cfg.error);
     }).catch(() => {});
+    setInterval(() => { try { if (processOrderAutomations()) saveDb(); } catch(e){} }, 30000);
     server.listen(PORT, () => {
       console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);
     });
