@@ -284,9 +284,9 @@ function setTabbar(){
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
-    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : [['monitoring','Monitorar','◎'],['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
@@ -1708,6 +1708,7 @@ function viewDeliveryCaregiver(){
   return h;
 }
 function viewCourier(){
+  if (A.tab==='tutorial') return viewTutorialMotorista();
   const d = A.delivery || { available:[], myOrders:[], approvalStatus:'pending', online:false };
   const isDriver=A.user.role==='driver';
   if (A.tab==='wallet') return viewWalletGeneric(isDriver?'Motorista':'Motoqueiro');
@@ -2766,10 +2767,15 @@ A.submitOrder = async function(){
     orderError(e.message || 'Não foi possível enviar o pedido. Confira os dados e tente de novo.');
   }
 };
+function tutorialVideoHtml(file, poster, label){
+  // Player leve: só baixa metadados/capa; o vídeo (versionado) fica em cache
+  // do navegador depois da primeira vez e toca por partes (Range).
+  return `<video class="tutorial-video" controls playsinline preload="metadata" poster="${poster}?v=20261215-tutorial-1" src="${file}?v=20261215-tutorial-1" aria-label="${label}"></video>`;
+}
 function viewTutorial(){
-  return `<h1>Tutorial — como pedir cuidador</h1>${banner()}
-  <video class="tutorial-video" controls playsinline preload="metadata" poster="tutorial-poster.jpg" src="tutorial-familia.mp4"></video>
-  <p class="small muted">Vídeo de 2 minutos mostrando como funciona para a família.</p>
+  return `<h1>Tutorial do cliente</h1>${banner()}
+  ${tutorialVideoHtml('tutorial-cliente.mp4','tutorial-cliente-poster.jpg','Vídeo tutorial do cliente')}
+  <p class="small muted">Vídeo só para cliente/família: cadastro, pedir plantão, endereço, pagamento Pix/cartão salvo, favorito, remédio, lojinha e transporte.</p>
   <h2>Passo a passo</h2>
   <div class="card">
     <p><b>1.</b> Toque em <b>Pedir cuidador</b> aqui embaixo.</p>
@@ -2794,6 +2800,34 @@ function viewTutorial(){
     <p>💬 Toda conversa com a cuidadora passa pelo app, na aba <b>Mensagens</b> — não compartilhamos telefone de ninguém.</p>
   </div>
   <button class="btn btn-red" onclick="A.goTab('order')">Pedir cuidador agora</button>`;
+}
+
+function viewTutorialCuidador(){
+  return `<h1>Tutorial do cuidador</h1>${banner()}
+  ${tutorialVideoHtml('tutorial-cuidador.mp4','tutorial-cuidador-poster.jpg','Vídeo tutorial do cuidador')}
+  <p class="small muted">Vídeo só para cuidador: cadastro com certificado e atestado, ficar online, aceitar plantão, SAMU 192, SOS Família, transporte até o plantão, entrega, lojinha e agenda.</p>
+  <div class="card">
+    <p><b>1.</b> Cadastre-se com foto do rosto, certificado e atestado de bons antecedentes.</p>
+    <p><b>2.</b> Ative <b>Receber pedidos</b> e permita a localização.</p>
+    <p><b>3.</b> Confira local, horário e quanto você recebe. Antes de aceitar, veja se foi <b>Pix</b> ou <b>cartão</b>.</p>
+    <p><b>4.</b> Ao aceitar, <b>SAMU 192</b> e <b>SOS Família</b> ficam lado a lado. O SOS é liberado durante todo o plantão, mesmo fora da casa.</p>
+    <p><b>5.</b> Precisando, chame moto ou carro na aba <b>Entrega</b>: o destino já é o local do cuidado.</p>
+    <p><b>6.</b> Pix cai imediato no fim do plantão; cartão em até 2 dias úteis. Prime é opcional.</p>
+  </div>
+  <button class="btn btn-green" onclick="A.goTab('home')">Ir para receber pedidos</button>`;
+}
+function viewTutorialMotorista(){
+  return `<h1>Tutorial do motorista / motoqueiro</h1>${banner()}
+  ${tutorialVideoHtml('tutorial-motorista.mp4','tutorial-motorista-poster.jpg','Vídeo tutorial do motorista e motoqueiro')}
+  <p class="small muted">Vídeo só para motorista/motoqueiro: cadastro moto/carro, CNH, placa, atestado de bons antecedentes, ficar online, corridas, carteira e saque.</p>
+  <div class="card">
+    <p><b>1.</b> Escolha moto, carro ou os dois. Informe CNH, cidade e placa.</p>
+    <p><b>2.</b> Envie foto do rosto e atestado de bons antecedentes — sem atestado não fica online.</p>
+    <p><b>3.</b> Ative <b>Receber corridas</b> e permita a localização.</p>
+    <p><b>4.</b> Idoso só vai de <b>carro</b>, nunca de moto.</p>
+    <p><b>5.</b> Pix cai imediato no fim da corrida; cartão em até 2 dias úteis. Saque pela aba Carteira.</p>
+  </div>
+  <button class="btn btn-green" onclick="A.goTab('home')">Ir para as corridas</button>`;
 }
 function viewFamilyReports(){
   const done = A.mine.filter(o=>o.status==='completed');
@@ -2879,6 +2913,7 @@ function certBannerHtml(){
   return `<div class="cert-banner ok">✅ Documentos enviados — você já pode ficar online e receber pedidos. A Gestora confere os documentos depois, sem travar seu cadastro.</div>` + backgroundWarning;
 }
 function viewCaregiver(){
+  if (A.tab==='tutorial') return viewTutorialCuidador();
   if (A.tab==='delivery') return viewDeliveryCaregiver();
   if (A.tab==='shop') return viewShop();
   if (A.tab==='agenda') return viewCaregiverAgenda();

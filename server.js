@@ -3457,7 +3457,7 @@ function serveStatic(req, res, pathname, search) {
   try { entry = staticEntry(file); } catch (e) { return sendErr(res, 404, 'not found'); }
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
-  if (versioned && (rel === 'app.js' || rel === 'style.css')) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+  if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
   else if (rel === 'index.html' || rel === 'sw.js') headers['Cache-Control'] = 'no-cache';
   else headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
