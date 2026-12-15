@@ -298,6 +298,7 @@ async function refreshPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
     if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
       const dispatch = markOrderPaid(order, 'polling');
       await saveDb();
@@ -1479,7 +1480,7 @@ async function refreshTipStatus(tip, force) {
   if (!force && tip.lastCheckedAt && Date.now() - tip.lastCheckedAt < 10000) return false;
   tip.lastCheckedAt = Date.now();
   try {
-    const pay = await asaasRequest('GET', '/payments/' + tip.chargeId);
+    const pay = await asaasRequest('GET', '/payments/' + tip.chargeId); tip.asaasStatus = pay.status || null;
     if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
       tip.status = 'paid'; tip.paidAt = Date.now();
       await creditTipIfPaid(tip);
@@ -1775,6 +1776,7 @@ async function refreshShopPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
     if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
       markShopOrderPaid(order, 'polling');
       await saveDb();
@@ -2107,6 +2109,7 @@ async function refreshDeliveryPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
     if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
       markDeliveryOrderPaid(order, 'polling');
       await saveDb();
@@ -2507,6 +2510,8 @@ async function handleApi(req, res, pathname, body) {
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
+      if (order.payment) { order.payment.asaasStatus = pay.status || order.payment.asaasStatus || null; order.payment.lastWebhookEvent = event || null; order.payment.lastWebhookAt = Date.now(); }
+      if (event === 'PAYMENT_APPROVED_BY_RISK_ANALYSIS') { await refreshPaymentStatus(order, true); await saveDb(); return sendJson(res, 200, { ok: true }); }
       if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
         const dispatch = markOrderPaid(order, 'webhook');
         await saveDb();
@@ -4470,6 +4475,7 @@ async function handleApi(req, res, pathname, body) {
       if (order.familyId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (expireOrders()) await saveDb();
       await refreshPaymentStatus(order, true);
+      await saveDb();
       return sendJson(res, 200, orderView(order, u));
     }
     if (method === 'POST' && action === 'payment-retry') {
