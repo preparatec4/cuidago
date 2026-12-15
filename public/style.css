@@ -235,3 +235,6 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .compare-price{color:var(--muted);font-size:15px}
 .highlight-card{border:3px solid #f59e0b!important;box-shadow:0 0 0 4px rgba(245,158,11,.22)}
 @media(max-width:420px){.voice-help-fab{width:74px;height:74px;bottom:88px}.ads-rotator{align-items:flex-start}.ads-rotator>button{padding:9px 8px;font-size:13px}.voice-quick{grid-template-columns:1fr}}
+/* Gestora tipo Uber: painel central + busca de pessoas */
+.tabbar button{font-size:10px;padding-left:1px;padding-right:1px}.tabbar button .ic{font-size:18px}
+#people-search{font-size:17px}

@@ -16,7 +16,8 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null, dashboard: null, notifications: [] },
+  peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
@@ -289,13 +290,14 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['monitoring','Monitorar','◎'],['prices','Preços','R$'],['finances','Finanças','▤'],['ads','Anúncios','▣'],['alerts','Alertas','!'],['people','Pessoas','⚇']];
+    : [['dashboard','Painel','▦'],['monitoring','Mapa','◎'],['people','Pessoas','⚇'],['finances','Finanças','▤'],['prices','Preços','R$'],['alerts','Alertas','!'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
   if (tab==='account') ensureFullProfile();
   if (tab==='monitoring') A.refreshMonitoring(true);
+  if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
@@ -651,7 +653,7 @@ async function afterLogin(data){
   saveToken(data.token);
   A.user = data.user;
   A.err=''; A.msg='';
-  A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'monitoring' : 'home';
+  A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'dashboard' : 'home';
   await loadCommon();
   await applyDeepLink();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
@@ -820,6 +822,7 @@ async function loadCommon(){
   if (A.user && A.user.role === 'manager') {
     // Pessoas/Finanças/Anúncios carregam só ao abrir a aba (são as respostas
     // mais pesadas, com fotos e documentos). A abertura é o Monitoramento.
+    job(api('GET','/manager/dashboard'), v => { A.manager.dashboard = v; A.manager.notifications = v.notifications || []; if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set((v.notifications||[]).map(n=>n.id)); });
     job(api('GET','/manager/monitoring'), v => { A.manager.monitoring = v; A.monitorSignature = monitoringSignature(v); });
     job(api('GET','/manager/orders'), v => { A.manager.orders = v; });
   }
@@ -899,6 +902,23 @@ async function pollOnce(){
             if (A.tab === 'finances') { await reloadFinances(); render(); } else render();
           }
         }
+      } catch(e){}
+      try {
+        const dash = await api('GET','/manager/dashboard');
+        const notes = dash.notifications || [];
+        if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set(notes.map(n=>n.id));
+        else {
+          const fresh = notes.filter(n=>!A.managerNotificationSeenIds.has(n.id));
+          fresh.forEach(n=>A.managerNotificationSeenIds.add(n.id));
+          if (fresh.length) {
+            try { if (navigator.vibrate) navigator.vibrate([500,150,500,150,900]); } catch(e){}
+            if (A.audioUnlocked) playBeep();
+            A.msg = fresh[0].title + ' — ' + fresh[0].body;
+            A.highlightPersonId = fresh[0].userId || '';
+          }
+        }
+        A.manager.dashboard = dash; A.manager.notifications = notes;
+        if (!isEditing() && A.screen==='app' && A.tab==='dashboard') render();
       } catch(e){}
       const monitoring = await api('GET','/manager/monitoring');
       const signature = monitoringSignature(monitoring);
@@ -4018,12 +4038,80 @@ A.sendChat = async function(ev){
 
 /* ---------- manager views ---------- */
 function viewManager(){
-  if (A.tab==='monitoring' || A.tab==='home') return viewManagerMonitoring();
+  if (A.tab==='dashboard' || A.tab==='home') return viewManagerDashboard();
+  if (A.tab==='monitoring') return viewManagerMonitoring();
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='people') return viewManagerPeople();
   return viewManagerPrices();
+}
+
+A.refreshManagerDashboard = async function(renderAfter){
+  try { const v=await api('GET','/manager/dashboard'); A.manager.dashboard=v; A.manager.notifications=v.notifications||[];
+    if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds=new Set((v.notifications||[]).map(n=>n.id));
+    if (renderAfter && A.tab==='dashboard' && !isEditing()) render();
+  } catch(e){ if(renderAfter){A.err=e.message;render();} }
+};
+A.openManagerPerson = async function(userId, notificationId){
+  A.highlightPersonId=userId||''; A.peopleSearch=''; A.peopleRoleFilter='all'; A.peopleStatusFilter='all';
+  if (notificationId) { try { const r=await api('POST','/manager/notifications/read',{id:notificationId}); A.manager.notifications=r.notifications||[]; if(A.manager.dashboard){A.manager.dashboard.notifications=A.manager.notifications;A.manager.dashboard.unreadNotifications=r.unread;} } catch(e){} }
+  A.goTab('people');
+  setTimeout(()=>{ const el=document.getElementById('manager-person-'+userId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },700);
+};
+A.markManagerNotificationsRead = async function(){
+  try { const r=await api('POST','/manager/notifications/read',{}); A.manager.notifications=r.notifications||[];
+    if(A.manager.dashboard){A.manager.dashboard.notifications=A.manager.notifications;A.manager.dashboard.unreadNotifications=0;}
+    A.msg='Avisos marcados como lidos.'; render(); } catch(e){A.err=e.message;render();}
+};
+A.managerQuickPeople = function(role,status){ A.peopleRoleFilter=role||'all'; A.peopleStatusFilter=status||'all'; A.peopleSearch=''; A.goTab('people'); };
+function managerRoleLabel(u){
+  const vt=(u&&u.vehicleTypes)||[];
+  if(u.role==='family')return'👨‍👩‍👧 Familiar'; if(u.role==='caregiver')return'🧑‍⚕️ Cuidador(a)';
+  if(u.role==='pharmacy')return'🏪 Loja/farmácia';
+  if(vt.includes('moto')&&vt.includes('car'))return'🚗🛵 Motorista/motoqueiro';
+  if(vt.includes('car')||u.role==='driver')return'🚗 Motorista'; return'🛵 Motoqueiro';
+}
+function viewManagerDashboard(){
+  const d=A.manager.dashboard;
+  let h=`<h1>▦ Painel da Gestora</h1>${banner()}`;
+  if(!d)return h+`<div class="empty">Carregando cadastros, pedidos, dinheiro e alertas…</div><button class="btn btn-blue" onclick="A.refreshManagerDashboard(true)">Atualizar agora</button>`;
+  const r=d.registrations||{}, o=d.orders||{}, at=d.attention||{}, m=d.money||{}, by=d.byRole||{};
+  h+=`<p class="muted small">Atualizado ${ageText(d.generatedAt)} · todo cadastro novo vibra neste celular e fica registrado aqui.</p>`;
+  if(!(d.push&&d.push.managerDevices))h+=`<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444"><b>⚠️ Notificação da Gestora ainda não ativada neste celular.</b><br>Toque em Permitir quando o celular pedir. Sem isso, o cadastro aparece no Painel, mas pode não vibrar com o app fechado.</div>`;
+  h+=`<div class="monitor-stats">
+    <div><b>${r.today||0}</b><span>cadastros hoje</span></div>
+    <div><b>${r.week||0}</b><span>cadastros 7 dias</span></div>
+    <div class="${d.unreadNotifications?'warn':''}"><b>${d.unreadNotifications||0}</b><span>avisos novos</span></div>
+    <div><b>${o.waiting||0}</b><span>plantões aguardando</span></div>
+    <div><b>${o.active||0}</b><span>plantões ativos</span></div>
+    <div class="${at.openSos?'danger':''}"><b>${at.openSos||0}</b><span>SOS abertos</span></div>
+  </div>`;
+  h+=`<div class="card"><h3 style="margin-top:0">💰 Dinheiro</h3>
+    <div class="kv"><span>Hoje — total pago</span><b>${BRL(m.today&&m.today.gross)}</b></div>
+    <div class="kv"><span>Hoje — sua parte estimada</span><b>${BRL(m.today&&m.today.managerShare)}</b></div>
+    <div class="kv"><span>7 dias — total pago</span><b>${BRL(m.week&&m.week.gross)}</b></div>
+    <div class="kv"><span>30 dias — total pago</span><b>${BRL(m.month&&m.month.gross)}</b></div>
+    <button class="btn btn-blue btn-sm" onclick="A.goTab('finances')">Abrir Finanças</button></div>`;
+  h+=`<h2>👥 Cadastros</h2><div class="monitor-stats">
+    ${[['caregiver','cuidadores'],['family','familiares'],['driver','motoristas'],['courier','motoqueiros'],['pharmacy','lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
+    <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
+  </div>`;
+  h+=`<div class="card"><h3 style="margin-top:0">⚡ Ações rápidas</h3><div class="row" style="flex-wrap:wrap">
+    <button class="btn btn-green btn-sm" onclick="A.goTab('people')">➕ Adicionar pessoa</button>
+    <button class="btn btn-blue btn-sm" onclick="A.goTab('monitoring')">◎ Mapa ao vivo</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.goTab('finances')">▤ Finanças</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">! Alertas</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
+    <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
+  const notes=d.notifications||[];
+  h+=`<h2>🔔 Avisos de cadastro (${notes.length})</h2>`;
+  if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
+  h+=notes.length?notes.slice(0,20).map(n=>`<div class="card" style="${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'}</div><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${esc(n.userId||'')}','${esc(n.id)}')">Ver cadastro</button></div>`).join('')
+    :'<div class="empty">Nenhum cadastro novo registrado ainda. Quando alguém se cadastrar, aparece aqui e vibra no seu celular.</div>';
+  const recent=d.recentUsers||[];
+  h+=`<h2>🆕 Cadastros recentes</h2>`+(recent.length?recent.map(u=>`<div class="card"><h3 style="margin:0">${esc(u.name||'')}</h3><div class="meta">${managerRoleLabel(u)} · ${esc(u.email||'')} · ${esc(u.phone||'')} · ${dt(u.createdAt)}</div><span class="pill ${u.online?'green':'grey'}">${u.online?'online':'offline'}</span>${u.approvalStatus==='pending'?'<span class="pill amber">aguardando aprovação</span>':''}${u.disabledAt?'<span class="pill red">bloqueado/desativado</span>':''}<div style="margin-top:8px"><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${u.id}')">Editar / bloquear / excluir</button></div></div>`).join(''):'<div class="empty">Nenhum cadastro ainda.</div>');
+  return h;
 }
 
 function monitoringSignature(data){
@@ -4783,11 +4871,43 @@ function managerEditPersonHtml(u){
     : `<button type="button" class="btn btn-ghost btn-sm" onclick="A.toggleManagerPerson('${u.id}',true)">Desativar (sem excluir)</button>`}
   </form></details>`;
 }
+A.setPeopleSearch=function(v){A.peopleSearch=v;render();const el=document.getElementById('people-search');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}};
+A.setPeopleFilter=function(kind,v){if(kind==='role')A.peopleRoleFilter=v;else A.peopleStatusFilter=v;render();};
+A.blockManagerPerson=async function(userId,blocked){
+  if(!confirm(blocked?'Bloquear esta pessoa? Ela perde o acesso e sai do online.':'Liberar esta pessoa novamente?'))return;
+  try{await api('PATCH','/manager/people/'+userId,{approvalStatus:blocked?'rejected':'approved',disabled:blocked});
+    A.manager.people=await api('GET','/manager/people');A.msg=blocked?'Pessoa bloqueada.':'Pessoa liberada.';A.err='';}
+  catch(e){A.err=e.message;} render();
+};
+function managerPersonMatches(u){
+  const q=String(A.peopleSearch||'').trim().toLowerCase();
+  if(q && ![u.name,u.email,u.phone,u.city,u.plate,u.cnpj,u.id].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
+  if(A.peopleRoleFilter!=='all'&&u.role!==A.peopleRoleFilter)return false;
+  const st=A.peopleStatusFilter;
+  if(st==='online'&&!u.online)return false;
+  if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
+  if(st==='blocked'&&!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked'))return false;
+  if(st==='recent'&&Date.now()-(u.createdAt||0)>7*86400000)return false;
+  return true;
+}
+function managerBlockButton(u){
+  const blocked=!!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked');
+  return blocked?`<button class="btn btn-green btn-sm" onclick="A.blockManagerPerson('${u.id}',false)">✅ Liberar</button>`
+    :`<button class="btn btn-red btn-sm" onclick="A.blockManagerPerson('${u.id}',true)">🚫 Bloquear</button>`;
+}
 function viewManagerPeople(){
-  const people = A.manager.people || [];
+  const allPeople = A.manager.people || [];
+  const people = allPeople.filter(managerPersonMatches);
   const caregivers = people.filter(u=>u.role==='caregiver');
   const families = people.filter(u=>u.role==='family');
   let h = `<h1>Pessoas</h1>${banner()}`;
+  h += `<div class="card"><h3 style="margin-top:0">🔎 Buscar e filtrar (${people.length} de ${allPeople.length})</h3>
+  <label>Nome, e-mail, telefone, cidade ou placa</label><input id="people-search" value="${esc(A.peopleSearch||'')}" oninput="A.setPeopleSearch(this.value)" placeholder="Digite para achar na hora">
+  <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
+    ${[['all','Todos'],['caregiver','Cuidadores'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
+  <div><label>Situação</label><select onchange="A.setPeopleFilter('status',this.value)">
+    ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
+  <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;
   h += `<div class="card"><h3 style="margin-top:0">📄 Documentos entram automático</h3>
   <p class="small muted">Quando o(a) cuidador(a) envia certificado e atestado, ou o motorista/motoqueiro envia o atestado, já entra e pode receber pedidos/corridas — <b>não precisa você dar OK</b>. Confira os documentos aqui quando quiser; se algo estiver errado, peça renovação ou exclua a pessoa.</p></div>`;
   h += managerPersonFormHtml('caregiver');
@@ -4797,7 +4917,7 @@ function viewManagerPeople(){
     const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
     const hasCert = !!u.certPhoto;
     const docPendente = !hasBg || !hasCert;
-    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div>
     <span class="pill ${u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'green'}">${u.certReview==='blocked'?'bloqueado':u.certReview==='renewal'?'renovação pedida':'liberado automático'}</span>
     <span class="pill ${hasCert?'green':'red'}">${hasCert?'certificado enviado':'sem certificado'}</span>
@@ -4808,7 +4928,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${hasBg?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
-    <button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
+    ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${u.disabledAt?'<span class="pill red">desativado(a)</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
@@ -4818,7 +4938,7 @@ function viewManagerPeople(){
   <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui <b>já liberado para trabalhar</b>, sem esperar seu OK. Se algo estiver errado, bloqueie, desative ou exclua.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
   couriers.forEach(u=>{
-    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div>
     <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'liberado':u.approvalStatus==='rejected'?'bloqueado':'aguardando aprovação'}</span>
     <span class="pill ${u.backgroundCheck&&u.backgroundCheck.dataUrl?'green':'red'}">${u.backgroundCheck&&u.backgroundCheck.dataUrl?'atestado enviado':'sem atestado'}</span>
@@ -4836,7 +4956,7 @@ function viewManagerPeople(){
   <p class="small muted">Aprove para a farmácia cadastrar produtos e vender. Comissão você define em Finanças.</p>`;
   if (!pharmacyUsers.length) h += `<div class="empty">Nenhuma farmácia cadastrada ainda.</div>`;
   pharmacyUsers.forEach(u=>{
-    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · CNPJ ${esc(u.cnpj||'—')}</div>
     <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'aprovada':u.approvalStatus==='rejected'?'recusada':'aguardando aprovação'}</span>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
@@ -4848,9 +4968,9 @@ function viewManagerPeople(){
   h += `<h2>Clientes / Famílias (${families.length})</h2>`;
   if (!families.length) h += `<div class="empty">Nenhum cliente cadastrado ainda.</div>`;
   families.forEach(u=>{
-    h += `<div class="card"><h3>${esc(u.name||'')}</h3>
+    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div>
-    <div style="margin-top:8px"><button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
@@ -5054,6 +5174,8 @@ async function applyDeepLink(){
       await reloadShop(); render();
       setTimeout(()=>{ const el=document.getElementById('shop-order-'+A.highlightShopOrderId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80);
     }
+    else if (abrir.startsWith('pessoa:') && A.user.role==='manager') { await A.openManagerPerson(abrir.slice(7)); }
+    else if (abrir==='painel' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; await A.refreshManagerDashboard(false); render(); }
     else if (abrir.startsWith('compra-lojinha:') && A.user.role==='manager') {
       A.highlightShopOrderId = abrir.slice(15);
       A.screen='app'; A.tab='finances'; A.currentOrder=null; A.currentChat=null;
@@ -5071,7 +5193,7 @@ A.render = render; // exposed for debugging / automated checks
   hydratePublicCache();
   if (A.token) {
     const snap = cachedUserSnapshot();
-    if (snap) { A.user = snap; A.screen = 'app'; A.tab = snap.role === 'manager' ? 'monitoring' : 'home'; }
+    if (snap) { A.user = snap; A.screen = 'app'; A.tab = snap.role === 'manager' ? 'dashboard' : 'home'; }
   }
   handleDeepLink();
   render();
@@ -5087,7 +5209,7 @@ A.render = render; // exposed for debugging / automated checks
       const fresh = me.user || me;
       A.user = fresh; meOk = true; A.lastSavedCardRefreshAt = Date.now();
       cacheUserSnapshot(fresh);
-      if (A.screen !== 'order' && A.screen !== 'chat') { A.screen = 'app'; if (!A.tab || A.tab==='home') A.tab = fresh.role === 'manager' ? 'monitoring' : 'home'; }
+      if (A.screen !== 'order' && A.screen !== 'chat') { A.screen = 'app'; if (!A.tab || A.tab==='home') A.tab = fresh.role === 'manager' ? 'dashboard' : 'home'; }
     }).catch(e => {
       if (e && (e.status === 401 || e.status === 403)) { saveToken(null); cacheUserSnapshot(null); A.user = null; A.screen = 'role'; }
     }));

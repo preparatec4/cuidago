@@ -6,12 +6,12 @@
 // Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
 // versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
 // no cache (pedido/pagamento/SOS sempre frescos do servidor).
-const SHELL_CACHE = 'cuidago-shell-20261215-tutorial-perfil-1';
+const SHELL_CACHE = 'cuidago-shell-20261215-gestora-painel-1';
 const SHELL_URLS = [
   '/',
   '/index.html',
-  '/app.js?v=20261215-tutorial-perfil-1',
-  '/style.css?v=20261215-tutorial-perfil-1',
+  '/app.js?v=20261215-gestora-painel-1',
+  '/style.css?v=20261215-gestora-painel-1',
   '/manifest.webmanifest',
   '/icon-192.png',
   '/icon-512.png',
@@ -57,11 +57,11 @@ self.addEventListener('push', (e) => {
     tag: data.tag || 'cuidago',
     renotify: true,
     // SOS e pedido: fica na tela ate a pessoa tocar/dispensar (Android).
-    requireInteraction: isSos || data.kind === 'order' || data.kind === 'shop_sale' || data.kind === 'medication' || !!data.requireInteraction,
+    requireInteraction: isSos || data.kind === 'order' || data.kind === 'shop_sale' || data.kind === 'medication' || data.kind === 'registration' || !!data.requireInteraction,
     vibrate: Array.isArray(data.vibrate) ? data.vibrate : (isSos ? [400, 150, 400, 150, 400, 150, 800] : [300, 120, 300, 120, 500]),
     timestamp: Date.now(),
-    data: { url: data.url || '/', kind: data.kind || '', orderId: data.orderId || null, shopOrderId: data.shopOrderId || null },
-    actions: [{ action: 'open', title: isSos ? 'Abrir emergencia' : data.kind === 'shop_sale' ? 'Abrir compra' : data.kind === 'medication' ? 'Abrir plantao' : 'Abrir CuidaGo' }],
+    data: { url: data.url || '/', kind: data.kind || '', orderId: data.orderId || null, shopOrderId: data.shopOrderId || null, userId: data.userId || null },
+    actions: [{ action: 'open', title: isSos ? 'Abrir emergencia' : data.kind === 'shop_sale' ? 'Abrir compra' : data.kind === 'medication' ? 'Abrir plantao' : data.kind === 'registration' ? 'Abrir cadastro' : 'Abrir CuidaGo' }],
   };
   e.waitUntil(self.registration.showNotification(title, options));
 });

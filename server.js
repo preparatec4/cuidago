@@ -135,6 +135,98 @@ async function sendPushToUsers(userIds, payload, opts) {
     return { sent, failed };
   } catch (e) { return { sent: 0, failed: 0 }; }
 }
+// Bruno 2026-12-15: TODA pessoa/empresa que se cadastra avisa a Gestora.
+// Push fora do app (vibra e fica na tela) + registro interno no Painel,
+// para ele saber mesmo se a notificacao do celular nao chegar.
+function registrationLabel(user) {
+  if (!user) return ['👤 Novo cadastro', 'cadastro'];
+  if (user.role === 'family') return ['👨‍👩‍👧 Familiar cadastrado', 'familiar'];
+  if (user.role === 'caregiver') return ['🧑‍⚕️ Cuidador cadastrado', 'cuidador(a)'];
+  if (user.role === 'pharmacy') return ['🏪 Loja/farmácia cadastrada', 'loja/farmácia'];
+  const vt = user.vehicleTypes || [];
+  if (vt.includes('moto') && vt.includes('car')) return ['🚗🛵 Motorista e motoqueiro cadastrado', 'motorista/motoqueiro'];
+  if (vt.includes('car') || user.role === 'driver') return ['🚗 Motorista cadastrado', 'motorista'];
+  return ['🛵 Motoqueiro cadastrado', 'motoqueiro'];
+}
+function notifyManagerRegistration(user, source) {
+  try {
+    if (!db || !user || user.role === 'manager') return null;
+    if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
+    const [title, kindLabel] = registrationLabel(user);
+    const city = user.city ? ' · ' + user.city : '';
+    const pending = user.role === 'pharmacy' ? ' Aguardando sua aprovação para vender.' : '';
+    const manual = source === 'manual' ? ' Cadastro feito por você na Gestora.' : '';
+    const body = (user.name || 'Nova pessoa') + ' se cadastrou como ' + kindLabel + city + '.' + pending + manual + ' Toque para ver, editar, bloquear ou excluir.';
+    const note = { id: nextId('mn'), type: 'registration', userId: user.id, role: user.role,
+      title, body, source: source || 'app', createdAt: Date.now(), readAt: null };
+    db.managerNotifications.unshift(note);
+    db.managerNotifications = db.managerNotifications.slice(0, 300);
+    const managers = db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id);
+    if (managers.length) sendPushToUsers(managers, {
+      title, body, tag: 'cadastro-' + user.id, url: '/?abrir=pessoa:' + user.id,
+      kind: 'registration', userId: user.id, requireInteraction: true,
+      vibrate: [500,150,500,150,900],
+    }, { urgency: 'high', ttl: 86400 });
+    return note;
+  } catch (e) { return null; }
+}
+function managerDashboardData() {
+  const now = Date.now();
+  const dayMs = 86400000;
+  const dayStart = Math.floor((now - 3*3600000) / dayMs) * dayMs + 3*3600000; // America/Sao_Paulo
+  const weekStart = dayStart - 6*dayMs;
+  const monthStart = dayStart - 29*dayMs;
+  const users = db.users.filter(x => !x.deletedAt && x.role !== 'manager');
+  const byRole = {};
+  for (const role of ['family','caregiver','courier','driver','pharmacy']) {
+    const list = users.filter(x => x.role === role);
+    byRole[role] = { total:list.length, online:list.filter(x=>x.online).length,
+      today:list.filter(x=>(x.createdAt||0)>=dayStart).length,
+      week:list.filter(x=>(x.createdAt||0)>=weekStart).length,
+      pending:list.filter(x=>x.approvalStatus==='pending').length,
+      blocked:list.filter(x=>x.disabledAt || x.approvalStatus==='rejected' || x.certReview==='blocked').length };
+  }
+  const paidAt = o => (o && o.payment && o.payment.paidAt) || o.paidAt || 0;
+  const isPaid = o => o && o.payment && o.payment.status === 'paid' && o.status !== 'cancelled';
+  const sum = (list, fn) => round2(list.reduce((a,o)=>a+(Number(fn(o))||0),0));
+  const shifts = db.orders || [], deliveries = db.deliveryOrders || [], shop = db.shopOrders || [];
+  const period = start => {
+    const sh = shifts.filter(o=>isPaid(o)&&paidAt(o)>=start);
+    const de = deliveries.filter(o=>isPaid(o)&&paidAt(o)>=start);
+    const so = shop.filter(o=>isPaid(o)&&paidAt(o)>=start);
+    return { shifts:sh.length, deliveries:de.length, shopOrders:so.length,
+      gross:sum([...sh,...de,...so], o=>o.total),
+      managerShare:sum(sh,o=>o.split&&o.split.manager)+sum(de,o=>o.commissionAmount||o.platformAmount)+sum(so,o=>o.total) };
+  };
+  const recentUsers = [...users].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).slice(0,12).map(x=>({
+    id:x.id, role:x.role, name:x.name, email:x.email, phone:x.phone, city:x.city||null,
+    vehicleTypes:x.vehicleTypes||[], online:!!x.online, approvalStatus:x.approvalStatus||null,
+    disabledAt:x.disabledAt||null, createdAt:x.createdAt||null, createdManuallyByManager:!!x.createdManuallyByManager,
+    hasBackgroundCheck:!!(x.backgroundCheck&&x.backgroundCheck.dataUrl), hasCertificate:!!x.certPhoto }));
+  const notifications = (db.managerNotifications || []).slice(0,50);
+  return { generatedAt:now, byRole,
+    registrations:{ today:users.filter(x=>(x.createdAt||0)>=dayStart).length,
+      week:users.filter(x=>(x.createdAt||0)>=weekStart).length, total:users.length },
+    online:{ caregivers:users.filter(x=>x.role==='caregiver'&&x.online).length,
+      transport:users.filter(x=>['courier','driver'].includes(x.role)&&x.online).length },
+    orders:{ waiting:shifts.filter(o=>['awaiting_payment','pending','no_caregiver'].includes(o.status)).length,
+      active:shifts.filter(o=>['accepted','arrived','in_progress'].includes(o.status)).length,
+      completedToday:shifts.filter(o=>o.status==='completed'&&(o.completedAt||0)>=dayStart).length,
+      deliveriesWaiting:deliveries.filter(o=>['paid_waiting_pharmacy','waiting_courier'].includes(o.status)).length,
+      deliveriesActive:deliveries.filter(o=>['courier_accepted','collected','out_for_delivery'].includes(o.status)).length,
+      shopWaiting:(shop||[]).filter(o=>isPaid(o)&&['paid','preparing','ready'].includes(o.status)).length },
+    money:{ today:period(dayStart), week:period(weekStart), month:period(monthStart) },
+    attention:{ openSos:(db.sosAlerts||[]).filter(a=>!a.seenAt).length,
+      pharmaciesPending:(db.pharmacies||[]).filter(x=>x.status==='pending'&&!x.deletedAt).length,
+      supportOpen:(db.supportTickets||[]).filter(t=>t.status==='open').length,
+      withdrawalsPending:(db.withdrawRequests||[]).filter(t=>t.status==='pending').length,
+      payoutsPending:(db.walletEntries||[]).filter(e=>e.type==='credit'&&e.status==='pending').length,
+      documentsPending:users.filter(x=>(x.role==='caregiver'&&(!x.certPhoto||!(x.backgroundCheck&&x.backgroundCheck.dataUrl)))||(['courier','driver'].includes(x.role)&&!(x.backgroundCheck&&x.backgroundCheck.dataUrl))).length },
+    push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
+      totalDevices:(db.pushSubs||[]).length },
+    notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers };
+}
+
 function pushNewOrder(order, onlyUserId) {
   const preferredActive = order.preferredCaregiverId && order.preferredStatus === 'waiting'
     && order.preferredUntil && Date.now() < order.preferredUntil
@@ -1066,6 +1158,7 @@ function seedData() {
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
     tips: [], shopProducts: defaultShopProducts(), shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
+    managerNotifications: [], // cadastros e avisos internos da Gestora
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -1164,7 +1257,7 @@ function normalizeDb(parsed) {
   if (out.settings.delivery.carPricingUber99V1 !== true) {
     Object.assign(out.settings.delivery, { carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true });
   }
-  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders']) if (!Array.isArray(out[k])) out[k] = [];
+  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications']) if (!Array.isArray(out[k])) out[k] = [];
   // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
   // comissao/link e ganha estoque (0 = nao vende ate a Gestora ajustar).
   for (const pr of out.shopProducts) {
@@ -3598,6 +3691,7 @@ async function handleApi(req, res, pathname, body) {
       user.pharmacyId = ph.id;
     }
     if (['caregiver','courier','driver','pharmacy'].includes(role)) await ensureCaregiverSubaccount(user);
+    notifyManagerRegistration(user, 'app');
     const token = newToken();
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
     await saveDb();
@@ -6574,6 +6668,24 @@ async function handleApi(req, res, pathname, body) {
       openSos,
     });
   }
+
+  if (method === 'GET' && pathname === '/api/manager/dashboard') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, managerDashboardData());
+  }
+  if (method === 'GET' && pathname === '/api/manager/notifications') {
+    const u = needRole(['manager']); if (!u) return;
+    const list = (db.managerNotifications || []).slice(0, 100);
+    return sendJson(res, 200, { notifications:list, unread:list.filter(n=>!n.readAt).length });
+  }
+  if (method === 'POST' && pathname === '/api/manager/notifications/read') {
+    const u = needRole(['manager']); if (!u) return;
+    const id = body && body.id;
+    for (const n of (db.managerNotifications || [])) if (!id || n.id === id) n.readAt = n.readAt || Date.now();
+    await saveDb();
+    const list = (db.managerNotifications || []).slice(0, 100);
+    return sendJson(res, 200, { ok:true, notifications:list, unread:list.filter(n=>!n.readAt).length });
+  }
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();
@@ -6641,6 +6753,7 @@ async function handleApi(req, res, pathname, body) {
       user.pharmacyId = ph.id;
     }
     if (['caregiver','courier','driver','pharmacy'].includes(role)) await ensureCaregiverSubaccount(user);
+    notifyManagerRegistration(user, 'manual');
     await saveDb();
     return sendJson(res, 201, sanitizeUser(user, true));
   }
@@ -6700,6 +6813,21 @@ async function handleApi(req, res, pathname, body) {
           if (addr) ph.address = addr;
         }
         if (b.disabled != null) ph.status = b.disabled ? 'disabled' : 'approved';
+        if (b.approvalStatus != null) ph.status = b.approvalStatus;
+      }
+    }
+    if (b.approvalStatus != null && ['approved','pending','rejected'].includes(b.approvalStatus)) {
+      target.approvalStatus = b.approvalStatus;
+      if (b.approvalStatus === 'rejected') {
+        target.online = false;
+        db.sessions = db.sessions.filter(x => x.userId !== target.id);
+        if (target.role === 'caregiver') target.certReview = 'blocked';
+        if (target.role === 'pharmacy') { const ph = pharmacyOf(target); if (ph) ph.status = 'rejected'; }
+      }
+      if (b.approvalStatus === 'approved') {
+        target.disabledAt = null;
+        if (target.role === 'caregiver' && target.certReview === 'blocked') target.certReview = 'approved';
+        if (target.role === 'pharmacy') { const ph = pharmacyOf(target); if (ph) ph.status = 'approved'; }
       }
     }
     target.updatedAt = Date.now();
