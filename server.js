@@ -937,30 +937,96 @@ function geocode(address) {
 }
 
 
-// Base local de hospitais da região (endereços verificados em fontes oficiais/CNES
-// em 2026-12-13) + busca no OpenStreetMap/Nominatim como reserva.
+// Base local de hospitais/UPAs da RMBH (endereços de fontes oficiais/públicas:
+// prefeituras, CNES/DATASUS, FHEMIG e sites dos hospitais, levantados em
+// 2026-12-14) + busca no OpenStreetMap/Nominatim como reserva p/ qualquer local.
+const H = (name, street, number, neighborhood, city, aliases) => ({ name, aliases, address: { street, number, neighborhood, city }, lat: null, lng: null });
 const HOSPITALS = [
-  { name: 'Hospital Municipal de Contagem', aliases: ['hospital municipal de contagem','hospital municipal','hmc','complexo hospitalar de contagem','maternidade municipal de contagem'],
-    address: { street: 'Avenida João César de Oliveira', number: '4495', neighborhood: 'Eldorado', city: 'Contagem' }, lat: -19.936505, lng: -44.061234 },
-  { name: 'Hospital Santa Rita', aliases: ['hospital santa rita','santa rita','hospital e maternidade santa rita'],
-    address: { street: 'Avenida Tito Fulgêncio', number: '1045', neighborhood: 'Cidade Industrial', city: 'Contagem' }, lat: -19.965932, lng: -44.014599 },
-  { name: 'Hospital Público Regional de Betim', aliases: ['hospital publico regional de betim','hospital regional de betim','hospital municipal de betim','hospital de betim'],
-    address: { street: 'Avenida Edmeia Matos Lazzarotti', number: '3800', neighborhood: 'Jardim Brasília', city: 'Betim' }, lat: null, lng: null },
-  { name: 'UPA JK', aliases: ['upa jk','upa','unidade de pronto atendimento jk','upa eldorado'],
-    address: { street: 'Avenida João César de Oliveira', number: '780', neighborhood: 'Eldorado', city: 'Contagem' }, lat: null, lng: null },
-  { name: 'UPA Ressaca', aliases: ['upa ressaca','unidade de pronto atendimento ressaca'],
-    address: { street: 'Praça 21 de Abril', number: 'S/N', neighborhood: 'Guanabara', city: 'Contagem' }, lat: null, lng: null },
-  { name: 'UPA Petrolândia', aliases: ['upa petrolandia','unidade de pronto atendimento petrolandia'],
-    address: { street: 'Rua Refinaria União', number: '137', neighborhood: 'Petrolândia', city: 'Contagem' }, lat: null, lng: null },
-  { name: 'UPA Vargem das Flores', aliases: ['upa vargem das flores','unidade de pronto atendimento vargem das flores','upa retiro'],
-    address: { street: 'Rua Retiro dos Imigrantes', number: '80', neighborhood: 'Retiro', city: 'Contagem' }, lat: null, lng: null },
-  { name: 'UPA Industrial', aliases: ['upa industrial','unidade de pronto atendimento industrial','upa amazonas'],
-    address: { street: 'Avenida Maria da Glória', number: '491', neighborhood: 'Amazonas', city: 'Contagem' }, lat: null, lng: null },
+  {...H("Hospital Municipal de Contagem","Avenida João César de Oliveira","4495","Eldorado","Contagem",["hospital municipal de contagem", "hospital municipal de contagem contagem", "hmc", "complexo hospitalar de contagem", "maternidade municipal de contagem", "centro materno infantil"]), lat: -19.936505, lng: -44.061234 },
+  {...H("Hospital Santa Rita","Avenida Tito Fulgêncio","1045","Cidade Industrial","Contagem",["hospital santa rita", "hospital santa rita contagem", "hospital e maternidade santa rita"]), lat: -19.965932, lng: -44.014599 },
+  H("Hospital São José Contagem","Avenida Tito Fulgêncio","967","Cidade Industrial","Contagem",["hospital sao jose contagem", "hospital sao jose contagem contagem", "hospital sao jose"]),
+  H("Hospital Santa Helena Contagem","Rua Casuarinas","64","Eldorado","Contagem",["hospital santa helena contagem", "hospital santa helena contagem contagem", "hospital santa helena"]),
+  H("Hospital Unimed Contagem","Avenida Babita Camargos","1725","Cidade Industrial","Contagem",["hospital unimed contagem", "hospital unimed contagem contagem", "unimed contagem", "pronto atendimento unimed contagem"]),
+  H("Pronto Atendimento NotreDame Intermédica Contagem","Rua José Olinto Fontes","275","Cidade Jardim Eldorado","Contagem",["pronto atendimento notredame intermedica contagem", "pronto atendimento notredame intermedica contagem contagem", "notredame intermedica", "hapvida contagem"]),
+  H("UPA JK","Avenida João César de Oliveira","780","Eldorado","Contagem",["upa jk", "upa jk contagem", "upa eldorado", "upa contagem"]),
+  H("UPA Ressaca","Praça 21 de Abril","S/N","Guanabara","Contagem",["upa ressaca", "upa ressaca contagem", "upa contagem"]),
+  H("UPA Petrolândia","Rua Refinaria União","137","Petrolândia","Contagem",["upa petrolandia", "upa petrolandia contagem", "upa contagem"]),
+  H("UPA Vargem das Flores","Rua Retiro dos Imigrantes","80","Retiro","Contagem",["upa vargem das flores", "upa vargem das flores contagem", "upa retiro", "upa contagem"]),
+  H("UPA Industrial","Avenida Maria da Glória","491","Amazonas","Contagem",["upa industrial", "upa industrial contagem", "upa amazonas", "upa contagem"]),
+  H("UPA Barreiro","Rua Cabo Valério dos Santos","285","Átila de Paiva","Belo Horizonte",["upa barreiro", "upa barreiro belo horizonte", "upa barreiro bh", "upa belo horizonte"]),
+  H("UPA Centro-Sul","Rua Domingos Vieira","488","Santa Efigênia","Belo Horizonte",["upa centro-sul", "upa centro-sul belo horizonte", "upa belo horizonte"]),
+  H("UPA Leste","Avenida dos Andradas","7450","Vera Cruz","Belo Horizonte",["upa leste", "upa leste belo horizonte", "upa belo horizonte"]),
+  H("UPA Nordeste","Rua Joaquim Gouvêa","560","São Paulo","Belo Horizonte",["upa nordeste", "upa nordeste belo horizonte", "upa belo horizonte"]),
+  H("UPA Noroeste","Rua Pereira Passos","38","São Cristóvão","Belo Horizonte",["upa noroeste", "upa noroeste belo horizonte", "upa belo horizonte"]),
+  H("UPA Norte BH","Avenida Risoleta Neves","2580","Guarani","Belo Horizonte",["upa norte bh", "upa norte bh belo horizonte", "upa norte", "upa belo horizonte"]),
+  H("UPA Oeste","Rua Santa Cruz","137","Alto Barroca","Belo Horizonte",["upa oeste", "upa oeste belo horizonte", "upa belo horizonte"]),
+  H("UPA Pampulha","Avenida Santa Terezinha","515","Santa Terezinha","Belo Horizonte",["upa pampulha", "upa pampulha belo horizonte", "upa belo horizonte"]),
+  H("UPA Venda Nova","Rua Padre Pedro Pinto","173","Venda Nova","Belo Horizonte",["upa venda nova", "upa venda nova belo horizonte", "upa belo horizonte"]),
+  H("Hospital João XXIII","Avenida Professor Alfredo Balena","400","Santa Efigênia","Belo Horizonte",["hospital joao xxiii", "hospital joao xxiii belo horizonte", "joao 23", "joao vinte e tres"]),
+  H("Hospital Metropolitano Odilon Behrens","Rua Formiga","50","São Cristóvão","Belo Horizonte",["hospital metropolitano odilon behrens", "hospital metropolitano odilon behrens belo horizonte", "odilon behrens"]),
+  H("Hospital Risoleta Tolentino Neves","Rua das Gabirobas","1","Laranjeiras","Belo Horizonte",["hospital risoleta tolentino neves", "hospital risoleta tolentino neves belo horizonte", "risoleta neves"]),
+  H("Santa Casa de Belo Horizonte","Avenida Francisco Sales","1111","Santa Efigênia","Belo Horizonte",["santa casa de belo horizonte", "santa casa de belo horizonte belo horizonte", "santa casa bh"]),
+  H("Hospital Mater Dei Santo Agostinho","Rua Gonçalves Dias","2700","Santo Agostinho","Belo Horizonte",["hospital mater dei santo agostinho", "hospital mater dei santo agostinho belo horizonte", "mater dei"]),
+  H("Hospital Mater Dei Contorno","Avenida do Contorno","9000","Barro Preto","Belo Horizonte",["hospital mater dei contorno", "hospital mater dei contorno belo horizonte", "mater dei contorno"]),
+  H("Hospital Felício Rocho","Avenida do Contorno","9530","Barro Preto","Belo Horizonte",["hospital felicio rocho", "hospital felicio rocho belo horizonte"]),
+  H("Hospital Vera Cruz","Avenida Barbacena","653","Barro Preto","Belo Horizonte",["hospital vera cruz", "hospital vera cruz belo horizonte"]),
+  H("Hospital LifeCenter","Avenida do Contorno","4747","Funcionários","Belo Horizonte",["hospital lifecenter", "hospital lifecenter belo horizonte", "life center"]),
+  H("Hospital das Clínicas da UFMG","Avenida Alfredo Balena","110","Santa Efigênia","Belo Horizonte",["hospital das clinicas da ufmg", "hospital das clinicas da ufmg belo horizonte", "hospital das clinicas", "hc ufmg"]),
+  H("Hospital Alberto Cavalcanti","Rua Camilo de Brito","636","Padre Eustáquio","Belo Horizonte",["hospital alberto cavalcanti", "hospital alberto cavalcanti belo horizonte"]),
+  H("Hospital Eduardo de Menezes","Avenida Doutor Cristiano Rezende","2213","Bonsucesso","Belo Horizonte",["hospital eduardo de menezes", "hospital eduardo de menezes belo horizonte"]),
+  H("Hospital Júlia Kubitschek","Avenida Doutor Cristiano Rezende","2745","Milionários","Belo Horizonte",["hospital julia kubitschek", "hospital julia kubitschek belo horizonte", "julia kubitschek"]),
+  H("Hospital Sofia Feldman","Rua Antônio Bandeira","1060","Tupi","Belo Horizonte",["hospital sofia feldman", "hospital sofia feldman belo horizonte"]),
+  H("Hospital da Baleia","Rua Juramento","1464","Saudade","Belo Horizonte",["hospital da baleia", "hospital da baleia belo horizonte"]),
+  H("Hospital Madre Teresa","Avenida Raja Gabaglia","1002","Gutierrez","Belo Horizonte",["hospital madre teresa", "hospital madre teresa belo horizonte"]),
+  H("Hospital Luxemburgo","Rua Gentios","1350","Luxemburgo","Belo Horizonte",["hospital luxemburgo", "hospital luxemburgo belo horizonte", "instituto mario penna"]),
+  H("Complexo Hospitalar São Francisco","Rua Itamaracá","535","Concórdia","Belo Horizonte",["complexo hospitalar sao francisco", "complexo hospitalar sao francisco belo horizonte", "hospital sao francisco bh"]),
+  H("Hospital Semper","Alameda Ezequiel Dias","389","Santa Efigênia","Belo Horizonte",["hospital semper", "hospital semper belo horizonte"]),
+  H("Hospital Socor","Avenida do Contorno","10500","Barro Preto","Belo Horizonte",["hospital socor", "hospital socor belo horizonte"]),
+  H("Hospital Público Regional de Betim","Avenida Edmeia Mattos Lazzarotti","3800","Jardim Brasília","Betim",["hospital publico regional de betim", "hospital publico regional de betim betim", "hospital regional de betim", "hospital municipal de betim"]),
+  H("Hospital Unimed Betim","Avenida Juiz Marco Túlio Isaac","3400","Betim Industrial","Betim",["hospital unimed betim", "hospital unimed betim betim", "unimed betim"]),
+  H("Hospital Mater Dei Betim-Contagem","Via Expressa","15500","Duque de Caxias","Betim",["hospital mater dei betim-contagem", "hospital mater dei betim-contagem betim", "mater dei betim"]),
+  H("Casa de Saúde Santa Izabel","Rua Olavo Bilac","113","Santa Izabel","Betim",["casa de saude santa izabel", "casa de saude santa izabel betim", "colonia santa isabel"]),
+  H("UPA Norte Betim","Rua Coronel Abílio Rodrigues Pereira","697","Bom Retiro","Betim",["upa norte betim", "upa norte betim betim", "upa norte", "upa betim"]),
+  H("UPA Teresópolis","Avenida Belo Horizonte","154","Jardim Teresópolis","Betim",["upa teresopolis", "upa teresopolis betim", "upa betim"]),
+  H("UPA Alterosas","Avenida Afonso Cândido de Souza","160","Jardim das Alterosas","Betim",["upa alterosas", "upa alterosas betim", "upa betim"]),
+  H("UPA Guanabara Betim","Rua Jovelino Gregório Silva","225","Guanabara","Betim",["upa guanabara betim", "upa guanabara betim betim", "upa guanabara", "upa betim"]),
+  H("Hospital e Maternidade Regional de Ibirité","Avenida São Paulo","1104","Macaúbas","Ibirité",["hospital e maternidade regional de ibirite", "hospital e maternidade regional de ibirite ibirite", "hospital de ibirite"]),
+  H("UPA Ibirité","Avenida São Paulo","1104","Macaúbas","Ibirité",["upa ibirite", "upa ibirite ibirite"]),
+  H("UPA Sarzedo","Rua Antônio Teófilo dos Santos","317","Central Park","Sarzedo",["upa sarzedo", "upa sarzedo sarzedo", "upa oldak pinheiro de rezende"]),
+  H("UPA Igarapé","Rua Santos Dumont","690","Marechal Rondon","Igarapé",["upa igarape", "upa igarape igarape", "upa prefeito osvaldo candido de queiroz"]),
+  H("Hospital ICISMEP Igarapé","Rua Maurício Guimarães","420","Madre Liliane","Igarapé",["hospital icismep igarape", "hospital icismep igarape igarape", "hospital 272 joias igarape"]),
+  H("Hospital Municipal 25 de Maio","Rua São José","170","Centro","Esmeraldas",["hospital municipal 25 de maio", "hospital municipal 25 de maio esmeraldas", "hospital de esmeraldas"]),
+  H("UPA Sabará","Rodovia MGT-262 km 7","7000","Nações Unidas","Sabará",["upa sabara", "upa sabara sabara", "upa padre lazaro pereira crispim"]),
+  H("Santa Casa de Sabará","Rua Francisco de Assis Pereira","55","Centro","Sabará",["santa casa de sabara", "santa casa de sabara sabara"]),
+  H("Hospital Cristiano Machado","Rua Santana","600","Santo Antônio","Sabará",["hospital cristiano machado", "hospital cristiano machado sabara"]),
+  H("UPA São Benedito","Avenida Senhor do Bonfim","1052","São Benedito","Santa Luzia",["upa sao benedito", "upa sao benedito santa luzia", "upa santa luzia"]),
+  H("Hospital Municipal Madalena Parrillo Calixto","Avenida Raul Teixeira da Costa Sobrinho","22","Centro","Santa Luzia",["hospital municipal madalena parrillo calixto", "hospital municipal madalena parrillo calixto santa luzia", "hospital municipal santa luzia"]),
+  H("Hospital São João de Deus Santa Luzia","Rua Floriano Peixoto","333","Centro","Santa Luzia",["hospital sao joao de deus santa luzia", "hospital sao joao de deus santa luzia santa luzia"]),
+  H("UPA Acrizio Menezes","Avenida Denise Cristina da Rocha","600","Cerejeiras","Ribeirão das Neves",["upa acrizio menezes", "upa acrizio menezes ribeirao das neves", "upa ribeirao das neves"]),
+  H("UPA Joanico Cirilo de Abreu","Rua Antônio Miguel Cerqueira Neto","244","São Pedro","Ribeirão das Neves",["upa joanico cirilo de abreu", "upa joanico cirilo de abreu ribeirao das neves", "upa joanico", "upa ribeirao das neves"]),
+  H("Hospital Municipal São Judas Tadeu","Rua Waldemar José Alves","65","Status","Ribeirão das Neves",["hospital municipal sao judas tadeu", "hospital municipal sao judas tadeu ribeirao das neves", "hospital de neves"]),
+  H("UPA Vespasiano","Rua Tiradentes","S/N","Caieiras","Vespasiano",["upa vespasiano", "upa vespasiano vespasiano", "upa prefeito luiz issa"]),
+  H("Hospital de Deus Vespasiano","Rua Matheus Vercesi","30","Parque Jardim Itaú","Vespasiano",["hospital de deus vespasiano", "hospital de deus vespasiano vespasiano"]),
+  H("Unidade de Apoio à Urgência e Emergência Lagoa Santa","Rua Conde Dolabela","1635","Várzea","Lagoa Santa",["unidade de apoio a urgencia e emergencia lagoa santa", "unidade de apoio a urgencia e emergencia lagoa santa lagoa santa", "upa lagoa santa", "pronto atendimento lagoa santa"]),
+  H("Hospital Lindouro Avelar","Rua Caiçara","500","Vila Pinto Coelho","Lagoa Santa",["hospital lindouro avelar", "hospital lindouro avelar lagoa santa", "santa casa lagoa santa"]),
+  H("Hospital da Aeronáutica de Lagoa Santa","Rua Brigadeiro Eduardo Gomes","S/N","Vila Asas","Lagoa Santa",["hospital da aeronautica de lagoa santa", "hospital da aeronautica de lagoa santa lagoa santa"]),
+  H("UPA Nova Lima","Rua José Agostinho","2200","Osvaldo Barbosa Pena","Nova Lima",["upa nova lima", "upa nova lima nova lima", "upa dr jose adelson pires moreira"]),
+  H("Pronto Atendimento Jardim Canadá","Rua Vancouver","225","Jardim Canadá","Nova Lima",["pronto atendimento jardim canada", "pronto atendimento jardim canada nova lima"]),
+  H("Hospital Nossa Senhora de Lourdes Nova Lima","Rua Madre Tereza","20","Centro","Nova Lima",["hospital nossa senhora de lourdes nova lima", "hospital nossa senhora de lourdes nova lima nova lima"]),
+  H("Hospital Vila da Serra","Alameda Oscar Niemeyer","499","Vila da Serra","Nova Lima",["hospital vila da serra", "hospital vila da serra nova lima"]),
+  H("Hospital Mater Dei Nova Lima","Alameda Oscar Niemeyer","61","Vila da Serra","Nova Lima",["hospital mater dei nova lima", "hospital mater dei nova lima nova lima", "mater dei nova lima"]),
+  H("Biocor Instituto","Alameda Oscar Niemeyer","217","Vila da Serra","Nova Lima",["biocor instituto", "biocor instituto nova lima", "biocor"]),
+  H("Hospital Municipal Francisco Gonçalves","Rua Progresso","985","Centro","Pedro Leopoldo",["hospital municipal francisco goncalves", "hospital municipal francisco goncalves pedro leopoldo", "hospital de pedro leopoldo"]),
+  H("Hospital e Maternidade Dr. Eugênio Gomes de Carvalho","Rua Doutor Cristiano Ottoni","233","Centro","Pedro Leopoldo",["hospital e maternidade dr. eugenio gomes de carvalho", "hospital e maternidade dr. eugenio gomes de carvalho pedro leopoldo"]),
+  H("Santa Casa de Caeté","Rua Barão do Rio Branco","315","Centro","Caeté",["santa casa de caete", "santa casa de caete caete"]),
+  H("UPA Brumadinho","Rodovia MG-040 km 48","S/N","Santa Cruz","Brumadinho",["upa brumadinho", "upa brumadinho brumadinho", "upa valdemar de assis barcelos", "complexo hospitalar brumadinho"]),
 ];
 function normTxt(x){ return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim(); }
 function searchLocalHospitals(q){
   const nq = normTxt(q); if (nq.length < 3) return [];
-  return HOSPITALS.filter(h => h.aliases.some(a => a === nq || (a.length > 3 && (a.includes(nq) || nq.includes(a)))) || normTxt(h.name).includes(nq))
+  const toks = nq.split(' ').filter(t => t.length > 1);
+  return HOSPITALS.filter(h => { const hay = normTxt(h.name + ' ' + h.address.city + ' ' + h.address.neighborhood) + ' ' + h.aliases.join(' ');
+    return hay.includes(nq) || toks.every(t => hay.includes(t)); })
     .map(h => ({ name: h.name, address: h.address, lat: h.lat, lng: h.lng, source: 'base CuidaGo' }));
 }
 function searchNominatim(q){
@@ -1006,8 +1072,8 @@ async function searchHospitals(q){
     try { remote = await searchNominatim(q + ' Contagem'); } catch {}
   }
   const seen = new Set(local.map(x => normTxt(x.name)));
-  const near = c => /contagem|belo horizonte|betim|ibirite|sabara|nova lima/i.test(c || '') ? 0 : 1;
-  return [...local, ...remote.filter(x => !seen.has(normTxt(x.name))).sort((a,b) => near(a.address.city) - near(b.address.city))].slice(0, 6);
+  const near = c => /contagem|belo horizonte|betim|ibirite|sabara|santa luzia|ribeirao das neves|vespasiano|lagoa santa|nova lima|igarape|esmeraldas|sarzedo|pedro leopoldo|caete|brumadinho/i.test(normTxt(c || '')) ? 0 : 1;
+  return [...local, ...remote.filter(x => !seen.has(normTxt(x.name))).sort((a,b) => near(a.address.city) - near(b.address.city))].slice(0, 8);
 }
 
 // Order view: never expose the other party's phone number to the requester.
