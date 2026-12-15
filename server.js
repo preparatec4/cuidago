@@ -313,6 +313,97 @@ function cardMoneyReleased(payment, method) {
   return !!(payment && payment.anticipation && payment.anticipation.status === 'credited');
 }
 
+// Cartao recusado NAO e "pendente": Asaas avisa por webhook
+// (captura recusada / reprovado na analise de risco / 3DS falhou).
+// A cobranca pode continuar PENDING no Asaas, por isso guardamos o
+// evento e mostramos NEGADO claro, com opcao de tentar outro cartao/Pix.
+// Confirmacao (CONFIRMED/RECEIVED) sempre vence e libera na hora.
+const ASAAS_DECLINED_EVENTS = ['PAYMENT_CREDIT_CARD_CAPTURE_REFUSED','PAYMENT_REPROVED_BY_RISK_ANALYSIS','PAYMENT_CREDIT_CARD_THREE_D_SECURE_CHALLENGE_FAILED'];
+function markPaymentDeclined(payment, event, pay) {
+  if (!payment || payment.status === 'paid') return false;
+  const was = payment.status;
+  payment.status = 'declined';
+  payment.asaasStatus = (pay && pay.status) || payment.asaasStatus || 'PENDING';
+  payment.asaasBillingType = (pay && pay.billingType) || payment.asaasBillingType || 'CREDIT_CARD';
+  payment.lastWebhookEvent = event || payment.lastWebhookEvent || null;
+  payment.lastWebhookAt = Date.now();
+  payment.declinedAt = Date.now();
+  payment.declineReason = event === 'PAYMENT_REPROVED_BY_RISK_ANALYSIS'
+    ? 'Cartão negado na análise de risco do Asaas.'
+    : 'Cartão negado pelo banco/operadora. Confira limite e dados ou tente outro cartão ou Pix.';
+  payment.checkError = null;
+  return was !== 'declined';
+}
+function syncAsaasPayment(payment, pay, event) {
+  if (!payment || !pay) return null;
+  payment.asaasStatus = pay.status || payment.asaasStatus || null;
+  payment.asaasBillingType = pay.billingType || payment.asaasBillingType || null;
+  if (event) { payment.lastWebhookEvent = event; payment.lastWebhookAt = Date.now(); }
+  payment.checkError = null;
+  if (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status)
+      || ['PAYMENT_CONFIRMED','PAYMENT_RECEIVED','PAYMENT_APPROVED_BY_RISK_ANALYSIS'].includes(event)) {
+    if (payment.status === 'declined') { payment.status = 'pending'; payment.declinedAt = null; payment.declineReason = null; }
+    return 'confirmed';
+  }
+  if (ASAAS_DECLINED_EVENTS.includes(event)) { markPaymentDeclined(payment, event, pay); return 'declined'; }
+  if (event === 'PAYMENT_AWAITING_RISK_ANALYSIS' || pay.status === 'AWAITING_RISK_ANALYSIS') {
+    payment.asaasStatus = 'AWAITING_RISK_ANALYSIS';
+    if (payment.status !== 'paid') payment.status = 'pending';
+    return 'risk_analysis';
+  }
+  if (['REFUNDED','CHARGEBACK_REQUESTED'].includes(pay.status)
+      || ['PAYMENT_REFUNDED','PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) { payment.status = 'refunded'; return 'refunded'; }
+  if (pay.status === 'OVERDUE' || event === 'PAYMENT_OVERDUE') {
+    if (payment.status === 'pending') payment.status = 'overdue';
+    return 'overdue';
+  }
+  return 'pending';
+}
+function notifyCardDeclined(userIds, order) {
+  const ids = [...new Set((userIds || []).filter(Boolean))];
+  if (!ids.length) return;
+  sendPushToUsers(ids, { title: '❌ Cartão negado no CuidaGo',
+    body: 'O cartão foi negado e o pedido NÃO foi liberado. Abra o app e tente outro cartão ou pague no Pix.',
+    tag: 'card-declined-' + (order && order.id || ''), url: '/', kind: 'payment_declined', orderId: order && order.id },
+    { urgency: 'high', ttl: 86400 });
+}
+
+// Garante no webhook Asaas os eventos de cartao negado/analise (sem eles a
+// recusa nao chega e a cobranca fica PENDING). Preserva eventos existentes.
+let webhookEventsCheckedAt = 0;
+async function ensureAsaasWebhookEvents(force) {
+  if (!pagamentoReal()) return null;
+  if (!force && Date.now() - webhookEventsCheckedAt < 6 * 3600000) return db && db.settings ? db.settings.asaasWebhook || null : null;
+  webhookEventsCheckedAt = Date.now();
+  const wanted = ['PAYMENT_CONFIRMED','PAYMENT_RECEIVED','PAYMENT_OVERDUE','PAYMENT_REFUNDED','PAYMENT_CHARGEBACK_REQUESTED',
+    'PAYMENT_AWAITING_RISK_ANALYSIS','PAYMENT_APPROVED_BY_RISK_ANALYSIS','PAYMENT_REPROVED_BY_RISK_ANALYSIS',
+    'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED','PAYMENT_CREDIT_CARD_THREE_D_SECURE_CHALLENGE_FAILED',
+    'RECEIVABLE_ANTICIPATION_CREDITED','RECEIVABLE_ANTICIPATION_DENIED','RECEIVABLE_ANTICIPATION_CANCELLED'];
+  try {
+    const list = await asaasRequest('GET', '/webhooks?limit=100');
+    const hooks = (list && list.data) || [];
+    const hook = hooks.find(h => /\/api\/webhooks\/asaas/.test(String(h.url || '')));
+    if (!hook) throw new Error('Webhook do CuidaGo não encontrado no Asaas — crie em Integrações > Webhooks para https://cuidagoapp.com.br/api/webhooks/asaas');
+    const events = [...new Set([...(hook.events || []), ...wanted])];
+    let updated = false;
+    if (events.length !== (hook.events || []).length || hook.enabled === false || hook.interrupted) {
+      const payload = { name: hook.name || 'CuidaGo', url: hook.url, email: hook.email || undefined,
+        enabled: true, interrupted: false, apiVersion: hook.apiVersion || 3,
+        sendType: hook.sendType || 'SEQUENTIALLY', events };
+      if (ASAAS_WEBHOOK_TOKEN) payload.authToken = ASAAS_WEBHOOK_TOKEN;
+      await asaasRequest('PUT', '/webhooks/' + hook.id, payload);
+      updated = true;
+    }
+    const cfg = { ok: true, updated, events, checkedAt: Date.now(), error: null };
+    if (db && db.settings) { db.settings.asaasWebhook = cfg; saveDb(); }
+    return cfg;
+  } catch (e) {
+    const cfg = { ok: false, updated: false, events: wanted, checkedAt: Date.now(), error: e.message };
+    if (db && db.settings) { db.settings.asaasWebhook = cfg; saveDb(); }
+    return cfg;
+  }
+}
+
 async function createOrderCharge(order) {
   if (!pagamentoReal() || (order.payment && order.payment.chargeId)) return order.payment || null;
   const family = findUserById(order.familyId);
@@ -379,15 +470,14 @@ async function refreshPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
-    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
-    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+    const state = syncAsaasPayment(order.payment, pay);
+    if (state === 'confirmed') {
       const dispatch = markOrderPaid(order, 'polling');
       await saveDb();
       if (dispatch) pushNewOrder(order);
       return true;
     }
-    if (pay.status === 'OVERDUE' && order.payment.status === 'pending') order.payment.status = 'overdue';
-    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
+    if (state === 'risk_analysis' && order.status === 'awaiting_payment') order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
   } catch (e) { order.payment.checkError = e.message; }
   return false;
 }
@@ -1694,15 +1784,14 @@ async function refreshTipStatus(tip, force) {
   if (!force && tip.lastCheckedAt && Date.now() - tip.lastCheckedAt < 10000) return false;
   tip.lastCheckedAt = Date.now();
   try {
-    const pay = await asaasRequest('GET', '/payments/' + tip.chargeId); tip.asaasStatus = pay.status || null;
-    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+    const pay = await asaasRequest('GET', '/payments/' + tip.chargeId);
+    const state = syncAsaasPayment(tip, pay);
+    if (state === 'confirmed') {
       tip.status = 'paid'; tip.paidAt = Date.now();
       await creditTipIfPaid(tip);
       await saveDb();
       return true;
     }
-    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) tip.status = 'refunded';
-    else if (pay.status === 'OVERDUE' && tip.status === 'pending') tip.status = 'overdue';
   } catch (e) { tip.checkError = e.message; }
   return false;
 }
@@ -1991,14 +2080,13 @@ async function refreshShopPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
-    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
-    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+    const state = syncAsaasPayment(order.payment, pay);
+    if (state === 'confirmed') {
       markShopOrderPaid(order, 'polling');
       await saveDb();
       return true;
     }
-    if (pay.status === 'OVERDUE' && order.payment.status === 'pending') order.payment.status = 'overdue';
-    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
+    if (state === 'risk_analysis' && order.status === 'awaiting_payment') order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
   } catch (e) { order.payment.checkError = e.message; }
   return false;
 }
@@ -2361,14 +2449,13 @@ async function refreshDeliveryPaymentStatus(order, force) {
   order.payment.lastCheckedAt = Date.now();
   try {
     const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
-    order.payment.asaasStatus = pay.status || null; order.payment.asaasBillingType = pay.billingType || null; order.payment.checkError = null;
-    if (['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(pay.status)) {
+    const state = syncAsaasPayment(order.payment, pay);
+    if (state === 'confirmed') {
       markDeliveryOrderPaid(order, 'polling');
       await saveDb();
       return true;
     }
-    if (pay.status === 'OVERDUE' && order.payment.status === 'pending') order.payment.status = 'overdue';
-    if (['REFUNDED', 'CHARGEBACK_REQUESTED'].includes(pay.status)) order.payment.status = 'refunded';
+    if (state === 'risk_analysis' && order.status === 'awaiting_payment') order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
   } catch (e) { order.payment.checkError = e.message; }
   return false;
 }
@@ -2770,19 +2857,29 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('shop:')
         ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
     if (shopOrder) {
-      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) markShopOrderPaid(shopOrder, 'webhook');
-      else if (shopOrder.payment && ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) shopOrder.payment.status = 'refunded';
-      else if (event === 'PAYMENT_OVERDUE' && shopOrder.payment && shopOrder.payment.status === 'pending') shopOrder.payment.status = 'overdue';
+      const state = shopOrder.payment ? syncAsaasPayment(shopOrder.payment, pay, event) : null;
+      if (state === 'confirmed') markShopOrderPaid(shopOrder, 'webhook');
+      else if (state === 'declined') { shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([shopOrder.userId], shopOrder); }
+      else if (state === 'risk_analysis') shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
     const deliveryOrder = pay && ((db.deliveryOrders || []).find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference && String(pay.externalReference).startsWith('delivery:')
         ? (db.deliveryOrders || []).find(o => o.id === String(pay.externalReference).slice(9)) : null));
+    const extraOrder = pay && (db.deliveryOrders || []).find(o => o.extraPayment && o.extraPayment.chargeId === pay.id);
+    if (extraOrder) {
+      const state = syncAsaasPayment(extraOrder.extraPayment, pay, event);
+      if (state === 'confirmed') applyDeliveryExtra(extraOrder, extraOrder.extraPayment);
+      else if (state === 'declined') notifyCardDeclined([extraOrder.familyId], extraOrder);
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
     if (deliveryOrder) {
-      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) markDeliveryOrderPaid(deliveryOrder, 'webhook');
-      else if (deliveryOrder.payment && ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) deliveryOrder.payment.status = 'refunded';
-      else if (event === 'PAYMENT_OVERDUE' && deliveryOrder.payment && deliveryOrder.payment.status === 'pending') deliveryOrder.payment.status = 'overdue';
+      const state = deliveryOrder.payment ? syncAsaasPayment(deliveryOrder.payment, pay, event) : null;
+      if (state === 'confirmed') markDeliveryOrderPaid(deliveryOrder, 'webhook');
+      else if (state === 'declined') { deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([deliveryOrder.familyId], deliveryOrder); }
+      else if (state === 'risk_analysis') deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
@@ -2790,28 +2887,31 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('tip:')
         ? (db.tips || []).find(t => t.id === String(pay.externalReference).slice(4)) : null));
     if (tip) {
-      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
+      const state = syncAsaasPayment(tip, pay, event);
+      if (state === 'confirmed') {
         tip.status = 'paid'; tip.paidAt = Date.now();
         await creditTipIfPaid(tip);
-      } else if (['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) tip.status = 'refunded';
-      else if (event === 'PAYMENT_OVERDUE' && tip.status === 'pending') tip.status = 'overdue';
+      } else if (state === 'declined') notifyCardDeclined([tip.familyId], { id: tip.orderId });
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
-      if (order.payment) { order.payment.asaasStatus = pay.status || order.payment.asaasStatus || null; order.payment.lastWebhookEvent = event || null; order.payment.lastWebhookAt = Date.now(); }
-      if (event === 'PAYMENT_APPROVED_BY_RISK_ANALYSIS') { await refreshPaymentStatus(order, true); await saveDb(); return sendJson(res, 200, { ok: true }); }
-      if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
+      const state = order.payment ? syncAsaasPayment(order.payment, pay, event) : null;
+      if (state === 'confirmed') {
         const dispatch = markOrderPaid(order, 'webhook');
         await saveDb();
         if (dispatch) pushNewOrder(order);
         return sendJson(res, 200, { ok: true });
-      } else if (order.payment && ['PAYMENT_REFUNDED', 'PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) {
-        order.payment.status = 'refunded';
-      } else if (event === 'PAYMENT_OVERDUE' && order.payment.status === 'pending') {
-        order.payment.status = 'overdue';
+      }
+      if (state === 'declined') {
+        order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 30 * 60000);
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: 'manager', fromRole: 'manager', kind: 'system',
+          text: '❌ Cartão negado. O chamado NÃO foi liberado. Tente outro cartão ou pague no Pix no pedido.', createdAt: Date.now() });
+        notifyCardDeclined([order.familyId], order);
+      } else if (state === 'risk_analysis') {
+        order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       }
       await saveDb();
     }
@@ -3220,7 +3320,7 @@ async function handleApi(req, res, pathname, body) {
       .map(e => ({ ...e, userName: (findUserById(e.userId) || {}).name || '' }));
     const houseObligations = db.orders.filter(o => (o.houseObligation || 0) > 0 && ['pending','accepted','arrived','in_progress','completed'].includes(o.status))
       .map(o => ({ orderId: o.id, amount: o.houseObligation, status: o.status, voucher: !!o.voucherId, bonusAmount: o.bonusAmount || 0, discountAmount: o.discountAmount || 0, date: o.date }));
-    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts, anticipationConfig: db.settings.asaasAnticipation || null, asaasAccountStatus, webhookTokenConfigured: !!ASAAS_WEBHOOK_TOKEN, anticipations: anticipationOrders, anticipationFeeTotal: round2(anticipationOrders.reduce((a,x)=>a+(x.fee||0),0)),
+    return sendJson(res, 200, { available: round2(available), entries, pendingPayouts, anticipationConfig: db.settings.asaasAnticipation || null, asaasAccountStatus, webhookTokenConfigured: !!ASAAS_WEBHOOK_TOKEN, asaasWebhook: db.settings.asaasWebhook || null, anticipations: anticipationOrders, anticipationFeeTotal: round2(anticipationOrders.reduce((a,x)=>a+(x.fee||0),0)),
       pendingPayoutTotal: round2(pendingPayouts.reduce((a,e)=>a+e.amount,0)),
       houseObligations, houseObligationTotal: round2(houseObligations.reduce((a,e)=>a+e.amount,0)),
       withdrawRequests: (db.withdrawRequests || []).map(x => ({ ...x, userName: (findUserById(x.userId) || {}).name || '' })).sort((a,b)=>b.createdAt-a.createdAt),
@@ -3789,12 +3889,12 @@ async function handleApi(req, res, pathname, body) {
         }
       }
       const wantMethod = body && ['pix','card'].includes(body.method) ? body.method : null;
-      if (wantMethod && wantMethod !== order.paymentMethod) {
+      if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
         if (order.payment && order.payment.chargeId && pagamentoReal()) {
           try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* antiga expira */ }
         }
         order.payment = null;
-        order.paymentMethod = wantMethod;
+        if (wantMethod) order.paymentMethod = wantMethod;
       }
       order.status = 'awaiting_payment';
       order.paymentExpiresAt = Date.now() + 30 * 60000;
@@ -4155,12 +4255,12 @@ async function handleApi(req, res, pathname, body) {
       if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
     }
     if (action === 'payment-check') {
-      if (order.extraPayment && order.extraPayment.status === 'pending') {
+      if (order.extraPayment && ['pending','declined','overdue'].includes(order.extraPayment.status)) {
         if (!pagamentoReal()) applyDeliveryExtra(order, order.extraPayment);
         else {
           try {
             const pay = await asaasRequest('GET', '/payments/' + order.extraPayment.chargeId);
-            if (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status)) applyDeliveryExtra(order, order.extraPayment);
+            if (syncAsaasPayment(order.extraPayment, pay) === 'confirmed') applyDeliveryExtra(order, order.extraPayment);
           } catch (e) { order.extraPayment.checkError = e.message; }
         }
         await saveDb();
@@ -4184,11 +4284,11 @@ async function handleApi(req, res, pathname, body) {
         }
       }
       const wantMethod = body && ['pix','card'].includes(body.method) ? body.method : null;
-      if (wantMethod && wantMethod !== order.paymentMethod) {
+      if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
         if (order.payment && order.payment.chargeId && pagamentoReal()) {
           try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* antiga expira */ }
         }
-        order.payment = null; order.paymentMethod = wantMethod;
+        order.payment = null; if (wantMethod) order.paymentMethod = wantMethod;
       }
       order.status = 'awaiting_payment';
       order.paymentExpiresAt = Date.now() + 30 * 60000;
@@ -4876,12 +4976,12 @@ async function handleApi(req, res, pathname, body) {
       // Troca de meio: Pix indisponível (aguardando aprovação Asaas) ->
       // cartão imediato, ou tentar Pix de novo. Pedido nunca trava.
       const wantMethod = body && ['pix', 'card'].includes(body.method) ? body.method : null;
-      if (wantMethod && wantMethod !== order.paymentMethod) {
+      if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
         if (order.payment && order.payment.chargeId && pagamentoReal()) {
           try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* cobrança antiga expira sozinha */ }
         }
         order.payment = null;
-        order.paymentMethod = wantMethod;
+        if (wantMethod) order.paymentMethod = wantMethod;
       }
       if (!pagamentoReal()) {
         // Sem provedor real (teste local): confirma simulado p/ liberar.
@@ -5656,7 +5756,7 @@ const server = http.createServer(async (req, res) => {
 initDb()
   .then((where) => {
     ensureVapid();
-    ensureAutomaticAnticipation(true).then(cfg => {
+    ensureAutomaticAnticipation(true).then(cfg => { ensureAsaasWebhookEvents(true).catch(() => {});
       if (cfg) console.log('Antecipacao automatica Asaas:', cfg.enabled ? 'LIGADA' : 'nao ligou: ' + cfg.error);
     }).catch(() => {});
     server.listen(PORT, () => {

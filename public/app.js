@@ -744,6 +744,7 @@ function shopOrderHtml(o){
   ${o.fulfillment==='delivery'&&o.address?`<p class="small muted">Entregar em: ${esc([o.address.street,o.address.number,o.address.neighborhood,o.address.city,o.address.complement].filter(Boolean).join(', '))}</p>`:''}`;
   if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
     h += `<p class="muted small">${esc(asaasStatusLabel(o))}${o.paymentExpiresAt ? ' · Prazo para confirmar: até '+hm(o.paymentExpiresAt)+'. Se expirar, o pedido continua em Meus pedidos para você conferir.' : ''}</p>`;
+    h += paymentDeclinedHtml(o, `A.retryShopPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde. O estoque só baixa depois do pagamento confirmado.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix da lojinha" src="data:image/png;base64,${pay.pixQrImage}">`;
@@ -890,9 +891,8 @@ A.checkShopPayment = async function(id){
   try {
     const r = await api('POST','/shop/orders/'+id+'/payment-check',{});
     await reloadShop();
-    A.msg = r.order.status==='paid' || (r.order.payment && r.order.payment.status==='paid')
-      ? '✅ Pagamento confirmado! A Gestora já recebeu seu pedido da lojinha.'
-      : 'Ainda não apareceu como pago. Se acabou de pagar, espere um pouquinho e confira de novo.';
+    const cm = paymentCheckMessage(r.order, '✅ Pagamento confirmado! A Gestora já recebeu seu pedido da lojinha.');
+    if (cm.state==='err') { A.err=cm.msg; A.msg=''; } else { A.msg=cm.msg; A.err=''; }
     render();
   } catch(e){ A.err=e.message; render(); }
 };
@@ -921,6 +921,7 @@ function addrText(a){ return a ? [a.street,a.number,a.neighborhood,a.city,a.comp
 function deliveryPayHtml(o){
   const pay = o.payment || {}; let h = '';
   if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
+    h += `<p class="muted small">${esc(asaasStatusLabel(o))}</p>` + paymentDeclinedHtml(o, `A.retryDeliveryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
     if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${pay.pixQrImage}">`;
@@ -943,8 +944,8 @@ function deliveryPayHtml(o){
       ${o.vehicleType==='moto'?`<button class="btn btn-ghost btn-sm" onclick="A.deliverySwitchCar('${o.id}')">🚗 Trocar moto por carro</button>`:''}
       ${['pharmacy','shop'].includes(o.kind)?`<button class="btn btn-ghost btn-sm" onclick="A.deliveryPickupInstead('${o.id}')">🏪 Retirar no local (estorna a entrega)</button>`:''}
       <button class="btn btn-red btn-sm" onclick="A.cancelDelivery('${o.id}')">Cancelar com estorno total</button></div>`;
-      if (o.extraPayment && o.extraPayment.status==='pending') {
-        h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Valor extra de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento.
+      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) {
+        h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Valor extra de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento.'}
         ${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}
         ${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}
         ${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento extra</a>`:''}
@@ -972,7 +973,7 @@ function deliveryOrderHtml(o, viewerRole){
     h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
     if (o.waitAuthorizationRequired) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⚠️ <b>Tempo de espera pago acabou.</b> Autorize e pague +1h agora para o motorista continuar esperando.</div>`;
     if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
-      if (o.extraPayment && o.extraPayment.status==='pending') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> aguardando pagamento — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
+      if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${o.extraPayment.invoiceUrl?`<a class="btn btn-blue" href="${esc(o.extraPayment.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da extensão</a>`:''}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
       else h += `<button class="btn btn-blue btn-sm" onclick="A.extendWaiting('${o.id}')">⏳ Autorizar +1h de espera (${BRL(60*(o.waitPerMinute||0.75))})</button>`;
     }
   }
@@ -1197,7 +1198,10 @@ A.callElderlyCar = async function(){
 };
 A.checkDeliveryPayment = async function(id){
   try { const r=await api('POST','/delivery/orders/'+id+'/payment-check',{}); await reloadDelivery();
-    A.msg = r.order.payment && r.order.payment.status==='paid' ? '✅ Pagamento confirmado!' : 'Ainda não apareceu como pago. Espere um pouquinho e confira de novo.';
+    const cm = (r.order.extraPayment && r.order.extraPayment.status==='declined')
+      ? {msg:'❌ Cartão NEGADO no valor extra. Não foi aprovado — tente outro cartão ou Pix.',state:'err'}
+      : paymentCheckMessage(r.order, '✅ Pagamento confirmado! Liberado na hora.');
+    if (cm.state==='err') { A.err=cm.msg; A.msg=''; } else { A.msg=cm.msg; A.err=''; }
     render(); } catch(e){ A.err=e.message; render(); }
 };
 A.retryDeliveryPayment = async function(id, method){
@@ -1494,6 +1498,7 @@ function activeOrders(){ return A.mine.filter(o=>['awaiting_payment','pending','
   || (o.status==='expired_unpaid' && o.payment && o.payment.chargeId && !['refunded','credited'].includes(o.payment.status))); }
 function asaasStatusLabel(o){
   const st = o.payment && o.payment.asaasStatus;
+  if (o.payment && o.payment.status==='declined') return '❌ Cartão NEGADO — pagamento não aprovado. Tente outro cartão ou pague no Pix.';
   if (o.payment && o.payment.status==='paid') return '✅ Pagamento confirmado no Asaas';
   if (o.payment && o.payment.status==='refunded') return '↩️ Estornado no Asaas';
   if (o.payment && o.payment.status==='credited') return '💰 Valor ficou como crédito no app';
@@ -1502,6 +1507,20 @@ function asaasStatusLabel(o){
   if (st==='OVERDUE') return '⚠️ Cobrança vencida no Asaas';
   if (st) return 'Status no Asaas: '+st;
   return o.payment && o.payment.chargeId ? '⏳ Aguardando confirmação do Asaas' : 'Pagamento ainda não gerado';
+}
+function paymentDeclinedHtml(o, retryCall){
+  if(!o.payment || o.payment.status!=='declined') return '';
+  return `<div class="cert-banner" style="background:#fde8e8;border:2px solid #c0392b;color:#7b1d12"><b>❌ Cartão NEGADO.</b> ${esc(o.payment.declineReason||'O banco/operadora não aprovou.')} O pedido <b>não foi liberado</b> e nada foi confirmado. Tente outro cartão ou pague no Pix.</div>
+  <button class="btn btn-blue" onclick="${retryCall}('card')">💳 Tentar outro cartão</button>
+  <button class="btn btn-green" onclick="${retryCall}('pix')">Pix — pagar agora</button>`;
+}
+function paymentCheckMessage(o, okMsg){
+  const st=o.payment&&o.payment.asaasStatus;
+  if(o.payment&&o.payment.status==='paid') return {msg:okMsg,state:'ok'};
+  if(o.payment&&o.payment.status==='declined') return {msg:'❌ Conferi agora: cartão NEGADO. Não foi aprovado e o pedido não foi liberado. Tente outro cartão ou pague no Pix.',state:'err'};
+  if(st==='AWAITING_RISK_ANALYSIS') return {msg:'⏳ Conferi agora: cartão em análise de risco no Asaas. Se aprovar, libera na hora; se negar, aparece NEGADO aqui.',state:'info'};
+  if(o.payment&&o.payment.checkError) return {msg:'⚠️ Não consegui consultar o Asaas agora. Confira de novo em alguns segundos.',state:'err'};
+  return {msg:'⏳ Conferi agora: ainda aguardando pagamento/confirmação no Asaas. Se o cartão for negado, vai aparecer NEGADO aqui — não fica só pendente.',state:'info'};
 }
 function payCheckHtml(o){
   const c=A.payCheck;
@@ -2694,6 +2713,7 @@ function viewOrderDetail(){
     const amt = o.chargeAmount != null ? o.chargeAmount : o.total;
     h += `<div class="card"><h3>💳 Pague para liberar o chamado — ${BRL(amt)}</h3>
     <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>.${o.creditApplied>0 ? ' Crédito no app aplicado: '+BRL(o.creditApplied)+'.' : ''} Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
+    h += paymentDeclinedHtml(o, `A.retryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> O Pix só libera com a conta aprovada, prova de vida feita e chave Pix cadastrada no Asaas. Seu pedido <b>não foi cancelado</b>: pague com cartão agora para liberar o chamado, ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
     if (o.payment && o.payment.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.payment.pixQrImage}">`;
@@ -2830,12 +2850,12 @@ function viewOrderDetail(){
   }
   if (isFamily && !o.readOnlyShare && o.status === 'completed' && o.caregiverId) {
     const tips = o.tips || [];
-    const pendingTip = tips.find(t=>t.status==='pending' || t.status==='overdue');
+    const pendingTip = tips.find(t=>['pending','overdue','declined'].includes(t.status));
     const paidTips = tips.filter(t=>t.status==='paid');
     h += `<div class="card"><h3>💝 Gorjeta de agradecimento (opcional)</h3>
     <p class="small muted">Se o cuidado foi bom e você quiser agradecer, a gorjeta é <b>100% do cuidador, sem taxa da casa</b>. Sem obrigação e sem constrangimento — só se quiser.</p>
     ${paidTips.map(t=>`<p class="small">💝 Gorjeta de <b>${BRL(t.amount)}</b> enviada — obrigado pelo carinho!</p>`).join('')}
-    ${pendingTip ? `<p><b>Gorjeta de ${BRL(pendingTip.amount)} aguardando pagamento.</b></p>
+    ${pendingTip ? `<p><b>${pendingTip.status==='declined'?'❌ Cartão NEGADO na gorjeta — tente outro cartão ou Pix.':'Gorjeta de '+BRL(pendingTip.amount)+' aguardando pagamento.'}</b></p>
       ${pendingTip.pixQrImage?`<img class="preview" alt="QR Code Pix da gorjeta" src="data:image/png;base64,${pendingTip.pixQrImage}">`:''}
       ${pendingTip.pixPayload?`<label>Pix copia e cola da gorjeta</label><textarea readonly rows="3" onclick="this.select()">${esc(pendingTip.pixPayload)}</textarea>`:''}
       ${pendingTip.invoiceUrl?`<a class="btn btn-blue" href="${esc(pendingTip.invoiceUrl)}" target="_blank" rel="noopener">Abrir pagamento da gorjeta</a>`:''}
@@ -2911,9 +2931,10 @@ A.checkPayment = async function(id){
     let msg,state='info';
     if (o.status==='pending') { msg='✅ Pagamento confirmado! Chamado liberado para os cuidadores.'; state='ok'; }
     else if (o.status==='no_caregiver') { msg='✅ Pagamento confirmado, mas o pedido já tinha expirado — escolha abaixo estorno ou crédito no app.'; state='ok'; }
+    else if (o.payment && o.payment.status==='declined') { msg='❌ Conferi agora: cartão NEGADO. Não foi aprovado e o chamado NÃO foi liberado. Tente outro cartão ou pague no Pix pelos botões do pedido.'; state='err'; }
     else if (checkErr) { msg='⚠️ Não consegui consultar o Asaas agora ('+checkErr+'). Seu pedido continua aqui — toque em conferir de novo em alguns segundos.'; state='err'; }
-    else if (st==='AWAITING_RISK_ANALYSIS') msg='⏳ Conferi agora: o Asaas ainda está em análise de risco do cartão. Pode aparecer desconto/reserva no cartão antes da aprovação. O pedido fica em Meus pedidos e libera sozinho quando aprovar — confira de novo em alguns minutos.';
-    else if (st==='PENDING') msg='⏳ Conferi agora: o Asaas ainda mostra a cobrança como pendente (PENDING), sem confirmação. Isso acontece quando o cartão está em análise ou a conta recebedora aguarda aprovação de documentos no Asaas. Não pague outra vez: o pedido fica em Meus pedidos e libera sozinho quando o Asaas confirmar.';
+    else if (st==='AWAITING_RISK_ANALYSIS') msg='⏳ Conferi agora: cartão em análise de risco no Asaas. Se aprovar, libera na hora; se negar, aparece NEGADO aqui.';
+    else if (st==='PENDING') msg='⏳ Conferi agora: cobrança ainda aguardando pagamento/confirmação no Asaas. Se aprovar, libera na hora; se o cartão for negado, aparece NEGADO aqui.';
     else if (st==='OVERDUE') { msg='⚠️ Conferi agora: a cobrança está vencida no Asaas (OVERDUE) e não foi confirmada. Não pague essa cobrança de novo — gere um novo pagamento ou faça novo pedido.'; state='err'; }
     else if (['REFUNDED','CHARGEBACK_REQUESTED'].includes(st)) { msg='↩️ Conferi agora: o Asaas mostra '+st+' (estorno/chargeback). O chamado não foi liberado.'; state='err'; }
     else if (!o.payment||!o.payment.chargeId) { msg='⚠️ Ainda não há cobrança gerada neste pedido. Use o botão de gerar pagamento acima.'; state='err'; }
@@ -3433,7 +3454,8 @@ function managerExtrasHtml(){
   if (acct) h += `<div class="card ${acct.general==='APPROVED'?'':'red'}"><h3>🏦 Conta Asaas — ${acct.general==='APPROVED'?'✅ aprovada':'⚠️ pendente ('+esc(acct.general||'sem status')+')'}</h3>
     <p class="small">${acct.error?'Não consegui consultar o Asaas: '+esc(acct.error):'Documentação: <b>'+esc(acct.documentation||'-')+'</b> · Dados comerciais: <b>'+esc(acct.commercialInfo||'-')+'</b> · Conta bancária: <b>'+esc(acct.bankAccountInfo||'-')+'</b>'}</p>
     ${acct.general!=='APPROVED'?'<p class="small"><b>É isto que trava Pix e pode segurar cartão em análise:</b> reenvie no Asaas a CNH digital completa em PDF com QR Code (exportada da Carteira Digital de Trânsito) + selfie atual da titular, de frente, sem boné/óculos escuros. Enquanto não aprovar, pagamento pode ficar pendente/em análise e o chamado não libera.</p>':''}
-    <p class="small muted">Webhook: ${fin.webhookTokenConfigured?'token configurado no servidor (precisa ser o mesmo cadastrado no Asaas)':'sem token no servidor — eventos aceitos; conferência direta no botão Já paguei não depende do webhook'}.</p></div>`;
+    <p class="small muted">Webhook: ${fin.webhookTokenConfigured?'token configurado no servidor (precisa ser o mesmo cadastrado no Asaas)':'sem token no servidor — eventos aceitos; conferência direta no botão Já paguei não depende do webhook'}.</p>
+  <p class="small ${fin.asaasWebhook&&fin.asaasWebhook.ok?'':'err'}">${fin.asaasWebhook?(fin.asaasWebhook.ok?'✅ Eventos de cartão negado/análise ligados no Asaas'+(fin.asaasWebhook.updated?' (atualizei agora)':'')+'.':'⚠️ Não consegui ligar eventos de cartão negado no Asaas: '+esc(fin.asaasWebhook.error||'')):'Eventos do webhook ainda não conferidos nesta sessão.'}</p></div>`;
   const antCfg = fin.anticipationConfig;
   h += `<div class="card"><h3>💳 Antecipação automática do cartão (Asaas)</h3>
     <p class="small">${antCfg ? (antCfg.enabled ? '✅ <b>Ligada</b> — cobrança de cartão confirmada solicita antecipação sozinha; dinheiro em até 2 dias úteis. A taxa sai da sua parte, o cuidador recebe cheio.' : '⚠️ <b>Não ligou</b>: '+esc(antCfg.error||'verifique a conta Asaas')+' — cartão sem antecipar só libera em até 32 dias.') : 'Aguardando primeira verificação no Asaas.'}</p>
