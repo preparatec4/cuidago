@@ -883,11 +883,16 @@ function rememberCaregiverLocation(user, loc) {
 // A renewal deadline that passed without a new certificate blocks the caregiver.
 // Derived on every read: mutate certReview to 'blocked' when expired.
 function refreshCertStatus(u) {
-  // Bruno 2026-12-14: documento enviado entra automático, sem OK da Gestora.
-  // 'pending' antigo vira aprovado na leitura; renovação/bloqueio continuam
-  // sendo decisão da Gestora.
+  // Bruno 2026-12-14/15: cuidador, motorista e motoqueiro com cadastro e
+  // documentos obrigatórios completos entram automático, sem OK da Gestora,
+  // e já podem trabalhar. 'pending' antigo vira liberado na leitura.
+  // A Gestora continua vendo todos e pode bloquear/recusar, desativar ou
+  // excluir se algo estiver errado; renovação/bloqueio continuam dela.
   if (u && u.role === 'caregiver' && u.certReview === 'pending') {
     u.certReview = 'approved';
+  }
+  if (u && ['courier','driver'].includes(u.role) && u.approvalStatus === 'pending' && !u.disabledAt && !u.deletedAt) {
+    u.approvalStatus = 'approved';
   }
   if (u && u.role === 'caregiver' && u.certReview === 'renewal'
       && u.renewalDeadline && Date.now() > u.renewalDeadline) {
@@ -1038,7 +1043,7 @@ const TERMS_COMMON = [
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
   '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
-  '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. A Gestora pode aprovar, recusar, suspender ou excluir cadastros que descumpram estes termos, sem apagar o histórico financeiro já registrado.',
+  '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
 const TERMS_BY_ROLE = {
   family: TERMS_COMMON + '\n' + [
@@ -1055,7 +1060,7 @@ const TERMS_BY_ROLE = {
   ].join('\n'),
   transport: TERMS_COMMON + '\n' + [
     'TERMOS DO MOTORISTA/MOTOQUEIRO:',
-    '7. Você é autônomo e responde pela sua condução: CNH válida na categoria do veículo, documentos do veículo em dia, manutenção, combustível, multas, infrações e obediência às leis de trânsito. Seu cadastro passa pela aprovação da Gestora e você só recebe corrida do veículo que cadastrou (moto, carro ou ambos).',
+    '7. Você é autônomo e responde pela sua condução: CNH válida na categoria do veículo, documentos do veículo em dia, manutenção, combustível, multas, infrações e obediência às leis de trânsito. Com cadastro e documentos obrigatórios completos, sua liberação é imediata para ficar online e trabalhar, sem esperar OK da Gestora; ela pode bloquear/excluir depois se algo estiver errado. Você só recebe corrida do veículo que cadastrou (moto, carro ou ambos).',
     '8. Acidente, dano a passageiro, a terceiros ou ao veículo, causado pela sua condução, é responsabilidade sua e do seu seguro, conforme a lei. A Prepara Téc/CuidaGo não conduz seu veículo e não responde por ato de trânsito que não praticou, sem excluir direitos legais das vítimas nem responsabilidade da plataforma por falha própria dela.',
     '9. Mercadoria sob sua guarda: do momento da coleta (com foto) até a entrega (foto + nome de quem recebeu), você responde por extravio, queda, quebra, dano, troca ou entrega para a pessoa errada, e deve ressarcir o prejuízo comprovado. Confira a embalagem na coleta e recuse item proibido, vazando, sem embalagem ou diferente do pedido, avisando pelo app.',
     '10. Nunca transporte idoso/pessoa doente de moto — idoso só de carro. Não compartilhe telefone nem combine corrida por fora para burlar a comissão. Mantenha GPS ligado durante a corrida e trate passageiro, família e loja com respeito.',
@@ -1999,7 +2004,7 @@ async function refreshShopPaymentStatus(order, force) {
 }
 
 // ---- CuidaGo Entrega: motoqueiro + farmácias parceiras (Bruno 2026-12-14) --
-// Motoqueiro é quem se cadastrar, em qualquer lugar; Gestora aprova.
+// Motoqueiro/motorista é quem se cadastrar, em qualquer lugar; liberação imediata (Bruno 2026-12-15).
 // Só encomendas — nunca transportar pessoa/idoso de moto.
 function deliveryConfig() {
   const c = (db.settings && db.settings.delivery) || {};
@@ -2632,8 +2637,10 @@ async function handleApi(req, res, pathname, body) {
       prime: { active: false, trialEndsAt: null, method: null },
       online: false,
       createdAt: Date.now(),
-      // Motoqueiro/farmácia: Gestora aprova antes de trabalhar/vender.
-      approvalStatus: ['courier','driver','pharmacy'].includes(role) ? 'pending' : 'approved',
+      // Cuidador/motorista/motoqueiro: liberação imediata após cadastro e
+      // documentos obrigatórios completos, sem OK da Gestora (Bruno 2026-12-15).
+      // Só loja/farmácia continua aguardando a Gestora para vender.
+      approvalStatus: role === 'pharmacy' ? 'pending' : 'approved',
       cnh: ['courier','driver'].includes(role) ? String(cnh).slice(0, 40) : null,
       vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
       plates: ['courier','driver'].includes(role) ? {
@@ -4354,7 +4361,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (action === 'accept') {
       if (!canDrive(u, order.vehicleType || 'moto')) return sendErr(res, 403, order.vehicleType === 'car' ? 'Corrida de carro é só para quem cadastrou carro e foi aprovado. Idoso nunca vai de moto.' : 'Corrida de moto é só para quem cadastrou moto e foi aprovado.');
-      if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro ainda aguarda aprovação da Gestora.');
+      if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro está bloqueado pela Gestora. Fale com a Prepara Téc.');
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
       const busy = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
@@ -4482,7 +4489,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/courier/online') {
     const u = needRole(['courier','driver']); if (!u) return;
-    if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro de motoqueiro ainda aguarda aprovação da Gestora.');
+    if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro está bloqueado pela Gestora. Fale com a Prepara Téc.');
     u.online = !!(body && body.online);
     if (!u.online && !(db.deliveryOrders || []).some(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status))) {
       u.lastLocation = null;
@@ -4559,7 +4566,7 @@ async function handleApi(req, res, pathname, body) {
     db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager',
       text: decision === 'approve'
         ? (target.role === 'courier' ? '✅ Cadastro de motoqueiro aprovado! Fique online para receber corridas.' : target.role === 'driver' ? '✅ Cadastro de motorista aprovado! Fique online para receber corridas de carro.' : '✅ Farmácia aprovada! Cadastre seus produtos para vender.')
-        : 'Seu cadastro não foi aprovado pela Gestora. Fale com a Prepara Téc para saber o motivo.',
+        : 'Seu cadastro foi bloqueado pela Gestora. Fale com a Prepara Téc para saber o motivo.',
       kind: 'system', createdAt: Date.now() });
     await saveDb();
     return sendJson(res, 200, sanitizeUser(target, true));

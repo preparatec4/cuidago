@@ -348,7 +348,7 @@ function viewAuth(){
       <label>Foto da moto (se selecionou moto)</label><input name="motoPhoto" type="file" accept="image/*">
       <label>Veículo do carro — modelo/cor (se selecionou carro)</label><input name="vehicle" placeholder="Ex.: Onix prata">
       <label>Placa do carro (se selecionou carro)</label><input name="carPlate" placeholder="ABC1D23">
-      <p class="small muted">Seu cadastro passa pela aprovação da Gestora. Idoso nunca vai de moto — só de carro.</p>`
+      <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
@@ -436,8 +436,8 @@ A.submitRegister = async function(ev){
     }
     const data = await api('POST','/auth/register', body);
     await afterLogin(data);
-    if (A.authRole==='caregiver') A.msg = 'Cadastro criado! Seu certificado e seu atestado de bons antecedentes estão em conferência pela Gestora.';
-    if (A.authRole==='transport') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para ficar online e receber corridas.';
+    if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
+    if (A.authRole==='transport') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber corridas.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
@@ -1332,7 +1332,7 @@ function viewCourier(){
   if (A.tab==='account') return viewAccountGeneric(isDriver?'Motorista':'Motoqueiro', `<div class="kv"><span>Placa</span><b>${esc(A.user.plate||'—')}</b></div><div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.approvalStatus||A.user.approvalStatus||'pending')}</b></div>`);
   let h = `<h1>${isDriver?'🚗':'🛵'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}`;
   if ((d.approvalStatus||A.user.approvalStatus)!=='approved') {
-    return h + `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro de motorista/motoqueiro está <b>aguardando aprovação da Gestora</b>. Depois de aprovado, você fica online e recebe corridas em qualquer cidade.</div>`;
+    return h + `<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444">🚫 Seu cadastro de motorista/motoqueiro está <b>bloqueado pela Gestora</b>. Fale com a Prepara Téc para resolver.</div>`;
   }
   h += `<div class="card"><div class="row" style="align-items:center"><div><h3 style="margin:0">Receber corridas</h3>
   <p class="muted small">${d.online?'Você está ONLINE.':'Você está OFFLINE — ative para receber corridas.'}</p></div>
@@ -3871,17 +3871,17 @@ function viewManagerPeople(){
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
   h += managerPersonFormHtml('transport');
   h += `<h2>🛵 Motoqueiros e 🚗 motoristas (${couriers.length})</h2>
-  <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui. Aprove para ele ficar online e receber corridas.</p>`;
+  <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui <b>já liberado para trabalhar</b>, sem esperar seu OK. Se algo estiver errado, bloqueie, desative ou exclua.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
   couriers.forEach(u=>{
     h += `<div class="card"><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div>
-    <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'aprovado':u.approvalStatus==='rejected'?'recusado':'aguardando aprovação'}</span>
+    <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'liberado':u.approvalStatus==='rejected'?'bloqueado':'aguardando aprovação'}</span>
     ${u.online?'<span class="pill green">online</span>':''}
     ${u.motoPhoto?`<img class="preview" src="${esc(u.motoPhoto)}" alt="Moto de ${esc(u.name||'')}">`:''}
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar</button>`:''}
-    ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
+    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
+    ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
