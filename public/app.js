@@ -4535,6 +4535,7 @@ A.render = render; // exposed for debugging / automated checks
   }
   handleDeepLink();
   render();
+  registerSW(); // atualiza o cache da casca sem bloquear a abertura
   // 2) Confirmação no servidor em paralelo (nada em fila bloqueando a tela).
   const jobs = [];
   const job = (promise, apply) => jobs.push(Promise.resolve(promise).then(apply).catch(()=>{}));
