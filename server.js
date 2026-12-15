@@ -2016,7 +2016,7 @@ function deliveryConfig() {
     carBaseFee: money(c.carBaseFee, 3), carPerKm: money(c.carPerKm, 1.6),
     carPerMinute: money(c.carPerMinute, 0.25), carMinFee: money(c.carMinFee, 8),
     carPlatformPct: pct(c.carPlatformPct, 20),
-    waitFreeMinutes: Math.min(120, Math.max(0, Number(c.waitFreeMinutes != null ? c.waitFreeMinutes : 15) || 0)),
+    waitFreeMinutes: Math.min(120, Math.max(0, Number(c.waitFreeMinutes != null && (c.waitFreeMinutes !== 15 || c.waitToleranceV2) ? c.waitFreeMinutes : 10) || 0)),
     waitPerMinute: money(c.waitPerMinute, 0.75),
     waitCapMinutes: Math.min(720, Math.max(30, Number(c.waitCapMinutes) || 240)),
     acceptRadiusKm: Math.min(200, Math.max(1, Number(c.acceptRadiusKm) || 25)),
@@ -3036,7 +3036,7 @@ async function handleApi(req, res, pathname, body) {
         carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true,
         waitFreeMinutes: Math.min(120, Math.max(0, Number(d.waitFreeMinutes != null ? d.waitFreeMinutes : cur.waitFreeMinutes) || 0)),
         waitPerMinute: money(d.waitPerMinute, cur.waitPerMinute),
-        waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)),
+        waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)), waitToleranceV2: true,
         courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(d.courierAcceptAlertMinutes) || cur.courierAcceptAlertMinutes)),
         courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(d.courierRadiusExpandMinutes) || cur.courierRadiusExpandMinutes)),
         courierRadiusExpandKm: Math.min(100, Math.max(1, Number(d.courierRadiusExpandKm) || cur.courierRadiusExpandKm)),
@@ -3956,9 +3956,10 @@ async function handleApi(req, res, pathname, body) {
     const suggestion = packageSuggestion([{ packageSize: body && body.packageSize, weightKg: body && body.weightKg, quantity: 1 }]);
     const vehicleType = body && ['car','moto'].includes(body.vehicleType) ? body.vehicleType : suggestion.suggestedVehicle;
     const baseFee = deliveryFeeFor(distanceKm, vehicleType);
-    const wait = body && body.roundTrip ? waitingQuote(body.waitMinutes) : waitingQuote(0);
-    const fee = body && body.roundTrip ? round2(baseFee * 2 + wait.fee) : baseFee;
-    return sendJson(res, 200, { distanceKm, vehicleType, deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: deliveryConfig(),
+    const roundTrip = !!(body && (body.tripType === 'round_wait' || body.roundTrip));
+    const wait = roundTrip ? waitingQuote(body.waitMinutes) : waitingQuote(0);
+    const fee = roundTrip ? round2(baseFee * 2 + wait.fee) : baseFee;
+    return sendJson(res, 200, { distanceKm, vehicleType, roundTrip, tripType: roundTrip ? 'round_wait' : 'one_way', deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: deliveryConfig(),
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado pela distância padrão. Confira rua, número, bairro e cidade.' : 'Valor estimado pela distância.' });
@@ -4038,8 +4039,9 @@ async function handleApi(req, res, pathname, body) {
       : (['car','moto'].includes(b.vehicleType) ? b.vehicleType : suggestion.suggestedVehicle);
     const distanceKm = deliveryDistanceKm(pickupAddress, dropoffAddress);
     const oneWayFee = deliveryFeeFor(distanceKm, vehicleType);
-    const waitQuote = kind === 'elderly_ride' && b.roundTrip ? waitingQuote(b.waitMinutes) : waitingQuote(0);
-    const deliveryFee = kind === 'elderly_ride' && b.roundTrip ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
+    const elderlyRound = kind === 'elderly_ride' && (b.tripType === 'round_wait' || !!b.roundTrip);
+    const waitQuote = elderlyRound ? waitingQuote(b.waitMinutes) : waitingQuote(0);
+    const deliveryFee = elderlyRound ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
     let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0;
     if (kind === 'pharmacy') {
       commissionPct = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
@@ -4059,7 +4061,7 @@ async function handleApi(req, res, pathname, body) {
       courierAmount = round2(deliveryFee - platformAmount);
     }
     const total = round2(productSubtotal + deliveryFee);
-    const order = { id: nextId('delord'), kind, vehicleType, roundTrip: kind==='elderly_ride' && !!b.roundTrip,
+    const order = { id: nextId('delord'), kind, vehicleType, roundTrip: elderlyRound, tripType: kind==='elderly_ride' ? (elderlyRound ? 'round_wait' : 'one_way') : null,
       companion: kind==='elderly_ride' && !!b.companion, wheelchair: kind==='elderly_ride' && !!b.wheelchair,
       scheduledAt: kind==='elderly_ride' ? (b.scheduledAt || null) : null,
       waitEstimatedMinutes: waitQuote.estimatedMinutes, waitFreeMinutes: waitQuote.freeMinutes,
