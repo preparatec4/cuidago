@@ -3638,13 +3638,13 @@ async function handleApi(req, res, pathname, body) {
       if (u.role !== 'caregiver') return sendErr(res, 403, 'Transporte até o plantão é para o cuidador que aceitou o plantão.');
       shiftOrder = b.shiftOrderId ? findOrder(b.shiftOrderId) : null;
       if (!shiftOrder || shiftOrder.caregiverId !== u.id || !['accepted','arrived'].includes(shiftOrder.status)) {
-        return sendErr(res, 409, 'Aceite o plantão primeiro. O motoqueiro só é chamado para plantão aceito.');
+        return sendErr(res, 409, 'Aceite o plantão primeiro. O transporte para cuidador só é chamado para plantão aceito.');
       }
       const existing = (db.deliveryOrders || []).find(o => o.kind === 'caregiver_ride' && o.shiftOrderId === shiftOrder.id
         && ['awaiting_payment','waiting_courier','courier_accepted','collected'].includes(o.status));
-      if (existing) return sendErr(res, 409, 'Já existe um motoqueiro chamado para este plantão. Acompanhe em Entrega.');
+      if (existing) return sendErr(res, 409, 'Já existe um transporte chamado para este plantão. Acompanhe em Transporte.');
       pickupAddress = await ensureAddressGeo(cleanAddress(b.pickupAddress));
-      if (!pickupAddress) return sendErr(res, 400, 'Informe onde você está (rua e cidade) para o motoqueiro te buscar.');
+      if (!pickupAddress) return sendErr(res, 400, 'Informe onde você está (rua e cidade) para o ' + (b.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' te buscar.');
       dropoffAddress = shiftOrder.place === 'hospital'
         ? { street: (shiftOrder.hospital && shiftOrder.hospital.name) || 'Hospital', number: '', neighborhood: '', city: 'Contagem', complement: [shiftOrder.hospital && shiftOrder.hospital.sector, shiftOrder.hospital && shiftOrder.hospital.bed].filter(Boolean).join(' · '), lat: shiftOrder.lat, lng: shiftOrder.lng }
         : { ...(shiftOrder.address || {}), lat: shiftOrder.lat, lng: shiftOrder.lng };
@@ -3710,7 +3710,7 @@ async function handleApi(req, res, pathname, body) {
       if (total > round2(w.available - reserved)) {
         order.status = 'cancelled';
         await saveDb();
-        return sendErr(res, 400, 'Crédito da carteira insuficiente para o motoqueiro (R$ ' + total.toFixed(2).replace('.', ',') + '). Pague com Pix ou cartão.');
+        return sendErr(res, 400, 'Crédito da carteira insuficiente para o transporte (R$ ' + total.toFixed(2).replace('.', ',') + '). Pague com Pix ou cartão.');
       }
       db.walletEntries.push({ id: nextId('w'), userId: u.id, orderId: null, deliveryOrderId: order.id,
         type: 'withdraw', amount: total, status: 'done', kind: 'caregiver_ride_pay', createdAt: Date.now() });
@@ -3729,8 +3729,8 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 201, { order: deliveryOrderView(order, u),
       note: order.paymentError || (order.status === 'waiting_courier'
-        ? 'Pago com crédito da carteira. Motoqueiros perto da coleta já foram avisados.'
-        : 'Pague para liberar. Só depois do pagamento a farmácia/motoqueiro recebe o pedido.') });
+        ? 'Pago com crédito da carteira. ' + (order.vehicleType === 'car' ? 'Motoristas' : 'Motoqueiros') + ' perto da coleta já foram avisados.'
+        : 'Pague para liberar. Só depois do pagamento o pedido é liberado para quem vai atender.') });
   }
   const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead))?$/);
   if (mDelivery && method === 'POST') {

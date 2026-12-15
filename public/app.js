@@ -168,7 +168,7 @@ function setTabbar(){
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Moto','🛵'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Transporte','🛵🚗'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
@@ -964,7 +964,7 @@ function deliveryOrderHtml(o, viewerRole){
   <div class="kv"><span>Entrega</span><b>${esc(addrText(o.dropoffAddress))}</b></div>`;
   if (o.courierName) h += `<div class="kv"><span>${o.vehicleType==='car'?'Motorista':'Motoqueiro'}</span><b>${esc(o.courierName)}${o.courierPlate?' · placa '+esc(o.courierPlate):''}</b></div>`;
   if (o.courierLat!=null && ['courier_accepted','collected'].includes(o.status)) {
-    h += `<p class="small">📍 Motoqueiro no mapa: <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${o.courierLat}&mlon=${o.courierLng}#map=16/${o.courierLat}/${o.courierLng}">ver localização</a> <span class="muted">(${dt(o.courierLocAt)})</span></p>`;
+    h += `<p class="small">📍 ${o.vehicleType==='car'?'Motorista':'Motoqueiro'} no mapa: <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${o.courierLat}&mlon=${o.courierLng}#map=16/${o.courierLat}/${o.courierLng}">ver localização</a> <span class="muted">(${dt(o.courierLocAt)})</span></p>`;
   }
   if (o.pickupPhoto) h += `<p class="small muted">Foto da coleta:</p><img class="preview" src="${esc(o.pickupPhoto)}" alt="Foto da coleta">`;
   if (o.deliveryPhoto) h += `<p class="small muted">Foto da entrega${o.receiverName?' — recebeu: '+esc(o.receiverName):''}</p><img class="preview" src="${esc(o.deliveryPhoto)}" alt="Foto da entrega">`;
@@ -1186,18 +1186,20 @@ A.cancelDelivery = async function(id){
 function caregiverRideHtml(o){
   const rides = ((A.delivery||{}).myOrders||[]).filter(x=>x.kind==='caregiver_ride' && x.shiftOrderId===o.id
     && ['awaiting_payment','waiting_courier','courier_accepted','collected','delivered'].includes(x.status));
-  let h = `<div class="card"><h3 style="margin-top:0">🛵 Motoqueiro CuidaGo</h3>`;
+  const rideWho = A.rideVehicle==='car' ? 'motorista' : 'motoqueiro';
+  let h = `<div class="card"><h3 style="margin-top:0">🛵🚗 Transporte para cuidador</h3>`;
   if (rides.length) h += rides.map(x=>deliveryOrderHtml(x,'caregiver')).join('');
   else if (o.status==='accepted') {
     const q = A.rideQuote[o.id];
-    h += `<p><b>Deseja chamar o motoqueiro do CuidaGo para te transportar até a residência?</b></p>
+    h += `<p><b>Deseja chamar transporte do CuidaGo para te levar até o plantão?</b></p>
+    <p class="small muted">Escolha moto ou carro: quem te busca é o motoqueiro ou o motorista, conforme o veículo escolhido.</p>
     <div class="seg">
       <button class="${(A.rideVehicle||'moto')==='moto'?'on':''}" onclick="A.rideVehicle='moto';delete A.rideQuote['${o.id}'];render()">🛵 Moto</button>
       <button class="${A.rideVehicle==='car'?'on':''}" onclick="A.rideVehicle='car';delete A.rideQuote['${o.id}'];render()">🚗 Carro</button>
     </div>
     <p class="small muted">Você paga a corrida (Pix, cartão ou crédito da carteira). Se não quiser, é só ignorar — nada acontece.</p>
     <h3>Onde você está?</h3>
-    <p class="small muted">O motoqueiro te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque. O destino é o endereço do plantão que a família pediu — você não precisa digitar.</p>
+    <p class="small muted">O ${rideWho} te busca <b>onde você estiver</b>: toque para usar seu GPS atual e confira/ajuste o ponto de embarque. O destino é o endereço do plantão que a família pediu — você não precisa digitar.</p>
     <button class="btn btn-blue" onclick="A.useRideGps('${o.id}')">📍 Usar minha localização atual</button>
     ${A.rideGps && A.rideGps[o.id] ? '<p class="small">✅ GPS capturado — confira o endereço abaixo e ajuste se precisar.</p>' : ''}
     ${deliveryAddressFields('ride-pickup-'+o.id, (A.ridePickup||{})[o.id] || {})}
@@ -1209,8 +1211,8 @@ function caregiverRideHtml(o){
       <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button>
       <button class="${A.deliveryMethod==='wallet'?'on':''}" onclick="A.deliveryMethod='wallet';render()">Crédito da carteira (${BRL((A.wallet||{}).available||0)})</button>
     </div>
-    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Chamar ${A.rideVehicle==='car'?'carro':'motoqueiro'} por ${BRL(q.deliveryFee)}</button>`;
-  } else h += `<p class="small muted">O motoqueiro pode ser chamado depois que você aceitar o plantão.</p>`;
+    <button class="btn btn-green" onclick="A.callRide('${o.id}')">Chamar ${rideWho} por ${BRL(q.deliveryFee)}</button>`;
+  } else h += `<p class="small muted">O transporte para cuidador (moto ou carro) pode ser chamado depois que você aceitar o plantão.</p>`;
   return h + `</div>`;
 }
 A.useRideGps = function(shiftOrderId){
@@ -1250,10 +1252,10 @@ A.callRide = async function(shiftOrderId){
 };
 function viewDeliveryCaregiver(){
   const d = A.delivery || { myOrders:[] };
-  let h = `<h1>🛵 Moto até o plantão</h1>${banner()}
-  <p class="small muted">Ao aceitar um plantão, você pode chamar o motoqueiro do CuidaGo para te transportar até a residência. O valor aparece antes de confirmar. Se recusar, nada acontece.</p>`;
+  let h = `<h1>🛵🚗 Transporte até o plantão</h1>${banner()}
+  <p class="small muted">Ao aceitar um plantão, você pode chamar transporte do CuidaGo — moto ou carro — para te levar até o plantão. Quem te busca é o motoqueiro ou o motorista, conforme o veículo escolhido. O valor aparece antes de confirmar. Se recusar, nada acontece.</p>`;
   const accepted = (A.mine||[]).filter(o=>o.status==='accepted');
-  if (!accepted.length && !(d.myOrders||[]).length) h += `<div class="empty">Aceite um plantão para chamar o motoqueiro aqui ou direto no plantão aceito.</div>`;
+  if (!accepted.length && !(d.myOrders||[]).length) h += `<div class="empty">Aceite um plantão para chamar o transporte aqui ou direto no plantão aceito.</div>`;
   accepted.forEach(o=>{ h += caregiverRideHtml(o); });
   const others = (d.myOrders||[]).filter(x=>!accepted.some(o=>o.id===x.shiftOrderId));
   if (others.length) h += `<h2>Minhas corridas</h2>` + others.map(o=>deliveryOrderHtml(o,'caregiver')).join('');
