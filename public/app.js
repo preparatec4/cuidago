@@ -201,9 +201,10 @@ function savedCardFromUser(){
   const c=A.user&&A.user.savedCard;
   return c&&(c.hasSavedCard||c.last4||c.savedAt||c.brand)?c:null;
 }
-function legacyDeviceCard(){
-  try { const c=JSON.parse(localStorage.getItem('cuidago_card')||'null'); return c&&c.last4?c:null; } catch(e){ return null; }
-}
+// Cartao antigo de demonstracao (so no aparelho, sem token) foi ZERADO a
+// pedido do Bruno (2026-12-15): apaga o residuo e nunca mais lembra dele.
+try{ localStorage.removeItem('cuidago_card'); }catch(e){}
+function legacyDeviceCard(){ return null; }
 async function refreshSavedCard(force){
   if(!A.token||!A.user) return false;
   const now=Date.now();
@@ -1667,8 +1668,6 @@ function cardFormHtml(prefix, kind, id, amount, tipId){
   let h=`<div class="card" style="border:2px solid #2563eb;margin:12px 0">
     <h3 style="margin-top:0">💳 Pagar com cartão — ${BRL(amount)}</h3>
     <p class="small muted">Resultado na hora: <b style="color:#15803d">tarja verde = liberado</b>, <b style="color:#b91c1c">tarja vermelha = negado</b>.</p>`;
-  const legacy=!saved?legacyDeviceCard():null;
-  if(legacy) h+=`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400;font-size:16px">💳 <b>Seu cartão final ${esc(legacy.last4)} está salvo só neste aparelho</b>, da versão antiga, sem autorização para cobrar. Por isso o formulário aparece <b>uma última vez</b>: preencha abaixo com “Salvar este cartão” marcado e pague. Depois disso, neste e em qualquer aparelho, fica só um toque, sem formulário.</div>`;
   if(saved){
     h+=`<div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:12px;padding:14px;margin:10px 0">
       <div style="font-size:18px;font-weight:800">💳 ${savedCardLabel(saved)}</div>
@@ -1677,19 +1676,19 @@ function cardFormHtml(prefix, kind, id, amount, tipId){
       ${installmentSummaryHtml(prefix,amount,(A.cardDrafts[prefix]||{}).installments)}
       <button id="${prefix}-saved-submit" class="btn btn-blue" onclick="A.paySavedCard('${prefix}','${kind}','${id}'${tipArg})">Pagar ${BRL(amount)} com ${savedCardLabel(saved)}</button>
       <div class="row" style="gap:8px;margin-top:8px">
-        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('${prefix}-new-card').style.display='block';this.style.display='none'">Usar outro cartão</button>
+        <button class="btn btn-ghost btn-sm" onclick="document.getElementById('${prefix}-new-card').style.display='block';this.style.display='none'">🔄 Trocar cartão</button>
         <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button>
       </div></div>
-    <div id="${prefix}-new-card" style="display:none"><h4>Outro cartão</h4>`;
+    <div id="${prefix}-new-card" style="display:none"><h4>🔄 Trocar cartão</h4><p class="small muted">Preencha o cartão novo e pague: ele é salvo e <b>substitui o cartão antigo</b> para os próximos pedidos.</p>`;
   }
   const draft=A.cardDrafts[prefix]||{};
   const instSelected=inst.replace(`value="${draft.installments||'1'}"`,`value="${draft.installments||'1'}" selected`);
   h+=`${cardFieldsHtml(prefix)}
     <label>Parcelas</label><select id="${prefix}-installments" onchange="A.updateInstallments('${prefix}',${Number(amount||0)},'${prefix}-installments','${prefix}-submit','Pagar {total} no cartão')">${instSelected}</select>
     ${saved?'':installmentSummaryHtml(prefix,amount,draft.installments)}
-    <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="${prefix}-save-card" type="checkbox" ${draft.saveCard===false?'':'checked'} style="width:auto;margin-top:3px">
-      <span><b>Salvar este cartão para pagar com um toque</b><br><span class="small muted">Autorizo o Asaas a guardar um token seguro do cartão. O CuidaGo não guarda número nem CVV; você pode remover quando quiser na Conta.</span></span></label>
-    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipArg})">${legacy?`Ativar cartão final ${esc(legacy.last4)} e pagar ${BRL(amount)}`:`Pagar ${BRL(amount)} no cartão`}</button>
+    <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="${prefix}-save-card" type="checkbox" checked style="width:auto;margin-top:3px">
+      <span><b>Salvar este cartão para pagar com um toque</b><br><span class="small muted">Ao pagar, este cartão fica salvo${saved?' e substitui o antigo':''} para os próximos pedidos, sem digitar de novo. Autorizo o Asaas a guardar um token seguro; o CuidaGo não guarda número nem CVV. Dá para trocar ou remover quando quiser.</span></span></label>
+    <button id="${prefix}-submit" class="btn btn-blue" onclick="A.payCard('${prefix}','${kind}','${id}'${tipArg})">${saved?`Pagar ${BRL(amount)} com o cartão novo e salvar`:`Pagar ${BRL(amount)} e salvar este cartão`}</button>
     <p class="small muted">Pagamento processado pelo Asaas dentro do aplicativo, sem abrir página externa.</p>`;
   if(saved) h+=`</div>`;
   return h+`</div>`;
@@ -1729,7 +1728,7 @@ A.payCard = async function(prefix, kind, id, tipId){
   A.err=''; A.msg='';
   try {
     const r=await api('POST','/card-payments',{kind,id,tipId:tipId||null,
-      installments:Number(val('installments')||1), saveCard:!!(saveEl&&saveEl.checked),
+      installments:Number(val('installments')||1), saveCard:true,
       card:{number:val('number'),holderName:val('holder-name'),expiry:val('expiry'),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
     await afterCardPayment(prefix,kind,r);
@@ -1740,17 +1739,16 @@ A.payCard = async function(prefix, kind, id, tipId){
 
 function savedCardAccountHtml(){
   const c=savedCardFromUser();
-  const legacy=!c?legacyDeviceCard():null;
   return `<div class="card"><h3>💳 Cartão salvo para pagar com um toque</h3>
   ${c?`<p style="font-size:18px;font-weight:800">${savedCardLabel(c)}</p>
   <p class="small muted">Nas próximas compras, o CuidaGo mostra este cartão e você só toca em pagar — sem digitar número, validade ou CVV de novo.</p>
-  <div class="row" style="gap:8px"><button class="btn btn-ghost btn-sm" onclick="document.getElementById('acc-card-swap').style.display='block';this.style.display='none'">Trocar de cartão</button>
+  <div class="row" style="gap:8px"><button class="btn btn-blue btn-sm" onclick="document.getElementById('acc-card-swap').style.display='block';this.style.display='none'">🔄 Trocar cartão</button>
   <button class="btn btn-ghost btn-sm" onclick="A.removeSavedCard()">Remover cartão salvo</button></div>
-  <div id="acc-card-swap" style="display:none"><h4>Trocar de cartão</h4>`:(legacy?`<div class="cert-banner" style="background:#fff4d6;border:2px solid #d9a400">💳 O cartão antigo final <b>${esc(legacy.last4)}</b> estava só neste aparelho, sem token para cobrar. Ative uma última vez abaixo; depois fica um toque, sem formulário.</div>`:'<p class="muted small">Nenhum cartão salvo. Cadastre uma vez e depois pague com um toque, igual Uber e 99.</p>')}
+  <div id="acc-card-swap" style="display:none"><h4>🔄 Trocar cartão</h4><p class="small muted">Preencha o cartão novo e salve: ele <b>substitui o antigo</b> na hora.</p>`:'<p class="muted small">Nenhum cartão salvo. Cadastre uma vez e depois pague com um toque, igual Uber e 99.</p>'}
   ${cardFieldsHtml('acc-card')}
   <label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0;cursor:pointer"><input id="acc-card-consent" type="checkbox" checked style="width:auto;margin-top:3px">
     <span><b>Autorizo salvar este cartão</b><br><span class="small muted">O Asaas guarda um token seguro; o CuidaGo não guarda número nem CVV. Posso remover quando quiser.</span></span></label>
-  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Trocar cartão salvo':(legacy?`Ativar cartão final ${esc(legacy.last4)} para um toque`:'Salvar cartão')}</button>${c?'</div>':''}</div>`;
+  <button id="acc-card-submit" class="btn btn-blue" onclick="A.saveCardAccount()">${c?'Salvar cartão novo (substitui o antigo)':'Salvar cartão'}</button>${c?'</div>':''}</div>`;
 }
 A.saveCardAccount = async function(){
   const prefix='acc-card';

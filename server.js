@@ -637,7 +637,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     ctx.payment.installments = parsed.installments; ctx.payment.status = 'pending';
     ctx.payment.declinedAt = null; ctx.payment.declineReason = null;
     let savedCard = savedCardMeta(user);
-    if (!useSavedCard && body && body.saveCard) {
+    if (!useSavedCard && body && body.saveCard !== false) {
       const brand = parsed.creditCard.number[0] === '4' ? 'Visa' : parsed.creditCard.number[0] === '5' ? 'Mastercard' : 'Cartão';
       user.savedCard = { token: 'simulado-' + parsed.last4, brand, last4: parsed.last4, savedAt: Date.now(), consentAt: Date.now() };
       savedCard = savedCardMeta(user);
@@ -652,7 +652,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   let savedCard = savedCardMeta(user);
   let savedCardError = null;
   let tokenizedNow = false;
-  if (!useSavedCard && body && body.saveCard) {
+  if (!useSavedCard && body && body.saveCard !== false) {
     try {
       savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, null);
       tokenizedNow = true;
@@ -1121,6 +1121,20 @@ function normalizeDb(parsed) {
     if (typeof pr.weightKg !== 'number') pr.weightKg = 0;
   }
   delete out.shopEvents;
+  // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
+  // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
+  // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
+  // O proximo pagamento com cartao novo salva o token e passa a ser um toque.
+  out.settings.cardResetBruno20261215 = out.settings.cardResetBruno20261215 || {};
+  if (out.settings.cardResetBruno20261215.done !== true) {
+    for (const u of (out.users || [])) {
+      if (u && String(u.email || '').toLowerCase() === 'bruno425310@gmail.com') {
+        u.savedCard = null;
+        u.cardResetAt = Date.now();
+      }
+    }
+    out.settings.cardResetBruno20261215 = { done: true, at: Date.now() };
+  }
   return out;
 }
 
