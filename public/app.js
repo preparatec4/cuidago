@@ -131,6 +131,23 @@ function moneyNote(){
   }
   return '<div class="money-note">Atenção: a movimentação de dinheiro real ainda não está ativa — os valores aparecem apenas na carteira dentro do app.</div>';
 }
+/* Forma de pagamento SEM MIMIMI (Bruno 2026-12-14): todo chamado mostra
+   bem destacado se a familia pagou Pix (cai imediato no fim) ou cartao
+   (cai em ate 2 dias uteis), antes de aceitar e depois de aceito. */
+function payMethodBanner(method, contexto){
+  const fim = contexto==='corrida' ? 'no fim da corrida' : contexto==='pedido' ? 'na conclusão do pedido' : 'no fim do plantão';
+  if (method==='pix') return `<div class="cert-banner ok" style="font-size:1.05em;border:2px solid #1a9e54">⚡ <b>Pagamento em Pix</b> — seu dinheiro cai <b>imediato ${fim}</b>.</div>`;
+  if (method==='card') return `<div class="cert-banner" style="font-size:1.05em;background:#fff4d6;border:2px solid #d9a400">💳 <b>Pagamento em cartão</b> — seu dinheiro cai em <b>até 2 dias úteis</b> depois do fim. Não cai na hora.</div>`;
+  if (method==='wallet') return `<div class="cert-banner ok" style="font-size:1.05em;border:2px solid #1a9e54">💰 <b>Pagamento com crédito da carteira</b> — cai <b>imediato ${fim}</b>.</div>`;
+  return '';
+}
+function payMethodEntryLabel(e){
+  if (!e || e.type==='withdraw') return '';
+  if (e.paymentMethod==='pix') return ' · ⚡ Pix (imediato)';
+  if (e.paymentMethod==='card') return ' · 💳 Cartão (até 2 dias úteis)';
+  if (e.paymentMethod==='wallet') return ' · 💰 crédito da carteira';
+  return '';
+}
 async function refreshPayStatus(){
   try {
     const s = await api('GET','/manager/status');
@@ -355,9 +372,9 @@ function viewAuth(){
 }
 function termsSummary(role){
   const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
-  if(role==='transport') return base+'Respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
-  if(role==='pharmacy') return base+'Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
-  if(role==='caregiver') return base+'Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
+  if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
+  if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
+  if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
 }
 async function loadTerms(role){
@@ -959,6 +976,8 @@ function deliveryOrderHtml(o, viewerRole){
   h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
   if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua farmácia recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>`;
+  if (viewerRole==='courier') h += payMethodBanner(o.paymentMethod,'corrida');
+  if (viewerRole==='pharmacy') h += payMethodBanner(o.paymentMethod,'pedido');
   if (viewerRole==='manager') h += `<div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
     <div class="kv"><span>Farmácia / motoqueiro</span><b>${BRL(o.pharmacyAmount||0)} / ${BRL(o.courierAmount||0)}</b></div>`;
   h += `<div class="kv"><span>Coleta</span><b>${esc(addrText(o.pickupAddress))}</b></div>
@@ -1395,6 +1414,7 @@ function viewWalletGeneric(title){
   let h=`<h1>💰 Carteira — ${esc(title)}</h1>${banner()}${moneyNote()}
   <div class="card"><div class="kv"><span>Disponível para saque</span><b>${BRL(w.available)}</b></div>
   <div class="kv"><span>A receber (pendente)</span><b>${BRL(w.pending)}</b></div>
+  <p class="small"><b>⚡ Pix:</b> cai imediato no fim do serviço. <b>💳 Cartão:</b> cai em até 2 dias úteis — fica em “a receber” até liberar.</p>
   <label>Valor do saque (R$)</label><input id="wd-amount" type="number" min="1" step="0.01">
   <label>Chave Pix</label><input id="wd-pix" placeholder="CPF/CNPJ, e-mail, telefone ou aleatória">
   <button class="btn btn-green" onclick="A.withdraw()">Solicitar saque via Pix</button>
@@ -1403,7 +1423,7 @@ function viewWalletGeneric(title){
   const entries=(w.entries||[]).slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,30);
   if(!entries.length) h+=`<div class="empty">Sem movimentações ainda.</div>`;
   entries.forEach(e=>{ h+=`<div class="card"><div class="kv"><span>${esc(e.kind||e.type)} · ${dt(e.createdAt)}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)}</b></div>
-    <p class="small muted">${esc(e.status||'')}${e.payoutError?' · '+esc(e.payoutError):''}</p></div>`; });
+    <p class="small muted">${e.status==='pending'?'⏳ a receber':e.status==='available'?'✅ disponível':esc(e.status||'')}${payMethodEntryLabel(e)}${e.payoutError?' · '+esc(e.payoutError):''}</p></div>`; });
   return h;
 }
 function viewAccountGeneric(title, extra){
@@ -1593,6 +1613,7 @@ function orderCard(o, clickable){
     <div class="meta">📅 ${o.date?esc(o.date.split('-').reverse().join('/')):dt(o.createdAt)} · ${esc(o.windowLabel||(o.duration+'h'))}${o.arrivalTime?' · chegada '+esc(o.arrivalTime.replace(':00','h')):''} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
     <div class="price-big">${BRL(o.total)}</div>
     <div class="meta">${esc(orderPaymentNote(o))}</div>
+    ${A.user && A.user.role==='caregiver' ? payMethodBanner(o.paymentMethod,'plantao') : ''}
     <div class="meta">Pedido feito em ${dt(o.createdAt)}</div>
   </div>`;
 }
@@ -2097,7 +2118,7 @@ function activeShiftPanelHtml(){
     return `<div class="card active-shift">
     <h2 style="margin:0">💙 ${statusTxt}</h2>
     <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''} · ${placeLabel(o.place)} · ${o.duration}h${endTxt}</div>
-    <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : (o.hospital ? o.hospital.name||'' : ''))}</div>
+    <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : (o.hospital ? o.hospital.name||'' : ''))}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="emergency-row">
       <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
       ${arrived
@@ -2149,7 +2170,7 @@ function viewCaregiverHome(){
     <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
     ${o.hospital ? `<div class="meta">🏥 ${esc(o.hospital.name||'')} ${esc(o.hospital.sector||'')} ${esc(o.hospital.bed||'')}</div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
-    <div class="meta">💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'} · 📅 ${dt(o.createdAt)}</div>
+    <div class="meta">📅 ${dt(o.createdAt)}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="price-big">${BRL(o.total)}</div>
     <div class="small muted">Você recebe ${BRL(o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:80)||80)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
     ${moneyNote()}
@@ -2239,6 +2260,7 @@ function viewCaregiverAccount(){
   h += `<div class="card"><h3>💰 Minha carteira</h3>
   <div class="kv"><span>Disponível para saque</span><b>${BRL(w.available)}</b></div>
   <div class="kv"><span>A receber (pendente)</span><b>${BRL(w.pending)}</b></div>
+  <p class="small"><b>⚡ Pix:</b> cai imediato no fim do plantão. <b>💳 Cartão:</b> cai em até 2 dias úteis — fica em “a receber” até liberar.</p>
   ${moneyNote()}
   <label>Valor do saque (R$)</label><input id="wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 100,00">
   <label>Chave Pix</label><input id="wd-pix" placeholder="CPF, e-mail, telefone ou chave aleatória">
@@ -2246,7 +2268,7 @@ function viewCaregiverAccount(){
   <p class="small muted">O pedido vai para a Gestora aprovar e pagar — não é saque instantâneo.</p>
   ${(w.withdrawRequests||[]).length?'<h3>Meus pedidos de saque</h3>'+w.withdrawRequests.slice(0,8).map(r=>`<div class="kv"><span>${dt(r.createdAt)} · ${esc(r.status)}</span><b>${BRL(r.amount)}</b></div>${r.note?'<p class="small muted">'+esc(r.note)+'</p>':''}`).join(''):''}
   <h3>Extrato</h3>
-  ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':e.kind==='tip'?'💝 Gorjeta (100% sua)':'Recebimento')} · ${dt(e.createdAt)}${e.note?'<br><span class="small muted">'+esc(e.note)+'</span>':''}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${esc(e.status||'')}</span></b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
+  ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':e.kind==='tip'?'💝 Gorjeta (100% sua)':'Recebimento')} · ${dt(e.createdAt)}${e.note?'<br><span class="small muted">'+esc(e.note)+'</span>':''}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${e.status==='pending'?'⏳ a receber':e.status==='available'?'✅ disponível':esc(e.status||'')}</span>${payMethodEntryLabel(e)}</b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
   </div>`;
   h += `<div class="card"><h3>📄 Certificado</h3>
   <div class="kv"><span>Status</span><b>${esc(c.certReview || A.user.certReview || '—')}</b></div>
@@ -2594,7 +2616,7 @@ function viewOrderDetail(){
   const isCaregiver = me.role === 'caregiver';
   const isFamily = me.role === 'family';
   const active = ['accepted','arrived','in_progress'].includes(o.status);
-  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToApp()">← Voltar</button><h1>Plantão ${placeLabel(o.place)} · ${o.duration}h</h1>${banner()}${statusPill(o.status)}`;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToApp()">← Voltar</button><h1>Plantão ${placeLabel(o.place)} · ${o.duration}h</h1>${banner()}${statusPill(o.status)}${isCaregiver?payMethodBanner(o.paymentMethod,'plantao'):''}`;
   // 4-step tracking
   const steps = ['Confirmado','A caminho','Chegou','Em andamento'];
   const idx = o.status==='pending' ? 0 : stepIndex(o.status);

@@ -429,12 +429,12 @@ async function payoutCaregiver(order, amount, kind) {
       transferId = t.id || null;
     } catch (e) { status = 'pending'; error = e.message; }
   }
-  const entry = { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: round2(amount), status, kind: kind || 'shift', transferId, payoutError: error, createdAt: now };
+  const entry = { id: nextId('w'), userId: order.caregiverId, orderId: order.id, type: 'credit', amount: round2(amount), status, kind: kind || 'shift', paymentMethod: order.paymentMethod || null, transferId, payoutError: error, createdAt: now };
   db.walletEntries.push(entry);
   return entry;
 }
 
-async function payoutToUser(userId, amount, kind, refId, description) {
+async function payoutToUser(userId, amount, kind, refId, description, paymentMethod) {
   amount = round2(amount);
   if (!(amount > 0)) return null;
   let status = 'available', transferId = null, error = null;
@@ -447,7 +447,7 @@ async function payoutToUser(userId, amount, kind, refId, description) {
       transferId = t.id || null;
     } catch (e) { status = 'pending'; error = e.message; }
   }
-  const entry = { id: nextId('w'), userId, orderId: null, deliveryOrderId: refId || null, type: 'credit', amount, status, kind: kind || 'delivery', transferId, payoutError: error, createdAt: Date.now() };
+  const entry = { id: nextId('w'), userId, orderId: null, deliveryOrderId: refId || null, type: 'credit', amount, status, kind: kind || 'delivery', paymentMethod: paymentMethod || null, transferId, payoutError: error, createdAt: Date.now() };
   db.walletEntries.push(entry);
   return entry;
 }
@@ -915,7 +915,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento, cancelamento e estorno: o preço aparece antes de confirmar e o pagamento é feito antes da liberação, por Pix ou cartão quando disponíveis. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento.',
+  '4. Pagamento, cancelamento e estorno: o preço aparece antes de confirmar e o pagamento é feito antes da liberação, por Pix ou cartão quando disponíveis. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. A Gestora pode aprovar, recusar, suspender ou excluir cadastros que descumpram estes termos, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
@@ -2266,11 +2266,11 @@ async function settleDeliveryOrder(order) {
   const ph = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
   if (ph && order.pharmacyAmount > 0) {
     await payoutToUser(ph.ownerUserId, order.pharmacyAmount, 'pharmacy_sale', order.id,
-      'CuidaGo farmácia ' + order.id);
+      'CuidaGo farmácia ' + order.id, order.paymentMethod);
   }
   if (order.courierId && order.courierAmount > 0) {
     await payoutToUser(order.courierId, order.courierAmount, 'delivery_ride', order.id,
-      'CuidaGo corrida ' + order.id);
+      'CuidaGo corrida ' + order.id, order.paymentMethod);
   }
   if (order.commissionAmount > 0 || order.platformAmount > 0) {
     const mgr = db.users.find(x => x.role === 'manager' && !x.deletedAt);
