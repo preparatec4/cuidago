@@ -20,26 +20,6 @@
     "updatedAt": 1797390000000
   },
   {
-    "id": "lead-maria-serrano",
-    "name": "Maria (família do Serrano)",
-    "city": "Belo Horizonte",
-    "neighborhood": "Serrano",
-    "phone": "31 99529-8407",
-    "email": "",
-    "instagram": "",
-    "signal": "Família contratando cuidador(a) para fins de semana, 09h às 20h.",
-    "source": "Anúncio público em página do bairro Santa Terezinha",
-    "sourceUrl": "https://www.instagram.com/p/DV8tONkCqT3/",
-    "priority": 90,
-    "status": "aguardando_aprovacao",
-    "notes": "Anúncio de mar/2026: confirmar se ainda precisa. Telefone público do anúncio.",
-    "niche": "Família precisando de cuidador de idosos",
-    "approvedAt": null,
-    "sentAt": null,
-    "createdAt": 1797390000000,
-    "updatedAt": 1797390000000
-  },
-  {
     "id": "lead-christianne",
     "name": "Christianne Jacome",
     "city": "Belo Horizonte",

@@ -1455,7 +1455,6 @@ function normalizeDb(parsed) {
   // Bruno chamou 5 famílias do Radar no Instagram em 16/12/2026
   // (Lucianna, Christianne, Washington, Rosa Maria e Maria Eugênia).
   // Marcar como enviado UMA vez para o card ficar verde e ele não repetir.
-  // Maria do Serrano (só WhatsApp) não entra: não foi chamada ainda.
   if (out.managerLeadsSentBruno20261216V1 !== true) {
     const sentIds = new Set(['lead-lucianna','lead-christianne','lead-washington','lead-rosa','lead-maria-eugenia']);
     for (const lead of out.managerLeads) {
@@ -1468,6 +1467,16 @@ function normalizeDb(parsed) {
       }
     }
     out.managerLeadsSentBruno20261216V1 = true;
+  }
+  // Bruno pediu remover Maria do Serrano em 16/12/2026: o WhatsApp dela
+  // aparece apenas para convidar, sem conta ativa. Remover uma vez do
+  // estado já salvo e impedir retorno pelo seed.
+  if (out.managerLeadsRemoveMariaSerrano20261216V1 !== true) {
+    out.managerLeads = out.managerLeads.filter(lead => {
+      const digits = String(lead.phone || '').replace(/\D/g, '');
+      return lead.id !== 'lead-maria-serrano' && digits !== '31995298407' && digits !== '5531995298407';
+    });
+    out.managerLeadsRemoveMariaSerrano20261216V1 = true;
   }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
@@ -1489,10 +1498,11 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
-    if (parsed.managerLeadsSentBruno20261216V1 !== true) saveDbSync();
+    if (needsLeadMigrationSave) saveDbSync();
   } catch (e) {
     db = normalizeDb(seedData());
     saveDbSync();
@@ -1518,8 +1528,9 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true;
     db = normalizeDb(parsed);
-    if (parsed.managerLeadsSentBruno20261216V1 !== true) await persistDb();
+    if (needsLeadMigrationSave) await persistDb();
   } else {
     db = normalizeDb(seedData());
     await persistDb();
