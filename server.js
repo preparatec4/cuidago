@@ -1150,8 +1150,8 @@ function seedData() {
         pickupLat: null, pickupLng: null, catalogVersion: 'utensilios-idoso-2026-12-15' },
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
-      delivery: { commissionOwnDeliveryPct: 10, commissionMotoPct: 18,
-        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true },
+      delivery: { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18,
+        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true },
     },
     ads: [], // anuncios sao gerados dos produtos proprios + escola opcional
     alerts: [],
@@ -1257,7 +1257,7 @@ function normalizeDb(parsed) {
   // Bruno 2026-12-15: anuncio so de produto proprio em promocao e, se quiser,
   // da escola. Farmacia/supermercado/outra empresa nao entra no rodizio.
   out.ads = (Array.isArray(out.ads) ? out.ads : []).filter(ad => ad && ad.type === 'school');
-  out.settings.delivery = { commissionOwnDeliveryPct: 10, commissionMotoPct: 18, errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, ...(out.settings.delivery || {}) };
+  out.settings.delivery = { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18, errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, ...(out.settings.delivery || {}) };
   // Preco do carro na faixa Uber/99Pop (Bruno 2026-12-14): migra o padrao
   // antigo (min R$10, R$1,80/km) uma unica vez; depois vale o que a Gestora
   // salvar em Financas. Nao ativa nenhuma promocao.
@@ -1268,6 +1268,13 @@ function normalizeDb(parsed) {
   // e 80% motorista/motoboy. Migra uma vez; depois a Gestora pode editar.
   if (out.settings.delivery.transportCommission20V1 !== true) {
     Object.assign(out.settings.delivery, { errandPlatformPct: 20, carPlatformPct: 20, transportCommission20V1: true });
+  }
+  // Bruno 2026-12-16: preco do produto da loja parceira e FIXO, nao muda
+  // conforme quem entrega. Comissao unica inicial de 18% embutida sobre o
+  // liquido desejado (100 -> 121,95 sempre); migra uma vez e sincroniza os
+  // campos antigos para nenhuma tela/calculo voltar a variar 10/18.
+  if (out.settings.delivery.storeFixedPriceV1 !== true) {
+    Object.assign(out.settings.delivery, { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18, storeFixedPriceV1: true });
   }
   for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications']) if (!Array.isArray(out[k])) out[k] = [];
   // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
@@ -1698,9 +1705,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-15.3';
+const TERMS_VERSION = '2026-12-16.1';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026 (atualização 3).',
+  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 1).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -1736,7 +1743,7 @@ const TERMS_BY_ROLE = {
     'TERMOS DA LOJA/FARMÁCIA PARCEIRA:',
     '7. Sua loja responde pelo produto que vende: qualidade, procedência, validade, conservação, embalagem segura, preço, estoque, informações do anúncio e nota/documento fiscal quando exigido. Remédio só com as exigências legais (receita quando obrigatória).',
     '8. Entrega ao condutor: ao entregar o pedido ao motorista/motoqueiro, confira se é o condutor certo do pedido (nome/placa/código mostrado no app) e só libere para ele, registrando a coleta. A loja fica ciente de que, depois da coleta registrada, a guarda da mercadoria passa ao condutor até a entrega; antes da coleta, e se entregar para a pessoa errada, a responsabilidade é da loja.',
-    '9. Preço e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula automaticamente o preço pago pelo cliente embutindo a comissão configurada (padrão 10% quando a loja entrega e 18% quando o CuidaGo entrega): preço do cliente = líquido ÷ (1 − comissão). A loja recebe o líquido integral do produto; na entrega própria recebe também a taxa de entrega mostrada, e na entrega CuidaGo a corrida é cobrada separada do cliente. Se a loja fizer entrega própria, ela responde pela sua própria entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
+    '9. Preço fixo e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula um único preço fixo para o cliente embutindo a comissão única configurada (padrão inicial de 18%): preço do cliente = líquido ÷ (1 − comissão). Exemplo: líquido de R$ 100,00 vira preço fixo de R$ 121,95, igual na retirada, na entrega própria e na entrega CuidaGo; a loja recebe os R$ 100,00 do produto e o CuidaGo fica com R$ 21,95. A entrega é separada do preço do produto: na entrega CuidaGo, a taxa pela distância é cobrada à parte do cliente e dividida entre entregador e CuidaGo; na entrega própria, não há taxa de entrega do CuidaGo no pedido e a loja responde pela sua entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
   ].join('\n'),
 };
 function termsForRole(role) {
@@ -3022,9 +3029,13 @@ function deliveryConfig() {
   const c = (db.settings && db.settings.delivery) || {};
   const pct = (v, d) => Math.min(90, Math.max(0, Number(v != null ? v : d) || 0));
   const money = (v, d) => Math.max(0, round2(Number(v != null ? v : d) || 0));
+  const storeCommissionPct = pct(c.storeCommissionPct != null ? c.storeCommissionPct : c.commissionMotoPct, 18);
   return {
-    commissionOwnDeliveryPct: pct(c.commissionOwnDeliveryPct, 10),
-    commissionMotoPct: pct(c.commissionMotoPct, 18),
+    storeCommissionPct,
+    // Compatibilidade: campos antigos sempre iguais a comissao unica, para
+    // o preco nunca voltar a variar conforme quem entrega.
+    commissionOwnDeliveryPct: storeCommissionPct,
+    commissionMotoPct: storeCommissionPct,
     errandPlatformPct: pct(c.errandPlatformPct, 20),
     baseFee: money(c.baseFee, 2), perKm: money(c.perKm, 1.1),
     perMinute: money(c.perMinute, 0.15),
@@ -3135,21 +3146,23 @@ function pharmacyProductView(pr, viewer) {
   const ph = (db.pharmacies || []).find(x => x.id === pr.pharmacyId);
   const cfg = deliveryConfig();
   const netPrice = storeNetPrice(pr);
-  const priceOwnDelivery = storeGrossPrice(netPrice, cfg.commissionOwnDeliveryPct);
-  const priceCuidaGoDelivery = storeGrossPrice(netPrice, cfg.commissionMotoPct);
+  const fixedPrice = storeGrossPrice(netPrice, cfg.storeCommissionPct);
+  const priceOwnDelivery = fixedPrice;
+  const priceCuidaGoDelivery = fixedPrice;
   const out = { id: pr.id, pharmacyId: pr.pharmacyId, pharmacyName: ph ? ph.name : '',
     name: pr.name, size: pr.size || '', packageSize: cleanPackageSize(pr.packageSize), weightKg: cleanWeightKg(pr.weightKg), description: pr.description || '',
     photo: pr.photo || null,
-    // Cliente paga o bruto com a comissao embutida; price = entrega CuidaGo
-    // (padrao da tela). A loja recebe netPrice integralmente.
-    price: priceCuidaGoDelivery, priceOwnDelivery, priceCuidaGoDelivery,
+    // Preco FIXO do cliente, igual em retirada/entrega propria/CuidaGo.
+    // A loja recebe netPrice integralmente; entrega e cobrada a parte.
+    price: fixedPrice, priceOwnDelivery, priceCuidaGoDelivery,
     stock: Math.max(0, Math.floor(Number(pr.stock) || 0)),
     stockAvailable: pharmacyStockAvailable(pr), active: !!pr.active,
     createdAt: pr.createdAt, updatedAt: pr.updatedAt };
   if (viewer && (viewer.role === 'manager' || (ph && ph.ownerUserId === viewer.id))) {
     out.netPrice = netPrice;
-    out.commissionOwnDeliveryPct = cfg.commissionOwnDeliveryPct;
-    out.commissionCuidaGoDeliveryPct = cfg.commissionMotoPct;
+    out.storeCommissionPct = cfg.storeCommissionPct;
+    out.commissionOwnDeliveryPct = cfg.storeCommissionPct;
+    out.commissionCuidaGoDeliveryPct = cfg.storeCommissionPct;
   }
   return out;
 }
@@ -4220,9 +4233,9 @@ async function handleApi(req, res, pathname, body) {
       const d = s.delivery; const pct = (v, cur) => Math.min(90, Math.max(0, Number(v != null ? v : cur) || 0));
       const money = (v, cur) => Math.max(0, round2(Number(v != null ? v : cur) || 0));
       const cur = deliveryConfig();
+      const storeCommissionPct = pct(d.storeCommissionPct != null ? d.storeCommissionPct : (d.commissionMotoPct != null ? d.commissionMotoPct : d.commissionOwnDeliveryPct), cur.storeCommissionPct);
       db.settings.delivery = {
-        commissionOwnDeliveryPct: pct(d.commissionOwnDeliveryPct, cur.commissionOwnDeliveryPct),
-        commissionMotoPct: pct(d.commissionMotoPct, cur.commissionMotoPct),
+        storeCommissionPct, commissionOwnDeliveryPct: storeCommissionPct, commissionMotoPct: storeCommissionPct, storeFixedPriceV1: true, storeNetPriceV1: true, transportCommission20V1: true,
         errandPlatformPct: pct(d.errandPlatformPct, cur.errandPlatformPct),
         baseFee: money(d.baseFee, cur.baseFee), perKm: money(d.perKm, cur.perKm),
         perMinute: money(d.perMinute, cur.perMinute),
@@ -5271,7 +5284,7 @@ async function handleApi(req, res, pathname, body) {
         if (!pr) return sendErr(res, 404, 'Um produto não está mais nesta farmácia. Atualize a página.');
         const avail = pharmacyStockAvailable(pr);
         if (qty > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + pr.name + '": restam ' + avail + '.');
-        const commissionForPrice = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
+        const commissionForPrice = cfg.storeCommissionPct; // preco fixo: nao varia por entrega
         const unitNetPrice = storeNetPrice(pr);
         const unitPrice = storeGrossPrice(unitNetPrice, commissionForPrice);
         items.push({ productId: pr.id, name: pr.name, size: pr.size || '', packageSize: cleanPackageSize(pr.packageSize), weightKg: cleanWeightKg(pr.weightKg),
@@ -5330,14 +5343,17 @@ async function handleApi(req, res, pathname, body) {
     const oneWayFee = deliveryFeeFor(distanceKm, vehicleType);
     const elderlyRound = kind === 'elderly_ride' && (b.tripType === 'round_wait' || !!b.roundTrip);
     const waitQuote = elderlyRound ? waitingQuote(b.waitMinutes) : waitingQuote(0);
-    const deliveryFee = elderlyRound ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
+    // Entrega propria da loja: sem taxa de entrega no pedido (Bruno
+    // 2026-12-16). So a entrega CuidaGo cobra a corrida pela distancia.
+    const deliveryFee = kind === 'pharmacy' && fulfillment === 'pharmacy_own' ? 0
+      : elderlyRound ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
     let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0;
     if (kind === 'pharmacy') {
-      commissionPct = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
+      commissionPct = cfg.storeCommissionPct; // comissao unica do produto
       // Comissao embutida no preco bruto: a loja recebe o liquido integral.
       // Diferenca (e nao % arredondado) para fechar centavo a centavo.
       commissionAmount = round2(productSubtotal - productNetSubtotal);
-      pharmacyAmount = round2(productNetSubtotal + (fulfillment === 'pharmacy_own' ? deliveryFee : 0));
+      pharmacyAmount = round2(productNetSubtotal); // loja recebe o liquido integral do produto
       if (fulfillment === 'car' || fulfillment === 'moto') {
         // Corrida de entrega (moto ou carro): comissao inicial 20% CuidaGo
         // e 80% motoboy/motorista, editavel na Gestora. A comissao do
@@ -5623,19 +5639,8 @@ async function handleApi(req, res, pathname, body) {
       if (action === 'pickup-instead') {
         if (!['pharmacy','shop'].includes(order.kind)) return sendErr(res, 409, 'Retirar no local só vale para farmácia ou lojinha.');
         recordFamilyChoice(order, 'retirar no local');
-        let productRefund = 0;
-        if (order.kind === 'pharmacy' && Number(order.productNetSubtotal) > 0) {
-          const pickupGross = (order.items || []).reduce((a, it) =>
-            a + round2(storeGrossPrice(it.unitNetPrice, cfg.commissionOwnDeliveryPct) * (it.quantity || 1)), 0);
-          productRefund = round2(Math.max(0, (order.productSubtotal || 0) - pickupGross));
-          order.productSubtotal = round2((order.productSubtotal || 0) - productRefund);
-          order.commissionPct = cfg.commissionOwnDeliveryPct;
-          order.commissionAmount = round2(order.productSubtotal - order.productNetSubtotal);
-          for (const it of (order.items || [])) {
-            it.unitPrice = storeGrossPrice(it.unitNetPrice, cfg.commissionOwnDeliveryPct);
-            it.lineTotal = round2(it.unitPrice * (it.quantity || 1));
-          }
-        }
+        // Preco do produto e fixo tambem na retirada: estorna so a entrega.
+        const productRefund = 0;
         const refundFee = round2((order.deliveryFee || 0) + productRefund);
         const creditRefund = round2(Math.min(order.creditApplied || 0, refundFee));
         const cashRefund = round2(refundFee - creditRefund);
@@ -5652,7 +5657,7 @@ async function handleApi(req, res, pathname, body) {
         order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
         order.fulfillment = 'pickup';
         order.status = 'ready_pickup';
-        order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Estorno de entrega' + (productRefund > 0 ? ' e diferença do preço do produto' : '') + ': R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
+        order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Preço do produto mantido; estorno só da entrega: R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
         const ph2 = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
         if (ph2) deliveryNotify(order, [ph2.ownerUserId], '🏪 A família vai retirar o pedido na farmácia. Termine de separar e entregue no balcão com nome de quem retirou.');
         deliveryNotify(order, managerIds(), '🏪 Família trocou entrega por retirada no local. Entrega estornada.');
