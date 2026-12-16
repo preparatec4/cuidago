@@ -179,8 +179,13 @@ function managerDashboardData() {
   const users = db.users.filter(x => !x.deletedAt && x.role !== 'manager');
   users.forEach(refreshCertStatus);
   const byRole = {};
+  // Motoqueiro/motorista contam pelo veículo cadastrado: quem tem moto E carro
+  // aparece nos dois contadores (antes caía só em motorista e sumia do motoqueiro).
+  const roleList = role => role === 'courier' ? users.filter(x => vehicleTypesOf(x).includes('moto'))
+    : role === 'driver' ? users.filter(x => vehicleTypesOf(x).includes('car'))
+    : users.filter(x => x.role === role);
   for (const role of ['family','caregiver','courier','driver','pharmacy']) {
-    const list = users.filter(x => x.role === role);
+    const list = roleList(role);
     byRole[role] = { total:list.length, online:list.filter(x=>x.online).length,
       today:list.filter(x=>(x.createdAt||0)>=dayStart).length,
       week:list.filter(x=>(x.createdAt||0)>=weekStart).length,
@@ -205,6 +210,7 @@ function managerDashboardData() {
     disabledAt:x.disabledAt||null, createdAt:x.createdAt||null, createdManuallyByManager:!!x.createdManuallyByManager,
     hasBackgroundCheck:!!(x.backgroundCheck&&x.backgroundCheck.dataUrl), hasCertificate:!!x.certPhoto }));
   const notifications = (db.managerNotifications || []).slice(0,50);
+  byRole.transportBoth = users.filter(x => vehicleTypesOf(x).includes('moto') && vehicleTypesOf(x).includes('car')).length;
   return { generatedAt:now, byRole,
     registrations:{ today:users.filter(x=>(x.createdAt||0)>=dayStart).length,
       week:users.filter(x=>(x.createdAt||0)>=weekStart).length, total:users.length },

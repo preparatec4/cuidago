@@ -4196,16 +4196,16 @@ function viewManagerDashboard(){
     <div><b>${o.active||0}</b><span>plantões ativos</span></div>
     <div class="${at.openSos?'danger':''}"><b>${at.openSos||0}</b><span>SOS abertos</span></div>
   </div>`;
+  h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
+    ${[['caregiver','🧑‍⚕️ cuidadores'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
+    <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
+  </div>${by.transportBoth?`<p class="small muted">${by.transportBoth} pessoa(s) com moto e carro contam nos dois: motoqueiros e motoristas.</p>`:''}`;
   h+=`<div class="card"><h3 style="margin-top:0">💰 Dinheiro</h3>
     <div class="kv"><span>Hoje — total pago</span><b>${BRL(m.today&&m.today.gross)}</b></div>
     <div class="kv"><span>Hoje — sua parte estimada</span><b>${BRL(m.today&&m.today.managerShare)}</b></div>
     <div class="kv"><span>7 dias — total pago</span><b>${BRL(m.week&&m.week.gross)}</b></div>
     <div class="kv"><span>30 dias — total pago</span><b>${BRL(m.month&&m.month.gross)}</b></div>
     <button class="btn btn-blue btn-sm" onclick="A.goTab('finances')">Abrir Finanças</button></div>`;
-  h+=`<h2>👥 Cadastros</h2><div class="monitor-stats">
-    ${[['caregiver','cuidadores'],['family','familiares'],['driver','motoristas'],['courier','motoqueiros'],['pharmacy','lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
-    <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
-  </div>`;
   h+=`<div class="card"><h3 style="margin-top:0">⚡ Ações rápidas</h3><div class="row" style="flex-wrap:wrap">
     <button class="btn btn-green btn-sm" onclick="A.goTab('people')">➕ Adicionar pessoa</button>
     <button class="btn btn-blue btn-sm" onclick="A.goTab('monitoring')">◎ Mapa ao vivo</button>
