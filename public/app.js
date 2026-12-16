@@ -5168,7 +5168,8 @@ A.copyLeadMessage=async function(id){
 };
 A.updateLeadStatus=async function(id,status){
   try{const r=await api('PATCH','/manager/leads/'+encodeURIComponent(id),{status});A.manager.leads=r.leads||A.manager.leads; if(A.leadResults)A.leadResults=A.leadResults.map(x=>x.id===id?{...x,status}:x);
-    A.msg=status==='aprovado'?'Lead aprovado. Agora você pode copiar a mensagem e abrir o contato.':status==='enviado'?'Marcado como enviado.':'Lead atualizado.';A.err='';}
+    const all=A.manager.leads||[];A.manager.leadCounts={total:all.length,aguardando:all.filter(x=>['aguardando_aprovacao','confirmar'].includes(x.status)).length,aprovados:all.filter(x=>x.status==='aprovado').length,enviados:all.filter(x=>x.status==='enviado').length};
+    A.msg=status==='aprovado'?'Lead aprovado. Agora você pode copiar a mensagem e abrir o contato.':status==='enviado'?'✅ Marcado como ENVIADO. O card ficou verde para você não mandar de novo para a mesma pessoa.':'Lead atualizado.';A.err='';}
   catch(e){A.err=e.message;} render();
 };
 A.addFamilyLead=async function(ev){
@@ -5195,6 +5196,7 @@ function viewManagerRadar(){
     <div><b>${counts.aprovados||0}</b><span>aprovadas p/ enviar</span></div>
     <div><b>${counts.enviados||0}</b><span>enviadas</span></div>
   </div>
+  <div class="radar-legend-enviado">🟩 Card verde = já enviado. Não mande de novo para a mesma pessoa.</div>
   <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias no Radar</h3>
     <p class="small muted">Escolha as características e aperte <b>Buscar</b>. As pessoas aparecem aqui dentro do CuidaGo, sem abrir Google nem outro site de busca.</p>
     <label>Cidade</label>
@@ -5244,19 +5246,21 @@ function viewManagerRadar(){
     const approved=['aprovado','enviado','respondeu'].includes(l.status);
     const digits=leadPhoneDigits(l);
     const insta=String(l.instagram||'').replace(/^@/,'');
-    return `<div class="card" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
-      <h3 style="margin:0">${esc(l.name)}</h3>
+    const sent=l.status==='enviado';
+    return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
+      <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
       <div class="meta">${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
-      <span class="pill ${approved?'green':l.status==='nao_chamar'?'red':'amber'}">${leadStatusLabel(l.status)}</span>
+      <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
+      ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
       <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
-      ${approved?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
+      ${approved&&!sent?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
       ${!approved && l.status!=='nao_chamar'?`<button class="btn btn-green btn-sm" onclick="A.updateLeadStatus('${l.id}','aprovado')">✅ Aprovar para enviar</button>`:''}
-      ${approved?`<button class="btn btn-blue btn-sm" onclick="A.copyLeadMessage('${l.id}')">📋 Copiar mensagem</button>`:''}
-      ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}?text=${encodeURIComponent(leadMessage(l))}">Abrir WhatsApp</a>`:''}
-      ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">Abrir Instagram</a>`:''}
-      ${approved&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
+      ${approved&&!sent?`<button class="btn btn-blue btn-sm" onclick="A.copyLeadMessage('${l.id}')">📋 Copiar mensagem</button>`:''}
+      ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}${sent?'':'?text='+encodeURIComponent(leadMessage(l))}">${sent?'Ver conversa no WhatsApp':'Abrir WhatsApp'}</a>`:''}
+      ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
+      ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
       ${l.status==='aprovado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','enviado')">Marcar enviado</button>`:''}
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}
       ${l.status!=='nao_chamar'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','nao_chamar')">Não chamar</button>`:''}

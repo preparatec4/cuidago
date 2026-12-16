@@ -1452,6 +1452,23 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar famílias seed:', e.message); }
     out.managerLeadsSeedV1 = true;
   }
+  // Bruno chamou 5 famílias do Radar no Instagram em 16/12/2026
+  // (Lucianna, Christianne, Washington, Rosa Maria e Maria Eugênia).
+  // Marcar como enviado UMA vez para o card ficar verde e ele não repetir.
+  // Maria do Serrano (só WhatsApp) não entra: não foi chamada ainda.
+  if (out.managerLeadsSentBruno20261216V1 !== true) {
+    const sentIds = new Set(['lead-lucianna','lead-christianne','lead-washington','lead-rosa','lead-maria-eugenia']);
+    for (const lead of out.managerLeads) {
+      if (sentIds.has(lead.id) && ['aguardando_aprovacao','confirmar','aprovado'].includes(lead.status)) {
+        lead.status = 'enviado';
+        lead.sentAt = lead.sentAt || Date.now();
+        lead.updatedAt = Date.now();
+        const note = 'Bruno já chamou no Instagram em 16/12/2026 — não mandar de novo.';
+        if (!String(lead.notes || '').includes(note)) lead.notes = [lead.notes, note].filter(Boolean).join(' ');
+      }
+    }
+    out.managerLeadsSentBruno20261216V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1471,9 +1488,13 @@ function normalizeDb(parsed) {
 
 function loadDbFile() {
   try {
-    db = normalizeDb(JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')));
+    const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
+    db = normalizeDb(parsed);
+    // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
+    // para não depender de um salvamento futuro.
+    if (parsed.managerLeadsSentBruno20261216V1 !== true) saveDbSync();
   } catch (e) {
-    db = seedData();
+    db = normalizeDb(seedData());
     saveDbSync();
   }
 }
@@ -1496,9 +1517,11 @@ async function initDb() {
   );
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
-    db = normalizeDb(typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data);
+    const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
+    db = normalizeDb(parsed);
+    if (parsed.managerLeadsSentBruno20261216V1 !== true) await persistDb();
   } else {
-    db = seedData();
+    db = normalizeDb(seedData());
     await persistDb();
   }
   return 'Postgres (DATABASE_URL)';

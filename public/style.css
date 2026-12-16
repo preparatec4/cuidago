@@ -51,6 +51,11 @@ textarea{min-height:80px;resize:vertical}
 .pill.green{background:#e3f5e9;color:#146c37}
 .pill.amber{background:#fdf3d7;color:var(--amber)}
 .pill.grey{background:#eef1f4;color:var(--muted)}
+.pill.enviado{background:#147a3d;color:#fff;font-size:13px;padding:6px 13px;box-shadow:0 2px 8px rgba(20,122,61,.35)}
+.card.radar-lead-enviado{background:#e6f6ec;border:3px solid #147a3d;box-shadow:0 0 0 3px rgba(30,158,82,.18)}
+.card.radar-lead-enviado h3{color:#0f5c2e}
+.radar-sent-banner{background:#147a3d;color:#fff;font-weight:900;font-size:15px;border-radius:10px;padding:10px 12px;margin:8px 0;text-align:center;letter-spacing:.2px}
+.radar-legend-enviado{background:#e6f6ec;border:2px solid #147a3d;color:#0f5c2e;border-radius:10px;padding:9px 11px;margin:8px 0;font-weight:800}
 .money-note{font-size:12px;color:var(--muted);background:#fff8e6;border:1px solid #f0dfa8;border-radius:8px;padding:8px 10px;margin:8px 0}
 .money-note.ok{color:#146c2e;background:#e9f7ee;border-color:#b7e2c4}
 .err{background:var(--red-soft);color:var(--red-dark);border:1px solid #f3c2c2;border-radius:10px;padding:10px 12px;margin:8px 0;font-size:14px}
