@@ -25,7 +25,7 @@ const A = {
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
-  orderForm: { place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', voucherId: '', recurrence: false, weekdays: [], saveAddress: true },
+  orderForm: { place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true },
   orderFields: {}, hospitalResults: [], addrSuggestions: [], hospitalGeo: null, hospitalNote: '', addressConfirmed: '', addressNote: '', confirmedGeo: null, confirmingAddress: false, submittingOrder: false, cardDrafts: {},
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
@@ -787,6 +787,13 @@ function viewAuth(){
       <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
       ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='caregiver' ? `
+      <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
+      <select name="sex" required>
+        <option value="">Selecione…</option>
+        <option value="female">👩 Mulher — sou cuidadora</option>
+        <option value="male">👨 Homem — sou cuidador</option>
+      </select>
+      <p class="small muted">A família pode escolher cuidadora mulher, cuidador homem ou tanto faz. O app chama primeiro quem ela escolheu.</p>
       <label>Há quanto tempo você cuida de idosos?</label>
       <select name="experienceYears" required>
         <option value="">Selecione…</option>
@@ -891,6 +898,8 @@ A.submitRegister = async function(ev){
       if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
       body.backgroundCheck = await documentFileToDataURL(backgroundCheck,'atestado de bons antecedentes');
       body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
+      body.sex = f.get('sex');
+      if (!body.sex) throw new Error('Informe se você é mulher ou homem para concluir o cadastro.');
       body.experienceYears = Number(f.get('experienceYears'));
     } else if (A.authRole === 'transport') {
       body.vehicleTypes = [...(f.get('vehicleMoto')?['moto']:[]), ...(f.get('vehicleCar')?['car']:[])];
@@ -2577,6 +2586,9 @@ function orderCard(o, clickable){
     <div class="meta">${esc(orderPaymentNote(o))}</div>
     ${o.preferredStatus==='waiting'&&o.status==='pending'?`<div class="meta">⭐ ${esc(o.preferredCaregiverName||'Favorito')} recebeu primeiro. Se estiver em outro plantão ou não responder em 30 min, passa para outros.</div>`:''}
     ${o.preferredStatus==='released'&&o.status==='pending'?`<div class="meta">⭐ Favorito não pôde — pedido já passou para outros cuidadores.</div>`:''}
+    ${o.caregiverSexPreference==='female'&&o.status==='pending'&&o.sexPreferenceStatus==='waiting'?`<div class="meta">👩 Chamando primeiro cuidadoras mulheres…</div>`:''}
+    ${o.caregiverSexPreference==='male'&&o.status==='pending'&&o.sexPreferenceStatus==='waiting'?`<div class="meta">👨 Chamando primeiro cuidadores homens…</div>`:''}
+    ${o.sexPreferenceStatus==='released'&&o.status==='pending'?`<div class="meta">💙 Não havia ${o.caregiverSexPreference==='female'?'cuidadora mulher':'cuidador homem'} disponível — já encaminhamos também para ${o.caregiverSexPreference==='female'?'cuidadores homens':'cuidadoras mulheres'}.</div>`:''}
     ${(o.medicationReminders||[]).some(r=>['due','overdue'].includes(r.status))?`<div class="meta" style="color:var(--red-dark);font-weight:800">💊 Remédio aguardando confirmação</div>`:''}
     ${A.user && A.user.role==='caregiver' ? payMethodBanner(o.paymentMethod,'plantao') : ''}
     <div class="meta">Pedido feito em ${dt(o.createdAt)}</div>
@@ -2824,6 +2836,15 @@ function viewOrderForm(){
   <label>Nome do(a) idoso(a)</label><input id="of-elder-name" required placeholder="Ex.: Dona Maria" value="${ofVal('of-elder-name')}">
   <div class="row"><div><label>Idade (opcional)</label><input id="of-elder-age" type="number" min="0" max="120" placeholder="78" value="${ofVal('of-elder-age')}"></div></div>
   <label>Observações (opcional)</label><textarea id="of-elder-notes" placeholder="Ex.: usa fralda, toma remédio às 8h…">${ofVal('of-elder-notes')}</textarea>
+  <h2>👩👨 Quem você prefere para cuidar?</h2>
+  <div class="seg seg-shift">
+    <button type="button" class="${f.caregiverSexPreference==='female'?'on':''}" onclick="A.setSexPreference('female')"><span>👩 Mulher</span></button>
+    <button type="button" class="${f.caregiverSexPreference==='male'?'on':''}" onclick="A.setSexPreference('male')"><span>👨 Homem</span></button>
+    <button type="button" class="${f.caregiverSexPreference==='any'?'on':''}" onclick="A.setSexPreference('any')"><span>💙 Tanto faz</span></button>
+  </div>
+  ${f.caregiverSexPreference==='female' ? '<div class="shift-info">👩 Chamamos <b>primeiro só cuidadoras mulheres</b>. Se não houver mulher disponível no momento, avisamos você aqui e no celular e encaminhamos também para cuidadores homens, para você não ficar sem cuidado — sem novo pedido e sem pagar de novo.</div>'
+    : f.caregiverSexPreference==='male' ? '<div class="shift-info">👨 Chamamos <b>primeiro só cuidadores homens</b>. Se não houver homem disponível no momento, avisamos você aqui e no celular e encaminhamos também para cuidadoras mulheres, para você não ficar sem cuidado — sem novo pedido e sem pagar de novo.</div>'
+    : '<div class="shift-info">💙 Chamamos <b>mulheres e homens</b> ao mesmo tempo. Quem aceitar primeiro confirma o plantão.</div>'}
   <h2>Pagamento</h2>
   <div class="seg">
     <button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button>
@@ -2871,6 +2892,7 @@ A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.order
 A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
 A.setLevel = function(l){ captureOrderFields(); A.orderForm.level=l; render(); };
 A.setPay = function(m){ captureOrderFields(); A.orderForm.paymentMethod=m; render(); };
+A.setSexPreference = function(v){ captureOrderFields(); A.orderForm.caregiverSexPreference=v; render(); };
 A.useMyLocation = function(){
   captureOrderFields();
   if (!confirm('Você está AGORA no local onde o cuidado vai acontecer?\n\nSe não estiver (ex.: você em casa e o cuidado no hospital), toque em Cancelar e use o endereço digitado.')) return;
@@ -3034,6 +3056,7 @@ A.submitOrder = async function(){
   if (couponVal) { if (couponVal.startsWith('CUIDA-')) body.referralCode = couponVal; else body.couponCode = couponVal; }
   if (f.voucherId) body.voucherId = f.voucherId;
   if (f.preferredCaregiverId) body.preferredCaregiverId = f.preferredCaregiverId;
+  body.caregiverSexPreference = f.caregiverSexPreference || 'any';
   const medName = val('of-med-name'), medDose = val('of-med-dose'), medTime = val('of-med-time'), medInstructions = val('of-med-instructions');
   if (medName || medDose || medTime || medInstructions) {
     if (!medName || !medTime) return orderError('No lembrete de remédio opcional, escreva o medicamento e escolha o horário — ou apague tudo para pedir sem lembrete.');
@@ -3428,6 +3451,12 @@ function viewCaregiverAccount(){
   <button class="btn btn-blue btn-sm" onclick="A.uploadBackgroundCheck()">Enviar atestado</button>
   <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
   h += accountPhotoCardHtml();
+  h += `<div class="card"><h3>👩👨 Você é mulher ou homem?</h3>
+  ${A.user.sex ? `<div class="kv"><span>Cadastrado</span><b>${A.user.sex==='female'?'👩 Mulher — cuidadora':'👨 Homem — cuidador'}</b></div>` : '<div class="cert-banner renewal"><b>Falta informar.</b> A família pode escolher cuidadora mulher ou cuidador homem e o app chama primeiro quem ela escolheu. Sem informar, você só recebe quando o pedido abrir para todos.</div>'}
+  <div class="seg seg-shift">
+    <button type="button" class="${A.user.sex==='female'?'on':''}" onclick="A.saveSex('female')"><span>👩 Sou mulher</span></button>
+    <button type="button" class="${A.user.sex==='male'?'on':''}" onclick="A.saveSex('male')"><span>👨 Sou homem</span></button>
+  </div></div>`;
   h += `<div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
@@ -3437,6 +3466,10 @@ function viewCaregiverAccount(){
   }
   return h;
 }
+A.saveSex = async function(sex){
+  try { const data = await api('POST','/me/sex',{sex}); A.user = data.user || A.user; A.msg = '✅ Salvo! Agora você entra na primeira chamada quando a família escolher ' + (sex==='female'?'cuidadora mulher':'cuidador homem') + '.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.withdraw = async function(){
   const amount = Number(($('#wd-amount')||{}).value || 0);
   const pixKey = (($('#wd-pix')||{}).value || '').trim();
@@ -3873,6 +3906,7 @@ function viewOrderDetail(){
     ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
     ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId ? `<div class="kv"><span>Pedido direto</span><b>⭐ ${esc(o.preferredCaregiverName||'favorito')}</b></div>` : ''}
+    ${o.caregiverSexPreference&&o.caregiverSexPreference!=='any' ? `<div class="kv"><span>Preferência</span><b>${o.caregiverSexPreference==='female'?'👩 Cuidadora mulher':'👨 Cuidador homem'}${o.sexPreferenceStatus==='waiting'?' · chamando primeiro':o.sexPreferenceStatus==='released'?' · aberto também para o outro sexo':''}</b></div>` : ''}
     ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
@@ -5420,7 +5454,7 @@ function viewManagerPeople(){
     h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
     <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div></div></div>
-    <div class="person-status">${status}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
+    <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">
       ${docThumbHtml('Certificado', hasCert?u.certPhoto:null, `A.openManagerCertificate('${u.id}')`, 'sem certificado')}

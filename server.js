@@ -237,15 +237,122 @@ function managerDashboardData() {
     notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers };
 }
 
+// Preferência homem/mulher (Bruno 2026-12-16): a família escolhe mulher,
+// homem ou tanto faz. O chamado vai PRIMEIRO só para o sexo escolhido por
+// 10 minutos; se ninguém desse sexo estiver online, todos recusarem ou o
+// prazo vencer, abre para o outro sexo avisando a família (mensagem+push),
+// sem novo pedido e sem pagar de novo. Sexo do cuidador vem do cadastro;
+// quem já era cadastrado informa na Conta (sem informar, só recebe na
+// abertura geral, nunca na primeira leva de um sexo específico).
+const SEX_PREFERENCE_WAIT_MS = 10 * 60000;
+function normalizeSex(v) {
+  const t = String(v || '').trim().toLowerCase();
+  if (['female','mulher','feminino','f'].includes(t)) return 'female';
+  if (['male','homem','masculino','m'].includes(t)) return 'male';
+  return null;
+}
+function normalizeSexPreference(v) {
+  const t = String(v || '').trim().toLowerCase();
+  if (['any','tanto faz','tanto_faz',''].includes(t)) return 'any';
+  return normalizeSex(t);
+}
+function sexLabel(sex, plural) {
+  if (sex === 'female') return plural ? 'cuidadoras mulheres' : 'cuidadora mulher';
+  if (sex === 'male') return plural ? 'cuidadores homens' : 'cuidador homem';
+  return plural ? 'cuidadores' : 'cuidador';
+}
+function eligibleCaregiversForOrder(order) {
+  return db.users.filter(u => u.role === 'caregiver' && u.online && caregiverCanWork(u)
+    && !(order.refusedBy || []).includes(u.id)
+    && !caregiverShiftConflict(u.id, order));
+}
+function sexWaveActive(order) {
+  return !!(order && ['female','male'].includes(order.caregiverSexPreference)
+    && order.sexPreferenceStatus === 'waiting'
+    && order.sexPreferenceUntil && Date.now() < order.sexPreferenceUntil);
+}
+function releaseSexFallback(order, reason, dispatch) {
+  if (!order || order.status !== 'pending' || !['female','male'].includes(order.caregiverSexPreference)) return false;
+  if (order.sexPreferenceStatus === 'released') return false;
+  const wanted = order.caregiverSexPreference;
+  const other = wanted === 'female' ? 'male' : 'female';
+  order.sexPreferenceStatus = 'released';
+  order.sexFallbackReason = reason || 'none_online';
+  order.sexFallbackAt = Date.now();
+  order.sexPreferenceUntil = Date.now();
+  const why = reason === 'timeout'
+    ? 'Chamamos primeiro ' + sexLabel(wanted, true) + ' por 10 minutos e nenhuma pessoa aceitou ainda.'
+    : reason === 'all_refused'
+    ? 'As pessoas online do sexo escolhido (' + sexLabel(wanted, true) + ') não puderam aceitar este plantão.'
+    : 'Não temos ' + sexLabel(wanted, false) + ' disponível no momento.';
+  const text = '💙 ' + why + ' Para você não ficar sem cuidado, já encaminhamos seu pedido também para ' + sexLabel(other, true) + '. Você não precisa fazer outro pedido nem pagar de novo.';
+  db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId,
+    fromUserId: 'manager', fromRole: 'manager', text, kind: 'sex_fallback', createdAt: Date.now() });
+  sendPushToUsers([order.familyId], { title: 'Encaminhamos para outro cuidador',
+    body: why + ' Já chamamos também ' + sexLabel(other, true) + ' — sem novo pedido e sem pagar de novo.',
+    tag: 'sexo-fallback-' + order.id, url: '/?abrir=pedido:' + order.id,
+    kind: 'sex_fallback', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+  if (dispatch !== false) pushNewOrder(order);
+  return true;
+}
+function prepareSexPreferenceDispatch(order) {
+  if (!order || !['female','male'].includes(order.caregiverSexPreference)) {
+    if (order) { order.caregiverSexPreference = 'any'; order.sexPreferenceStatus = null; }
+    return false;
+  }
+  if (order.status !== 'pending') { order.sexPreferenceStatus = 'awaiting_payment'; return false; }
+  // Favorito primeiro: a leva do sexo escolhido começa quando o favorito
+  // recusar/estiver ocupado/não responder (releasePreferredOrder chama aqui).
+  if (order.preferredCaregiverId && order.preferredStatus === 'waiting') {
+    order.sexPreferenceStatus = 'awaiting_favorite';
+    return false;
+  }
+  const wantedOnline = eligibleCaregiversForOrder(order)
+    .filter(u => normalizeSex(u.sex) === order.caregiverSexPreference);
+  if (!wantedOnline.length) return releaseSexFallback(order, 'none_online', false);
+  order.sexPreferenceStatus = 'waiting';
+  order.sexPreferenceUntil = Date.now() + SEX_PREFERENCE_WAIT_MS;
+  order.sexFallbackReason = null; order.sexFallbackAt = null;
+  return false;
+}
+function processSexFallbacks(now) {
+  if (!db || !Array.isArray(db.orders)) return false;
+  let changed = false;
+  const at = now || Date.now();
+  for (const order of db.orders) {
+    if (order.status !== 'pending' || !['female','male'].includes(order.caregiverSexPreference)) continue;
+    if (order.sexPreferenceStatus === 'awaiting_favorite'
+        && !(order.preferredCaregiverId && order.preferredStatus === 'waiting')) {
+      prepareSexPreferenceDispatch(order); changed = true;
+      if (order.sexPreferenceStatus === 'waiting') pushNewOrder(order);
+      continue;
+    }
+    if (order.sexPreferenceStatus !== 'waiting') continue;
+    const wanted = eligibleCaregiversForOrder(order)
+      .filter(u => normalizeSex(u.sex) === order.caregiverSexPreference);
+    if (!wanted.length) {
+      const anyWantedOnline = db.users.some(u => u.role === 'caregiver' && u.online
+        && normalizeSex(u.sex) === order.caregiverSexPreference && caregiverCanWork(u));
+      if (releaseSexFallback(order, anyWantedOnline ? 'all_refused' : 'none_online', true)) changed = true;
+    } else if (order.sexPreferenceUntil && at >= order.sexPreferenceUntil) {
+      if (releaseSexFallback(order, 'timeout', true)) changed = true;
+    }
+  }
+  return changed;
+}
+
 function pushNewOrder(order, onlyUserId) {
   const preferredActive = order.preferredCaregiverId && order.preferredStatus === 'waiting'
     && order.preferredUntil && Date.now() < order.preferredUntil
     && !(order.refusedBy || []).includes(order.preferredCaregiverId);
+  const sexActive = !preferredActive && sexWaveActive(order);
   const targets = db.users
     .filter(u => u.role === 'caregiver' && u.online && caregiverCanWork(u)
       && !(order.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, order)
-      && (!preferredActive || u.id === order.preferredCaregiverId) && (!onlyUserId || u.id === onlyUserId))
+      && (!preferredActive || u.id === order.preferredCaregiverId)
+      && (!sexActive || normalizeSex(u.sex) === order.caregiverSexPreference)
+      && (!onlyUserId || u.id === onlyUserId))
     .map(u => u.id);
   order.dispatchLog = order.dispatchLog || [];
   order.dispatchLog.push({ at: Date.now(), onlineCaregivers: targets.length });
@@ -859,6 +966,7 @@ function markOrderPaid(order, via) {
     order.status = 'pending';
     order.dispatchedAt = Date.now();
     preparePreferredDispatch(order);
+    prepareSexPreferenceDispatch(order);
     db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento confirmado. Chamado liberado para os cuidadores.', kind: 'system', createdAt: Date.now() });
     return true;
   }
@@ -2066,6 +2174,7 @@ function releasePreferredOrder(order, reason, dispatch) {
     body: name + ' ' + why + '. Já chamamos outros cuidadores — sem novo pedido e sem pagar de novo.',
     tag: 'favorito-repasse-' + order.id, url: '/?abrir=pedido:' + order.id,
     kind: 'preferred_released', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+  prepareSexPreferenceDispatch(order);
   if (dispatch !== false) pushNewOrder(order);
   return true;
 }
@@ -2209,7 +2318,8 @@ function processOrderAutomations() {
   }
   const a = processPreferredReleases();
   const b = processMedicationReminders();
-  return changed || a || b;
+  const c = processSexFallbacks();
+  return changed || a || b || c;
 }
 
 async function requireNearAddress(order, lat, lng, actionLabel){
@@ -2825,6 +2935,9 @@ async function materializeRecurrences(familyId) {
         preferredCaregiverName: rec.preferredCaregiverName || null,
         preferredStatus: rec.preferredCaregiverId ? 'awaiting_payment' : null,
         preferredUntil: null, preferredReleasedAt: null, preferredReleaseReason: null,
+        caregiverSexPreference: normalizeSexPreference(rec.caregiverSexPreference) || 'any',
+        sexPreferenceStatus: ['female','male'].includes(rec.caregiverSexPreference) ? 'awaiting_payment' : null,
+        sexPreferenceUntil: null, sexFallbackReason: null, sexFallbackAt: null,
         medicationReminders: [],
         recurrenceId: rec.id, recurrenceKey: key,
         status: 'awaiting_payment', paymentExpiresAt: Date.now() + 7 * 86400000,
@@ -3953,7 +4066,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { nonce, expiresAt: now + 5*60*1000 });
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
     let role = rawRole;
     let vehicleTypes = Array.isArray(rawVehicleTypes) ? [...new Set(rawVehicleTypes.filter(v => ['moto','car'].includes(v)))] : [];
     if (role === 'courier') vehicleTypes = ['moto'];
@@ -3967,6 +4080,8 @@ async function handleApi(req, res, pathname, body) {
     if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
     if (String(name).trim().split(/\s+/).length < 2) return sendErr(res, 400, 'Informe seu nome completo, igual ao documento.');
     if (role !== 'pharmacy' && !validCpf(cpf)) return sendErr(res, 400, 'CPF inválido. Confira o número do seu CPF e tente de novo.');
+    const sex = normalizeSex(rawSex);
+    if (role === 'caregiver' && !sex) return sendErr(res, 400, 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
     const selfieCheck = validateLiveSelfie(photo, identityCapture, null);
     if (!selfieCheck.ok) return sendErr(res, 422, selfieCheck.error, { field: 'photo' });
@@ -3994,7 +4109,7 @@ async function handleApi(req, res, pathname, body) {
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
-      id: nextId('u'), role, name, email, phone, cpf: cpf || '',
+      id: nextId('u'), role, name, email, phone, cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
       passwordHash: hashPassword(password, salt), salt,
       photo: photo || null,
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
@@ -4438,6 +4553,14 @@ async function handleApi(req, res, pathname, body) {
       tag: 'teste-' + Date.now(), url: '/', kind: 'test',
     }, { urgency: 'high', ttl: 300 });
     return sendJson(res, 200, { ok: r.sent > 0, ...r });
+  }
+  if (method === 'POST' && pathname === '/api/me/sex') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const sex = normalizeSex(body && body.sex);
+    if (!sex) return sendErr(res, 400, 'Informe se você é mulher ou homem.');
+    u.sex = sex;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/photo') {
     const u = needAuth(); if (!u) return;
@@ -5161,6 +5284,7 @@ async function handleApi(req, res, pathname, body) {
       arrivalTime: b.arrivalTime || null, paymentMethod: ['pix','card'].includes(b.paymentMethod) ? b.paymentMethod : 'pix',
       preferredCaregiverId: b.preferredCaregiverId || null,
       preferredCaregiverName: preferredCg ? preferredCg.name : null,
+      caregiverSexPreference: normalizeSexPreference(b.caregiverSexPreference) || 'any',
       medicationReminderTemplates: medClean.templates,
       lat: isFinite(Number(b.lat)) && b.lat != null ? Number(b.lat) : null,
       lng: isFinite(Number(b.lng)) && b.lng != null ? Number(b.lng) : null,
@@ -6423,7 +6547,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, medicationReminders, saveAddress, saveElder } = body || {};
+    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, caregiverSexPreference: rawSexPreference, medicationReminders, saveAddress, saveElder } = body || {};
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
     if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
@@ -6439,6 +6563,8 @@ async function handleApi(req, res, pathname, body) {
     }
     if (!addr || !addr.street || !addr.city) return sendErr(res, 400, place === 'hospital' ? 'Informe o nome do hospital ou preencha o endereço do hospital.' : 'Preencha o endereço onde o(a) cuidador(a) deve ir (rua, número, bairro e cidade).');
     if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
+    const caregiverSexPreference = normalizeSexPreference(rawSexPreference);
+    if (!caregiverSexPreference) return sendErr(res, 400, 'Escolha: cuidadora mulher, cuidador homem ou tanto faz.');
     if (!date) return sendErr(res, 400, 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
@@ -6549,6 +6675,9 @@ async function handleApi(req, res, pathname, body) {
       preferredCaregiverName: preferred ? preferred.name : null,
       preferredStatus: preferred ? 'awaiting_payment' : null,
       preferredUntil: null, preferredReleasedAt: null, preferredReleaseReason: null,
+      caregiverSexPreference,
+      sexPreferenceStatus: caregiverSexPreference === 'any' ? null : 'awaiting_payment',
+      sexPreferenceUntil: null, sexFallbackReason: null, sexFallbackAt: null,
       medicationReminders: [],
       total, creditApplied, chargeAmount, refundableAmount: total,
       split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
@@ -6606,9 +6735,11 @@ async function handleApi(req, res, pathname, body) {
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
     if (expireOrders()) await saveDb();
     for (const o of db.orders.filter(x => x.status === 'awaiting_payment')) await refreshPaymentStatus(o);
+    processSexFallbacks();
     const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, o)
-      && !(o.preferredCaregiverId && o.preferredStatus === 'waiting' && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id));
+      && !(o.preferredCaregiverId && o.preferredStatus === 'waiting' && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id)
+      && !(sexWaveActive(o) && normalizeSex(u.sex) !== o.caregiverSexPreference));
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
 
@@ -6903,10 +7034,15 @@ async function handleApi(req, res, pathname, body) {
       if (order.preferredCaregiverId && order.preferredStatus === 'waiting' && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
         return sendErr(res, 403, 'Este pedido foi direto para o cuidador favorito da família. Se ele estiver em outro plantão, recusar ou não responder em 30 minutos, passa automaticamente para os outros.');
       }
+      processSexFallbacks();
+      if (sexWaveActive(order) && normalizeSex(u.sex) !== order.caregiverSexPreference) {
+        return sendErr(res, 403, 'A família pediu primeiro ' + sexLabel(order.caregiverSexPreference, false) + '. Se ninguém do sexo escolhido aceitar em 10 minutos, o pedido abre para você automaticamente.');
+      }
       if (caregiverShiftConflict(u.id, order)) {
         return sendErr(res, 409, 'Você já tem um plantão aceito neste mesmo horário. Este pedido vai para outro cuidador disponível.');
       }
       order.status = 'accepted';
+      if (['female','male'].includes(order.caregiverSexPreference) && order.sexPreferenceStatus === 'waiting') order.sexPreferenceStatus = 'accepted';
       order.caregiverId = u.id;
       order.acceptedAt = Date.now();
       if (order.preferredCaregiverId === u.id) order.preferredStatus = 'accepted';
@@ -6925,6 +7061,7 @@ async function handleApi(req, res, pathname, body) {
       if (!order.refusedBy.includes(u.id)) order.refusedBy.push(u.id);
       const wasPreferred = order.preferredCaregiverId === u.id;
       if (wasPreferred && order.status === 'pending') releasePreferredOrder(order, 'refused', true);
+      else if (order.status === 'pending') processSexFallbacks();
       await saveDb();
       return sendJson(res, 200, { ok: true, preferredReleased: wasPreferred && order.preferredStatus === 'released' });
     }
@@ -7046,6 +7183,9 @@ async function handleApi(req, res, pathname, body) {
           endedEarly: false, earlyEndReason: null,
           paymentMethod: order.paymentMethod, refusedBy: [order.caregiverId], vitals: [], report: null,
           preferredCaregiverId: null, preferredCaregiverName: null, preferredStatus: null, preferredUntil: null,
+          caregiverSexPreference: order.caregiverSexPreference || 'any',
+          sexPreferenceStatus: ['female','male'].includes(order.caregiverSexPreference) ? 'awaiting_payment' : null,
+          sexPreferenceUntil: null, sexFallbackReason: null, sexFallbackAt: null,
           medicationReminders: (order.medicationReminders || [])
             .filter(r => !['given','cancelled','missed'].includes(r.status))
             .map(r => ({ ...r, id: nextId('med'), status: r.scheduledAt <= now ? 'due' : 'scheduled',
@@ -7078,7 +7218,7 @@ async function handleApi(req, res, pathname, body) {
       }
       afterOrderCompleted(order);
       await saveDb();
-      if (substitute) pushNewOrder(substitute);
+      if (substitute) { prepareSexPreferenceDispatch(substitute); pushNewOrder(substitute); }
       const view = orderView(order, u);
       if (substitute) view.substituteOrder = orderView(substitute, u);
       return sendJson(res, 200, view);
