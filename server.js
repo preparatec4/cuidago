@@ -59,6 +59,8 @@ const ASAAS_BASE = (process.env.ASAAS_BASE_URL || (ASAAS_SANDBOX
   ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3')).replace(/\/$/, '');
 const ASAAS_WEBHOOK_TOKEN = String(process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
 const pagamentoReal = () => !!ASAAS_API_KEY;
+const AMBIENTE_PRODUCAO = !!(process.env.DATABASE_URL || process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
+const pagamentoSimuladoPermitido = () => !pagamentoReal() && !AMBIENTE_PRODUCAO;
 
 // Recuperação da senha da Gestora sem e-mail/SMTP: Bruno cria um código
 // secreto temporário só no Environment do Render e digita o mesmo código no
@@ -202,8 +204,8 @@ function managerDashboardData() {
     const de = deliveries.filter(o=>isPaid(o)&&paidAt(o)>=start);
     const so = shop.filter(o=>isPaid(o)&&paidAt(o)>=start);
     return { shifts:sh.length, deliveries:de.length, shopOrders:so.length,
-      gross:sum([...sh,...de,...so], o=>o.total),
-      managerShare:sum(sh,o=>o.split&&o.split.manager)+sum(de,o=>o.commissionAmount||o.platformAmount)+sum(so,o=>o.total) };
+      gross:sum(sh,o=>o.total)+sum(de.filter(o=>o.kind!=='shop'),o=>o.total)+sum(so,o=>o.total),
+      managerShare:sum(sh,o=>o.split&&o.split.manager)+sum(de,o=>(o.commissionAmount||0)+(o.platformAmount||0))+sum(so,o=>Math.max(0,(o.total||0)-(o.deliveryFee||0))) };
   };
   const recentUsers = [...users].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).slice(0,12).map(x=>({
     id:x.id, role:x.role, name:x.name, email:x.email, phone:x.phone, city:x.city||null,
@@ -221,15 +223,15 @@ function managerDashboardData() {
       active:shifts.filter(o=>['accepted','arrived','in_progress'].includes(o.status)).length,
       completedToday:shifts.filter(o=>o.status==='completed'&&(o.completedAt||0)>=dayStart).length,
       deliveriesWaiting:deliveries.filter(o=>['paid_waiting_pharmacy','waiting_courier'].includes(o.status)).length,
-      deliveriesActive:deliveries.filter(o=>['courier_accepted','collected','out_for_delivery'].includes(o.status)).length,
-      shopWaiting:(shop||[]).filter(o=>isPaid(o)&&['paid','preparing','ready'].includes(o.status)).length },
+      deliveriesActive:deliveries.filter(o=>['courier_accepted','collected','out_for_delivery','waiting_destination','returning','ready_pickup'].includes(o.status)).length,
+      shopWaiting:(shop||[]).filter(o=>isPaid(o)&&['paid','preparing','ready_pickup'].includes(o.status)).length },
     money:{ today:period(dayStart), week:period(weekStart), month:period(monthStart) },
     attention:{ openSos:(db.sosAlerts||[]).filter(a=>!a.seenAt).length,
       pharmaciesPending:(db.pharmacies||[]).filter(x=>x.status==='pending'&&!x.deletedAt).length,
       supportOpen:(db.supportTickets||[]).filter(t=>t.status==='open').length,
       withdrawalsPending:(db.withdrawRequests||[]).filter(t=>t.status==='pending').length,
       payoutsPending:(db.walletEntries||[]).filter(e=>e.type==='credit'&&e.status==='pending').length,
-      documentsPending:users.filter(x=>(x.role==='caregiver'&&(!x.certPhoto||!(x.backgroundCheck&&x.backgroundCheck.dataUrl)))||(['courier','driver'].includes(x.role)&&!(x.backgroundCheck&&x.backgroundCheck.dataUrl))).length },
+      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')).length },
     push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
       totalDevices:(db.pushSubs||[]).length },
     notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers };
@@ -730,6 +732,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     } catch { /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
   }
   if (!pagamentoReal()) {
+    if (!pagamentoSimuladoPermitido()) throw Object.assign(new Error('Pagamento indisponível no momento. Fale com a Prepara Téc.'), { statusCode: 503 });
     if ((parsed.creditCard && parsed.creditCard.number.endsWith('0002')) || (useSavedCard && parsed.last4 === '0002')) {
       ensureDeclinedPayment(ctx, 'Cartão negado (teste). Tente outro cartão ou pague no Pix.', parsed.last4, quote);
       return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.' };
@@ -761,7 +764,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
       savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, null);
       tokenizedNow = true;
     } catch (e) {
-      savedCardError = '⚠️ O pagamento foi processado, mas o Asaas não salvou o cartão para um toque: ' + e.message;
+      savedCardError = '⚠️ O Asaas não salvou o cartão para um toque: ' + e.message;
     }
   }
   const payWithToken = useSavedCard || tokenizedNow;
@@ -785,6 +788,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   } catch (e) {
     const msg = String(e.message || '');
     if (/não autorizada|nao autorizada|recusad|negad|invalid_creditcard|cartão de crédito inválido|cartao de credito invalido/i.test(msg) || e.asaasCode === 'invalid_creditCard') {
+      if (tokenizedNow) { user.savedCard = null; savedCard = null; }
       ensureDeclinedPayment(ctx, 'Cartão negado pelo banco/operadora. Confira limite e dados ou tente outro cartão ou Pix.', parsed.last4, quote);
       return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError, quote };
     }
@@ -808,7 +812,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); } catch {}
   }
   if (state === 'confirmed') { await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento confirmado — liberado.', savedCard, savedCardError, quote }; }
-  if (state === 'declined') { ensureDeclinedPayment(ctx, null, parsed.last4, quote); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError, quote }; }
+  if (state === 'declined') { if (tokenizedNow) { user.savedCard = null; savedCard = null; } ensureDeclinedPayment(ctx, null, parsed.last4, quote); return { result: 'declined', message: '❌ Cartão NEGADO. O pedido não foi liberado.', savedCard, savedCardError, quote }; }
   if (state === 'risk_analysis') {
     if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
     return { result: 'risk_analysis', savedCard, savedCardError, message: '⏳ Cartão em análise de risco no Asaas. Toque em “Já paguei — conferir” para ver o resultado.' };
@@ -843,6 +847,7 @@ async function createOrderCharge(order) {
 
 // Pagamento confirmado -> libera o chamado (dispatch) p/ cuidadores.
 function markOrderPaid(order, via) {
+  if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', createdAt: Date.now() };
   if (order.payment.status === 'paid') return false;
   order.payment.status = 'paid';
@@ -1018,6 +1023,7 @@ function expireOrders() {
 // dele (transferencia interna Asaas por walletId). Falha nao some: fica
 // registrado e a entrada da carteira fica pendente p/ Gestora resolver.
 async function payoutCaregiver(order, amount, kind, paymentOverride) {
+  if (order.payment && order.payment.status === 'refunded') amount = 0;
   const now = Date.now();
   let status = 'available', transferId = null, error = null;
   const payObj = paymentOverride || order.payment;
@@ -1417,7 +1423,32 @@ function nextId(prefix) {
 // Helpers
 // ---------------------------------------------------------------------------
 function hashPassword(password, salt) {
-  return crypto.createHash('sha256').update(salt + ':' + password).digest('hex');
+  return 'scrypt$' + crypto.scryptSync(String(password), String(salt), 32).toString('hex');
+}
+function verifyPassword(password, salt, stored) {
+  if (!password || !stored) return false;
+  try {
+    if (String(stored).startsWith('scrypt$')) {
+      const expected = Buffer.from(String(stored).slice(7), 'hex');
+      const actual = crypto.scryptSync(String(password), String(salt), 32);
+      return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    }
+    const legacy = crypto.createHash('sha256').update(salt + ':' + password).digest('hex');
+    return timingSafeEqualText(legacy, stored);
+  } catch (e) { return false; }
+}
+const authAttempts = new Map();
+const withdrawLocks = new Set();
+function authRateLimited(req, key, max = 10, windowMs = 15 * 60000) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
+  const k = ip + '|' + key;
+  const now = Date.now();
+  let rec = authAttempts.get(k);
+  if (!rec || now - rec.firstAt > windowMs) { rec = { count: 0, firstAt: now }; authAttempts.set(k, rec); }
+  rec.count++;
+  if (authAttempts.size > 5000) for (const [kk, vv] of authAttempts) if (now - vv.firstAt > windowMs) authAttempts.delete(kk);
+  return rec.count > max;
 }
 function newToken() { return crypto.randomBytes(32).toString('hex'); }
 function timingSafeEqualText(a, b) {
@@ -1775,6 +1806,7 @@ function authUser(req) {
   if (!m) return null;
   const s = db.sessions.find(x => x.token === m[1]);
   if (!s) return null;
+  if (s.createdAt && Date.now() - s.createdAt > 30 * 86400000) return null;
   const u = findUserById(s.userId);
   return u && !u.deletedAt ? u : null;
 }
@@ -2145,9 +2177,18 @@ function processMedicationReminders(now) {
 }
 function processOrderAutomations() {
   if (!db) return false;
+  let changed = expireOrders();
+  for (const o of (db.deliveryOrders || [])) {
+    if (o.status === 'scheduled_paid' && o.scheduledAt && o.scheduledAt <= Date.now() + 30 * 60000) {
+      o.status = 'waiting_courier'; o.courierDispatchAt = Date.now();
+      o.searchRadiusKm = deliveryConfig().acceptRadiusKm; o.lastRadiusExpandAt = Date.now();
+      o.history = o.history || []; o.history.push({ status: o.status, at: Date.now(), note: 'Horário do agendamento chegando: motoristas acionados.' });
+      pushDeliveryToCouriers(o); changed = true;
+    }
+  }
   const a = processPreferredReleases();
   const b = processMedicationReminders();
-  return a || b;
+  return changed || a || b;
 }
 
 async function requireNearAddress(order, lat, lng, actionLabel){
@@ -2500,7 +2541,10 @@ function orderView(order, viewer) {
     o.medicationReminderCount = meds.filter(r => !['cancelled'].includes(r.status)).length;
     const canSeeMeds = viewer.role === 'manager' || order.familyId === viewer.id || o.readOnlyShare || order.caregiverId === viewer.id;
     o.medicationReminders = canSeeMeds ? meds : [];
-    if (viewer.role === 'family') { delete o.split; delete o.houseObligation; const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
+    if (viewer.role === 'caregiver' && order.split) o.caregiverShare = order.split.caregiver;
+    if (viewer.role !== 'manager') { delete o.split; delete o.houseObligation; }
+    if (o.readOnlyShare && o.payment) o.payment = { status: o.payment.status, paidAt: o.payment.paidAt || null };
+    if (viewer.role === 'family') { const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
     if (viewer.role === 'caregiver' && order.status === 'pending' && order.caregiverId !== viewer.id) {
       // Antes de aceitar: bairro/cidade e bonus, sem endereco exato.
       o.address = { neighborhood: order.address && order.address.neighborhood || '', city: order.address && order.address.city || '' };
@@ -3047,9 +3091,11 @@ async function calculateShopDelivery(subtotal, address, vehicle) {
   const locality = [dropoff && dropoff.neighborhood, dropoff && dropoff.city].filter(Boolean).join(', ') || 'localidade informada';
   let deliveryFee;
   let estimated = distanceKm == null;
-  if (vehicle === 'moto' || vehicle === 'car') {
+  if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove) {
+    deliveryFee = 0;
+  } else if (vehicle === 'moto' || vehicle === 'car') {
     deliveryFee = deliveryFeeFor(distanceKm, vehicle);
-  } else if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove) {
+  } else if (false) {
     deliveryFee = 0;
   } else if (distanceKm != null) {
     deliveryFee = round2(cfg.deliveryFee + cfg.deliveryPerKm * distanceKm);
@@ -3106,6 +3152,7 @@ async function createShopCharge(order, user) {
   return order.payment;
 }
 function markShopOrderPaid(order, via) {
+  if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
   order.payment.status = 'paid';
@@ -3125,7 +3172,7 @@ function markShopOrderPaid(order, via) {
     order.status = 'paid';
     // Entrega de moto/carro da lojinha: cria a corrida ja paga (produto sem
     // comissao; corrida divide 20% Bruno / 80% motoqueiro-motorista).
-    if (order.fulfillment === 'delivery' && ['moto','car'].includes(order.deliveryVehicle)
+    if (order.fulfillment === 'delivery' && ['moto','car'].includes(order.deliveryVehicle) && (order.deliveryFee || 0) > 0
         && !(db.deliveryOrders || []).some(o => o.shopOrderId === order.id)) {
       const dcfg = deliveryConfig();
       const platformAmount = round2(order.deliveryFee * (order.deliveryVehicle === 'car' ? dcfg.carPlatformPct : dcfg.errandPlatformPct) / 100);
@@ -3368,13 +3415,15 @@ const DELIVERY_STATUS_LABEL = {
   returning: 'Voltando com o idoso',
   out_for_delivery: 'Saiu para entrega',
   delivered: 'Entregue', cancelled: 'Cancelado', ready_pickup: 'Pronto para retirar no local',
-  expired_unpaid: 'Expirado sem pagamento',
+  expired_unpaid: 'Expirado sem pagamento', scheduled_paid: 'Pago e agendado — motorista será chamado perto do horário',
 };
 function deliveryOrderView(o, viewer) {
   if (!o) return null;
   const out = { ...o, items: (o.items || []).map(it => ({ ...it })), statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status };
-  if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl; }
-  if (out.extraPayment) { out.extraPayment = { ...out.extraPayment }; delete out.extraPayment.invoiceUrl; }
+  if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl;
+    if (!viewer || (viewer.id !== o.familyId && viewer.role !== 'manager')) { delete out.payment.pixPayload; delete out.payment.pixQrImage; delete out.payment.chargeId; } }
+  if (out.extraPayment) { out.extraPayment = { ...out.extraPayment }; delete out.extraPayment.invoiceUrl;
+    if (!viewer || (viewer.id !== o.familyId && viewer.role !== 'manager')) { delete out.extraPayment.pixPayload; delete out.extraPayment.pixQrImage; delete out.extraPayment.chargeId; } }
   if (o.kind === 'pharmacy' && ['moto','car'].includes(o.fulfillment)) {
     out.pharmacyPrepStatus = o.pharmacyPrepStatus || (o.status === 'paid_waiting_pharmacy' ? 'preparing' : 'ready');
     out.pharmacyPreparing = out.pharmacyPrepStatus === 'preparing';
@@ -3399,7 +3448,7 @@ function deliveryOrderView(o, viewer) {
     delete out.courierAmount; delete out.platformAmount; delete out.productNetSubtotal;
     for (const it of (out.items || [])) { delete it.unitNetPrice; delete it.lineNetTotal; }
     out.courierName = courier ? courier.name : null;
-    out.courierPlate = courier ? (courier.plate || '') : '';
+    out.courierPlate = courier ? plateFor(courier, o.vehicleType || 'moto') : '';
     out.courierPhoto = courier ? (courier.photo || null) : null;
   } else if (viewer && ['courier','driver'].includes(viewer.role)) {
     delete out.commissionPct; delete out.commissionAmount; delete out.pharmacyAmount;
@@ -3524,6 +3573,7 @@ async function createDeliveryCharge(order, user) {
   return order.payment;
 }
 function markDeliveryOrderPaid(order, via) {
+  if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
   order.payment.status = 'paid';
@@ -3544,7 +3594,8 @@ function markDeliveryOrderPaid(order, via) {
     // Farmácia + motoqueiro EM PARALELO (Bruno 2026-12-14): ao pagar, a
     // farmácia separa E o motoqueiro/motorista já é acionado para ir buscar.
     // Entrega própria da farmácia NÃO aciona moto.
-    order.status = order.kind === 'pharmacy' && !cuidaGoDelivers ? 'paid_waiting_pharmacy' : 'waiting_courier';
+    const scheduledFuture = order.scheduledAt && order.scheduledAt > Date.now() + 30 * 60000;
+    order.status = scheduledFuture ? 'scheduled_paid' : (order.kind === 'pharmacy' && !cuidaGoDelivers ? 'paid_waiting_pharmacy' : 'waiting_courier');
     if (order.kind === 'pharmacy') {
       order.pharmacyPrepStatus = 'preparing';
       order.pharmacyReadyAt = null;
@@ -3658,9 +3709,10 @@ function applyDeliveryExtra(order, extra) {
     order.waitFee = round2((order.waitFee || 0) + extra.amount);
   } else if (extra.purpose === 'switch_car') {
     const cfg = deliveryConfig();
-    const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
+    const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
+    const platform = round2(baseFee * cfg.carPlatformPct / 100);
     order.platformAmount = platform;
-    order.courierAmount = round2(order.deliveryFee - platform + (order.bonusAmount || 0));
+    order.courierAmount = round2(baseFee - platform + (order.bonusAmount || 0));
   }
   if (extra.purpose === 'waiting_extension') return true;
   order.courierAcceptAlertAt = null;
@@ -3722,7 +3774,7 @@ function readBody(req, limitBytes = 30 * 1024 * 1024) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > limitBytes) { reject(new Error('As fotos enviadas são muito grandes. Escolha fotos menores e tente de novo.')); return; }
+      if (size > limitBytes) { chunks.length = 0; req.destroy(); reject(new Error('As fotos enviadas são muito grandes. Escolha fotos menores e tente de novo.')); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -3797,7 +3849,8 @@ function staticEntry(file) {
   return entry;
 }
 function serveStatic(req, res, pathname, search) {
-  let rel = pathname === '/' ? 'index.html' : pathname === '/baixar' ? 'baixar.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  let rel = cleanPath === '/' ? 'index.html' : cleanPath.toLowerCase() === '/baixar' ? 'baixar.html' : decodeURIComponent(cleanPath).replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -3811,7 +3864,7 @@ function serveStatic(req, res, pathname, search) {
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
   else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'cuidago.apk') headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
-  else headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
+  else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
     res.writeHead(304, headers);
     return res.end();
@@ -3887,6 +3940,7 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
     if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, motorista/motoqueiro ou loja/farmácia.');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
+    if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
     if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
@@ -3981,11 +4035,13 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/auth/login') {
     const { email, password } = body || {};
+    if (authRateLimited(req, 'login:' + String(email || '').toLowerCase(), 20)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
     const u = findUserByEmail(email);
-    if (!u || !password || hashPassword(password, u.salt) !== u.passwordHash) {
+    if (!u || !password || !verifyPassword(password, u.salt, u.passwordHash)) {
       return sendErr(res, 401, 'e-mail ou senha inválidos');
     }
     if (u.disabledAt) return sendErr(res, 403, 'Sua conta foi desativada pela Gestora. Fale com a Prepara Téc.');
+    if (!String(u.passwordHash || '').startsWith('scrypt$')) u.passwordHash = hashPassword(password, u.salt);
     refreshCertStatus(u);
     const token = newToken();
     db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
@@ -3995,26 +4051,39 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/auth/forgot') {
     const { email } = body || {};
-    const u = findUserByEmail(email);
-    if (!u) return sendErr(res, 404, 'e-mail não encontrado');
-    if (u.role === 'manager') {
-      return sendErr(res, 403, 'A senha da Gestora só pode ser recuperada na Área da Gestora, com o código secreto do Render.');
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (authRateLimited(req, 'forgot:' + cleanEmail, 5)) return sendErr(res, 429, 'Muitas solicitações. Aguarde alguns minutos e tente de novo.');
+    const u = findUserByEmail(cleanEmail);
+    // Nunca devolver o código a quem pede: ele vai para a Gestora, que
+    // confere a identidade e passa para a pessoa (sem e-mail/SMS no app).
+    if (u && u.role !== 'manager') {
+      const code = String(crypto.randomInt(100000, 1000000));
+      db.resetCodes[cleanEmail] = { codeHash: crypto.createHash('sha256').update(cleanEmail + ':' + code).digest('hex'), expiresAt: Date.now() + 15 * 60 * 1000, attempts: 0 };
+      if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
+      db.managerNotifications.unshift({ id: nextId('mn'), kind: 'password_reset', userId: u.id,
+        title: '🔑 Pedido de recuperação de senha',
+        body: (u.name || 'Pessoa cadastrada') + ' (' + cleanEmail + ') pediu recuperação. Código válido por 15 minutos: ' + code + '. Confira a identidade antes de passar o código.',
+        createdAt: Date.now(), readAt: null });
+      db.managerNotifications = db.managerNotifications.slice(0, 200);
+      const manager = db.users.find(x => x.role === 'manager' && !x.deletedAt);
+      if (manager) sendPushToUsers([manager.id], { title: '🔑 Recuperação de senha no CuidaGo', body: (u.name || cleanEmail) + ' pediu recuperação. Abra a Gestora para ver o código.', tag: 'reset-' + u.id, url: '/', kind: 'password_reset' }, { urgency: 'high', ttl: 3600 });
+      await saveDb();
     }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    db.resetCodes[String(email).toLowerCase()] = { code, expiresAt: Date.now() + 15 * 60 * 1000 };
-    await saveDb();
-    // Demo: code returned on screen; no e-mail is sent.
-    return sendJson(res, 200, { code });
+    return sendJson(res, 200, { ok: true, message: 'Se este e-mail tiver conta, o pedido foi enviado para a Gestora da Prepara Téc. Fale com a Prepara Téc para receber o código e redefinir sua senha.' });
   }
 
   if (method === 'POST' && pathname === '/api/auth/reset') {
     const { email, code, newPassword } = body || {};
-    const rec = db.resetCodes[String(email || '').toLowerCase()];
-    if (!rec || rec.code !== String(code) || Date.now() > rec.expiresAt) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (authRateLimited(req, 'reset:' + cleanEmail, 10)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
+    const rec = db.resetCodes[cleanEmail];
+    const codeHash = crypto.createHash('sha256').update(cleanEmail + ':' + String(code || '')).digest('hex');
+    if (!rec || Date.now() > rec.expiresAt || (rec.attempts || 0) >= 5 || !timingSafeEqualText(codeHash, rec.codeHash || '')) {
+      if (rec) { rec.attempts = (rec.attempts || 0) + 1; if (rec.attempts >= 5) delete db.resetCodes[cleanEmail]; await saveDb(); }
       return sendErr(res, 400, 'código inválido ou expirado');
     }
-    const u = findUserByEmail(email);
-    if (!u || !newPassword) return sendErr(res, 400, 'dados inválidos');
+    const u = findUserByEmail(cleanEmail);
+    if (!u || !newPassword || String(newPassword).length < 6) return sendErr(res, 400, 'A nova senha precisa ter pelo menos 6 caracteres.');
     if (u.role === 'manager') {
       return sendErr(res, 403, 'A senha da Gestora só pode ser recuperada na Área da Gestora, com o código secreto do Render.');
     }
@@ -4022,7 +4091,7 @@ async function handleApi(req, res, pathname, body) {
     u.passwordHash = hashPassword(newPassword, u.salt);
     u.passwordChangedAt = Date.now();
     db.sessions = db.sessions.filter(x => x.userId !== u.id);
-    delete db.resetCodes[String(email).toLowerCase()];
+    delete db.resetCodes[cleanEmail];
     await saveDb();
     return sendJson(res, 200, { ok: true });
   }
@@ -4033,11 +4102,23 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Webhook Asaas (confirmação de pagamento) ----------------------------
   if (method === 'POST' && pathname === '/api/webhooks/asaas') {
-    if (ASAAS_WEBHOOK_TOKEN && req.headers['asaas-access-token'] !== ASAAS_WEBHOOK_TOKEN) {
+    if (ASAAS_WEBHOOK_TOKEN && !timingSafeEqualText(req.headers['asaas-access-token'] || '', ASAAS_WEBHOOK_TOKEN)) {
       return sendErr(res, 401, 'webhook não autorizado');
     }
     const event = body && body.event;
-    const pay = body && body.payment;
+    let pay = body && body.payment;
+    // Nunca confiar só no corpo do webhook: com pagamento real, reconsulta
+    // a cobrança no Asaas e usa a resposta oficial para liberar pedido.
+    if (pagamentoReal() && pay && pay.id && !(event && event.startsWith('RECEIVABLE_ANTICIPATION_'))) {
+      try { pay = await asaasRequest('GET', '/payments/' + encodeURIComponent(pay.id)); }
+      catch (e) { return sendJson(res, 200, { ok: true, ignored: 'cobranca-nao-confirmada-no-asaas' }); }
+    }
+    if (pagamentoReal() && event && event.startsWith('RECEIVABLE_ANTICIPATION_') && !ASAAS_WEBHOOK_TOKEN) {
+      const antId = body.anticipation && body.anticipation.id;
+      if (!antId) return sendJson(res, 200, { ok: true, ignored: 'antecipacao-sem-token' });
+      try { body.anticipation = await asaasRequest('GET', '/anticipations/' + encodeURIComponent(antId)); }
+      catch (e) { return sendJson(res, 200, { ok: true, ignored: 'antecipacao-nao-confirmada-no-asaas' }); }
+    }
     if (event && event.startsWith('RECEIVABLE_ANTICIPATION_')) {
       const ant = body.anticipation || {};
       const chargeId = ant.payment || (pay && pay.id) || null;
@@ -4118,7 +4199,17 @@ async function handleApi(req, res, pathname, body) {
         if (dispatch) pushNewOrder(order);
         return sendJson(res, 200, { ok: true });
       }
-      if (state === 'declined') {
+      if (state === 'refunded') {
+        order.paymentRefundedAt = Date.now();
+        if (['pending','accepted','arrived'].includes(order.status)) order.status = 'cancelled';
+        order.history = order.history || [];
+        order.history.push({ status: order.status, at: Date.now(), note: 'Pagamento estornado/chargeback no Asaas. Plantão interrompido e repasse bloqueado.' });
+        db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId, fromUserId: 'manager', fromRole: 'manager', kind: 'system',
+          text: '⚠️ O pagamento deste plantão foi estornado/contestado no Asaas. O chamado foi interrompido. Fale com a Prepara Téc.', createdAt: Date.now() });
+        if (order.caregiverId) db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.caregiverId, fromUserId: 'manager', fromRole: 'manager', kind: 'system',
+          text: '⚠️ O pagamento deste plantão foi estornado/contestado. Não inicie/continue sem falar com a Gestora.', createdAt: Date.now() });
+        sendPushToUsers([...managerIds(), order.familyId, order.caregiverId].filter(Boolean), { title: '⚠️ Pagamento estornado/chargeback', body: 'Um plantão CuidaGo teve pagamento estornado/contestado e foi interrompido.', tag: 'chargeback-' + order.id, url: '/', kind: 'chargeback', orderId: order.id }, { urgency: 'high', ttl: 86400 });
+      } else if (state === 'declined') {
         order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 30 * 60000);
         db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: 'manager', fromRole: 'manager', kind: 'system',
           text: '❌ Cartão negado. O chamado NÃO foi liberado. Tente outro cartão ou pague no Pix no pedido.', createdAt: Date.now() });
@@ -4133,7 +4224,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Manager setup/login -------------------------------------------------
   if (method === 'GET' && pathname === '/api/manager/status') {
     const manager = db.users.find(u => u.role === 'manager');
-    return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, bancoPermanente: !!pgPool, pagamentoReal: pagamentoReal(), pagamentoProvedor: pagamentoReal() ? 'asaas' : null, pagamentoAmbiente: pagamentoReal() ? (ASAAS_SANDBOX ? 'sandbox' : 'producao') : null, pushAtivo: !!ensureVapid(), pushInscricoes: (db.pushSubs || []).length, pixAguardandoAprovacao: db.orders.filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length + (db.shopOrders || []).filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length + (db.deliveryOrders || []).filter(o => o.status === 'awaiting_payment' && o.pixUnavailable).length, managerRecoveryConfigured: managerRecoveryConfigured() });
+    return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, managerRecoveryConfigured: managerRecoveryConfigured() });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
@@ -4217,8 +4308,9 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/manager/login') {
     const { email, password } = body || {};
+    if (authRateLimited(req, 'manager-login:' + String(email || '').toLowerCase(), 10)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
     const u = findUserByEmail(email);
-    if (!u || u.role !== 'manager' || !password || hashPassword(password, u.salt) !== u.passwordHash) {
+    if (!u || u.role !== 'manager' || !password || !verifyPassword(password, u.salt, u.passwordHash)) {
       return sendErr(res, 401, 'e-mail ou senha inválidos');
     }
     const token = newToken();
@@ -4268,6 +4360,12 @@ async function handleApi(req, res, pathname, body) {
     u.savedCard = null;
     await saveDb();
     return sendJson(res, 200, { ok: true, savedCard: null, message: 'Cartão removido da conta.' });
+  }
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    const h = req.headers.authorization || '';
+    const m = h.match(/^Bearer\s+(.+)$/);
+    if (m) { db.sessions = db.sessions.filter(x => x.token !== m[1]); await saveDb(); }
+    return sendJson(res, 200, { ok: true });
   }
   // ---- Me ------------------------------------------------------------------
   if (method === 'GET' && pathname === '/api/me') {
@@ -4375,24 +4473,46 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Settings / ads / alerts (public reads) ------------------------------
   if (method === 'GET' && pathname === '/api/settings') {
-    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount(), identityDocumentCheckV1: true, liveSelfieRequired: true, documentOcrRequired: true }, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=60' });
+    const st = db.settings || {};
+    const viewer = authUser(req);
+    if (viewer && viewer.role === 'manager') return sendJson(res, 200, st);
+    const pub = {
+      home: st.home, hospital: st.hospital, primePrice: st.primePrice, primeTrialDays: st.primeTrialDays,
+      holidayPricing: st.holidayPricing ? { enabled: !!st.holidayPricing.enabled, holidayPct: st.holidayPricing.holidayPct, specialPct: st.holidayPricing.specialPct, specialDates: st.holidayPricing.specialDates || [], extraHolidayDates: st.holidayPricing.extraHolidayDates || [], excludedHolidayDates: st.holidayPricing.excludedHolidayDates || [] } : null,
+      dynamicPricing: st.dynamicPricing && st.dynamicPricing.enabled ? st.dynamicPricing : { enabled: false },
+      dynamicDemandWaiting: st.dynamicPricing && st.dynamicPricing.enabled ? dynamicWaitingCount() : 0,
+      insurance: st.insurance && st.insurance.enabled ? { enabled: true, text: st.insurance.text || '' } : { enabled: false, text: '' },
+      cardInstallments: st.cardInstallments, nearbyCaregivers: st.nearbyCaregivers,
+      shop: st.shop ? { enabled: !!st.shop.enabled, pickupAddress: st.shop.pickupAddress, pickupEnabled: st.shop.pickupEnabled, deliveryEnabled: st.shop.deliveryEnabled, deliveryFee: st.shop.deliveryFee, deliveryPerKm: st.shop.deliveryPerKm, freeAbove: st.shop.freeAbove } : null,
+      identityDocumentCheckV1: true, liveSelfieRequired: true, documentOcrRequired: true,
+    };
+    return sendJson(res, 200, pub);
   }
   if (method === 'PUT' && pathname === '/api/settings') {
     const u = needRole(['manager']); if (!u) return;
     const s = body || {};
+    const validPrice = v => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 100000;
     if (s.home) {
-      // Deep-merge per level: a partial update like {semi:{h12:260}} must NOT wipe semi.h24.
       for (const lvl of ['independente', 'semi', 'dependente']) {
         if (s.home[lvl] && typeof s.home[lvl] === 'object') {
-          db.settings.home[lvl] = { ...db.settings.home[lvl], ...s.home[lvl] };
+          for (const k of ['day12','night12','h24']) if (s.home[lvl][k] != null && !validPrice(s.home[lvl][k])) return sendErr(res, 400, 'Preço inválido: informe valores maiores que zero.');
+          const clean = {}; for (const k of ['day12','night12','h24']) if (validPrice(s.home[lvl][k])) clean[k] = round2(s.home[lvl][k]);
+          db.settings.home[lvl] = { ...db.settings.home[lvl], ...clean };
         }
       }
     }
-    if (s.hospital) db.settings.hospital = { ...db.settings.hospital, ...s.hospital };
-    if (typeof s.caregiverPct === 'number') db.settings.caregiverPct = s.caregiverPct;
+    if (s.hospital) {
+      for (const k of ['day12','night12','h24']) if (s.hospital[k] != null && !validPrice(s.hospital[k])) return sendErr(res, 400, 'Preço inválido: informe valores maiores que zero.');
+      const clean = {}; for (const k of ['day12','night12','h24']) if (validPrice(s.hospital[k])) clean[k] = round2(s.hospital[k]);
+      db.settings.hospital = { ...db.settings.hospital, ...clean };
+    }
+    if (typeof s.caregiverPct === 'number') {
+      if (!(s.caregiverPct >= 1 && s.caregiverPct <= 99)) return sendErr(res, 400, 'Percentual do cuidador deve ficar entre 1% e 99%.');
+      db.settings.caregiverPct = s.caregiverPct;
+    }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
-    if (typeof s.primePrice === 'number') db.settings.primePrice = s.primePrice;
-    if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = s.primeTrialDays;
+    if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
+    if (typeof s.primeTrialDays === 'number') db.settings.primeTrialDays = Math.min(90, Math.max(0, Math.round(s.primeTrialDays)));
     // So a Gestora chega aqui: salvar com enabled:true e a ativacao explicita.
     if (s.loyalty && typeof s.loyalty === 'object') db.settings.loyalty = { ...db.settings.loyalty, ...s.loyalty, enabled: !!s.loyalty.enabled, activatedByManager: !!s.loyalty.enabled };
     if (s.referral && typeof s.referral === 'object') db.settings.referral = { ...db.settings.referral, ...s.referral, enabled: !!s.referral.enabled, activatedByManager: !!s.referral.enabled };
@@ -4665,15 +4785,24 @@ async function handleApi(req, res, pathname, body) {
     const pixKey = body && body.pixKey;
     if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
     if (!pixKey) return sendErr(res, 400, 'informe a chave Pix');
+    if (withdrawLocks.has(u.id)) return sendErr(res, 409, 'Já existe um saque sendo processado. Aguarde concluir.');
     const w = walletSummary(u.id);
     if (amount > w.available) return sendErr(res, 400, 'saldo insuficiente');
-    let transfer = null;
-    if (pagamentoReal()) {
-      try { transfer = await asaasPixWithdraw(u, amount, pixKey); }
-      catch (e) { return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message); }
-    }
-    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, transferId: transfer ? transfer.id : null, createdAt: Date.now() };
+    withdrawLocks.add(u.id);
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'processing', pixKey, transferId: null, createdAt: Date.now() };
     db.walletEntries.push(entry);
+    await saveDb();
+    let transfer = null;
+    try {
+      if (pagamentoReal()) transfer = await asaasPixWithdraw(u, amount, pixKey);
+    } catch (e) {
+      db.walletEntries = db.walletEntries.filter(x => x.id !== entry.id);
+      withdrawLocks.delete(u.id);
+      await saveDb();
+      return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message);
+    }
+    entry.status = 'done'; entry.transferId = transfer ? transfer.id : null;
+    withdrawLocks.delete(u.id);
     await saveDb();
     return sendJson(res, 201, { entry, wallet: walletSummary(u.id), note: pagamentoReal() ? 'Saque Pix enviado.' : 'Saque registrado no app. O dinheiro real ainda não é movimentado — conecte um provedor de pagamento para saques reais.' });
   }
@@ -4737,14 +4866,23 @@ async function handleApi(req, res, pathname, body) {
       if (e.type === 'credit' && e.status === 'available') available += e.amount;
       else if (e.type === 'withdraw') available -= e.amount;
     }
+    if (withdrawLocks.has(u.id)) return sendErr(res, 409, 'Já existe um saque sendo processado. Aguarde concluir.');
     if (amount > available) return sendErr(res, 400, 'saldo insuficiente');
-    let transfer = null;
-    if (pagamentoReal()) {
-      try { transfer = await asaasPixWithdraw(u, amount, pixKey); }
-      catch (e) { return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message); }
-    }
-    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'done', pixKey, transferId: transfer ? transfer.id : null, createdAt: Date.now() };
+    withdrawLocks.add(u.id);
+    const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'processing', pixKey, transferId: null, createdAt: Date.now() };
     db.walletEntries.push(entry);
+    await saveDb();
+    let transfer = null;
+    try {
+      if (pagamentoReal()) transfer = await asaasPixWithdraw(u, amount, pixKey);
+    } catch (e) {
+      db.walletEntries = db.walletEntries.filter(x => x.id !== entry.id);
+      withdrawLocks.delete(u.id);
+      await saveDb();
+      return sendErr(res, 502, 'O saque Pix não foi concluído: ' + e.message);
+    }
+    entry.status = 'done'; entry.transferId = transfer ? transfer.id : null;
+    withdrawLocks.delete(u.id);
     await saveDb();
     return sendJson(res, 201, { entry, note: pagamentoReal() ? 'Saque Pix enviado.' : 'Saque registrado no app. O dinheiro real ainda não é movimentado.' });
   }
@@ -4760,7 +4898,8 @@ async function handleApi(req, res, pathname, body) {
     const m = body && body.method;
     if (!['pix', 'card'].includes(m)) return sendErr(res, 400, 'método inválido (pix ou card)');
     const trialDays = db.settings.primeTrialDays || 5;
-    u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, method: m };
+    if (u.prime && u.prime.trialUsedAt) return sendErr(res, 409, 'Os dias grátis do Prime já foram usados nesta conta. Para continuar, fale com a Prepara Téc.');
+    u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, trialUsedAt: Date.now(), method: m };
     await saveDb();
     return sendJson(res, 200, { active: true, trialEndsAt: u.prime.trialEndsAt, trialDays });
   }
@@ -4949,6 +5088,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/shares/claim') {
     const u = needRole(['family']); if (!u) return;
+    if (authRateLimited(req, 'share-claim:' + u.id, 10)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
     const code = String((body && body.code) || '').trim().toUpperCase();
     const share = (db.orderShares || []).find(x => x.code === code && !x.revokedAt);
     if (!share) return sendErr(res, 404, 'Código de acompanhamento não encontrado ou revogado.');
@@ -5165,7 +5305,7 @@ async function handleApi(req, res, pathname, body) {
     const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (cfg.enabled && pr.active));
     const mine = (db.shopOrders || []).filter(o => o.userId === u.id)
       .sort((a,b)=>b.createdAt-a.createdAt).slice(0, 30).map(o => shopOrderView(o, u));
-    return sendJson(res, 200, { enabled: cfg.enabled, config: cfg, deliveryConfig: deliveryConfig(), motoExamples: deliveryExamples(), carExamples: deliveryExamples('car'),
+    return sendJson(res, 200, { enabled: cfg.enabled, config: cfg, deliveryConfig: u.role === 'manager' ? deliveryConfig() : { minFee: deliveryConfig().minFee, carMinFee: deliveryConfig().carMinFee }, motoExamples: deliveryExamples().map(e=>({km:e.km,minutes:e.minutes,price:e.price})), carExamples: deliveryExamples('car').map(e=>({km:e.km,minutes:e.minutes,price:e.price})),
       products: list.sort((a,b)=>b.createdAt-a.createdAt).map(pr => shopProductView(pr, u)),
       myOrders: mine,
       note: 'Lojinha da Prepara Téc: você paga Pix ou cartão aqui no app, igual aos plantões. Retire no local sem taxa ou peça entrega com taxa.' });
@@ -5489,7 +5629,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (u.role === 'courier' || u.role === 'driver') {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
-      if (u.approvalStatus === 'approved' && u.online && hasBackgroundCheck(u)) {
+      if (u.approvalStatus === 'approved' && u.online && !transportBackgroundCheckError(u)) {
         available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && canDrive(u, o.vehicleType || 'moto')
           && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
             && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
@@ -5511,7 +5651,8 @@ async function handleApi(req, res, pathname, body) {
     }
     if (u.role === 'manager') mine = db.deliveryOrders || [];
     return sendJson(res, 200, {
-      config: cfg, examples: deliveryExamples(), carExamples: deliveryExamples('car'),
+      config: u.role === 'manager' ? cfg : { minFee: cfg.minFee, carMinFee: cfg.carMinFee, waitFreeMinutes: cfg.waitFreeMinutes, waitPerMinute: cfg.waitPerMinute, waitCapMinutes: cfg.waitCapMinutes, acceptRadiusKm: cfg.acceptRadiusKm, courierAcceptAlertMinutes: cfg.courierAcceptAlertMinutes },
+      examples: u.role === 'manager' ? deliveryExamples() : deliveryExamples().map(e=>({km:e.km,minutes:e.minutes,price:e.price})), carExamples: u.role === 'manager' ? deliveryExamples('car') : deliveryExamples('car').map(e=>({km:e.km,minutes:e.minutes,price:e.price})),
       note: 'Encomenda e cuidador podem ir de moto. Idoso só de CARRO, nunca de moto. Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.',
       pharmacies: pharmacies.sort((a,b)=>b.createdAt-a.createdAt).map(ph => pharmacyView(ph, u)),
       products: products.sort((a,b)=>b.createdAt-a.createdAt).map(pr => pharmacyProductView(pr, u)),
@@ -5536,7 +5677,7 @@ async function handleApi(req, res, pathname, body) {
     const roundTrip = !!(body && (body.tripType === 'round_wait' || body.roundTrip));
     const wait = roundTrip ? waitingQuote(body.waitMinutes) : waitingQuote(0);
     const fee = roundTrip ? round2(baseFee * 2 + wait.fee) : baseFee;
-    return sendJson(res, 200, { distanceKm, vehicleType, roundTrip, tripType: roundTrip ? 'round_wait' : 'one_way', deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: deliveryConfig(),
+    return sendJson(res, 200, { distanceKm, vehicleType, roundTrip, tripType: roundTrip ? 'round_wait' : 'one_way', deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: { minFee: deliveryConfig().minFee, carMinFee: deliveryConfig().carMinFee, waitFreeMinutes: deliveryConfig().waitFreeMinutes, waitPerMinute: deliveryConfig().waitPerMinute },
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado pela distância padrão. Confira rua, número, bairro e cidade.' : 'Valor estimado pela distância.' });
@@ -5545,7 +5686,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['family','caregiver']); if (!u) return;
     if (expireDeliveryOrders()) await saveDb();
     const b = body || {};
-    const kind = ['pharmacy','errand','shop','caregiver_ride','elderly_ride'].includes(b.kind) ? b.kind : null;
+    const kind = ['pharmacy','errand','caregiver_ride','elderly_ride'].includes(b.kind) ? b.kind : null;
     if (!kind) return sendErr(res, 400, 'Tipo de entrega inválido.');
     const paymentMethod = ['pix','card','wallet'].includes(b.paymentMethod) ? b.paymentMethod : null;
     if (!paymentMethod) return sendErr(res, 400, 'Escolha pagar com Pix, cartão' + (kind === 'caregiver_ride' ? ' ou crédito da carteira.' : '.'));
@@ -5654,12 +5795,19 @@ async function handleApi(req, res, pathname, body) {
       platformAmount = round2(deliveryFee * (vehicleType === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct) / 100);
       courierAmount = round2(deliveryFee - platformAmount);
     }
+    let scheduledAtMs = null;
+    if (kind === 'elderly_ride' && b.scheduledAt) {
+      scheduledAtMs = Number(b.scheduledAt) || Date.parse(b.scheduledAt);
+      if (!scheduledAtMs || Number.isNaN(scheduledAtMs)) return sendErr(res, 400, 'Data/hora do agendamento inválida.');
+      if (scheduledAtMs < Date.now() - 15 * 60000) return sendErr(res, 400, 'Esse horário já passou. Escolha um horário que ainda vai chegar.');
+      if (scheduledAtMs > Date.now() + 60 * 86400000) return sendErr(res, 400, 'Agende para no máximo 60 dias.');
+    }
     const total = round2(productSubtotal + deliveryFee);
     const orderId = nextId('delord');
     const credit = reserveAppCredit(u.id, total, { deliveryOrderId: orderId });
     const order = { id: orderId, kind, vehicleType, roundTrip: elderlyRound, tripType: kind==='elderly_ride' ? (elderlyRound ? 'round_wait' : 'one_way') : null,
       companion: kind==='elderly_ride' && !!b.companion, wheelchair: kind==='elderly_ride' && !!b.wheelchair,
-      scheduledAt: kind==='elderly_ride' ? (b.scheduledAt || null) : null,
+      scheduledAt: kind==='elderly_ride' ? scheduledAtMs : null,
       waitEstimatedMinutes: waitQuote.estimatedMinutes, waitFreeMinutes: waitQuote.freeMinutes,
       waitPerMinute: waitQuote.perMinute, waitCapMinutes: waitQuote.capMinutes, waitFee: waitQuote.fee,
       waitStartedAt: null, waitEndedAt: null, waitActualMinutes: null, waitOverrunMinutes: 0,
@@ -5890,6 +6038,8 @@ async function handleApi(req, res, pathname, body) {
         if (order.kind === 'elderly_ride') return sendErr(res, 409, 'Idoso já vai de carro.');
         const newFee = deliveryFeeFor(order.distanceKm, 'car');
         const diff = round2(newFee - (order.deliveryFee - (order.bonusAmount || 0)));
+        if (diff > 0 && order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
+          return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
         recordFamilyChoice(order, 'trocar moto por carro', diff > 0 ? 'diferença R$ ' + diff.toFixed(2).replace('.', ',') : 'sem diferença');
         order.vehicleType = 'car';
         if (order.kind === 'pharmacy') order.fulfillment = 'car';
@@ -5915,9 +6065,10 @@ async function handleApi(req, res, pathname, body) {
               note: 'Trocado para carro. Pague o restante de R$ ' + order.extraPayment.chargeAmount.toFixed(2).replace('.', ',') + (order.extraPayment.creditApplied > 0 ? ' (já abatidos R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' e confira; motoristas já foram avisados.' });
           }
         } else {
-          const platform = round2(order.deliveryFee * cfg.carPlatformPct / 100);
+          const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
+          const platform = round2(baseFee * cfg.carPlatformPct / 100);
           order.platformAmount = platform;
-          order.courierAmount = round2(order.deliveryFee - platform + (order.bonusAmount || 0));
+          order.courierAmount = round2(baseFee - platform + (order.bonusAmount || 0));
         }
         pushDeliveryToCouriers(order);
         await saveDb();
@@ -5960,6 +6111,10 @@ async function handleApi(req, res, pathname, body) {
       const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr);
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
+      if (order.extraPayment && !order.extraPayment.appliedAt && ['pending','declined','overdue'].includes(order.extraPayment.status))
+        return sendErr(res, 409, 'A família ainda não pagou o valor extra desta corrida. Aguarde a confirmação para aceitar.');
+      if (order.scheduledAt && order.scheduledAt > Date.now() + 30 * 60000)
+        return sendErr(res, 409, 'Esta corrida é agendada e ainda não chegou a hora de aceitar.');
       const busy = (db.deliveryOrders || []).find(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
       if (busy) return sendErr(res, 409, 'Você já está em uma corrida. Entregue primeiro.');
       order.courierId = u.id;
@@ -6341,7 +6496,8 @@ async function handleApi(req, res, pathname, body) {
     let list;
     if (u.role === 'family') list = db.orders.filter(o => o.familyId === u.id);
     else if (u.role === 'caregiver') list = db.orders.filter(o => o.caregiverId === u.id);
-    else list = db.orders;
+    else if (u.role === 'manager') list = db.orders;
+    else list = [];
     return sendJson(res, 200, list.map(o => orderView(o, u)).sort((a, b) => b.createdAt - a.createdAt));
   }
 
@@ -6380,7 +6536,7 @@ async function handleApi(req, res, pathname, body) {
       if (order.familyId !== u.id) return sendErr(res, 403, 'Só a família do plantão pode convidar acompanhantes.');
       // Regenerar: revoga códigos ainda não usados deste pedido.
       if (body && body.regenerate) for (const x of (db.orderShares || [])) if (x.orderId === order.id && !x.claimedBy && !x.revokedAt) x.revokedAt = Date.now();
-      let code; do { code = 'ACOMP-' + crypto.randomBytes(3).toString('hex').toUpperCase(); }
+      let code; do { code = 'ACOMP-' + crypto.randomBytes(5).toString('hex').toUpperCase(); }
       while ((db.orderShares || []).some(x => x.code === code && shareValid(x)));
       const endsMs = order.endsAt ? Date.parse(order.endsAt) : NaN;
       const expiresAt = Math.max(Date.now() + 7 * 86400000, Number.isFinite(endsMs) ? endsMs + 86400000 : 0);
@@ -6641,7 +6797,9 @@ async function handleApi(req, res, pathname, body) {
       if (caregiverDocumentError(u)) { u.online = false; await saveDb(); return sendErr(res, 403, caregiverDocumentError(u)); }
       if (!u.online) return sendErr(res, 403, 'fique online para aceitar pedidos');
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado.');
+      if (expireOrders()) await saveDb();
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
+      if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já terminou o horário e não pode mais ser aceito.');
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
       if (!(order.payment && order.payment.status === 'paid')) return sendErr(res, 409, 'Este chamado ainda não foi pago pela família.');
       if (order.preferredCaregiverId && order.preferredStatus === 'waiting' && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
@@ -6690,6 +6848,8 @@ async function handleApi(req, res, pathname, body) {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
+      if (Date.now() < orderPlannedWindow(order).startsAt - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora. A chegada só pode ser marcada perto do horário combinado.');
+      if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já passou do horário. Fale com a Gestora.');
       const alat = Number(body && body.lat), alng = Number(body && body.lng);
       const near = await requireNearAddress(order, alat, alng, 'marcar a chegada');
       if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
@@ -6706,6 +6866,8 @@ async function handleApi(req, res, pathname, body) {
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
       if (order.status !== 'arrived') return sendErr(res, 409, 'Primeiro confirme a chegada no endereço (GPS até 300 m), depois inicie o plantão.');
+      if (Date.now() < orderPlannedWindow(order).startsAt - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora de iniciar.');
+      if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já passou do horário. Fale com a Gestora.');
       const lat = Number(body && body.lat), lng = Number(body && body.lng);
       const near = await requireNearAddress(order, lat, lng, 'iniciar o plantão');
       if (near.error) return sendErr(res, 403, near.error, near.distanceKm!=null?{distanceKm:near.distanceKm}:{});
@@ -6727,7 +6889,7 @@ async function handleApi(req, res, pathname, body) {
       order.vitals.push(v);
       db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Sinais vitais registrados.', kind: 'vital', data: v, createdAt: Date.now() });
       await saveDb();
-      return sendJson(res, 201, v);
+      return sendJson(res, 201, orderView(order, u));
     }
 
     if (method === 'POST' && action === 'report') {
@@ -6738,7 +6900,7 @@ async function handleApi(req, res, pathname, body) {
       order.report = { descricao, medicacao, alimentacao, higiene, humorSono, ocorrencias, at: Date.now() };
       db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Relatório do plantão enviado.', kind: 'report', data: order.report, createdAt: Date.now() });
       await saveDb();
-      return sendJson(res, 201, order.report);
+      return sendJson(res, 201, orderView(order, u));
     }
 
     if (method === 'POST' && action === 'end') {
@@ -6837,7 +6999,7 @@ async function handleApi(req, res, pathname, body) {
         order.ratings.caregiverToFamily = { stars, comment: body.comment || '' };
       } else return sendErr(res, 403, 'sem permissão');
       await saveDb();
-      return sendJson(res, 200, order.ratings);
+      return sendJson(res, 200, orderView(order, u));
     }
 
     if (method === 'POST' && action === 'sos') {
@@ -6850,34 +7012,42 @@ async function handleApi(req, res, pathname, body) {
       const description = body && body.description ? String(body.description).trim() : '';
       if (type === 'outro' && !description) return sendErr(res, 400, 'descreva a emergência');
       const label = type === 'outro' ? description : types[type];
-      const alert = { id: nextId('sos'), orderId: order.id, familyId: order.familyId, caregiverId: u.id, type, description, label, elderName: order.elder && order.elder.name || '', createdAt: Date.now(), seenAt: null };
+      const recentSos = (db.sosAlerts || []).find(a => a.orderId === order.id && a.type === type && !a.seenAt && Date.now() - a.createdAt < 60000);
+      if (recentSos) return sendJson(res, 200, { ok: true, alert: recentSos, message: 'SOS já enviado há pouco e ainda aguardando a família confirmar que viu. Se houver risco de vida, ligue 192 (SAMU).' });
+      const alert = { id: nextId('sos'), orderId: order.id, familyId: order.familyId, caregiverId: u.id, type, description, label, elderName: order.elder && order.elder.name || '', lat: order.caregiverLat || null, lng: order.caregiverLng || null, createdAt: Date.now(), seenAt: null };
       db.sosAlerts.push(alert);
       db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: '🚨 SOS FAMÍLIA: ' + types[type] + (description ? ' — ' + description : ''), kind: 'sos', data: alert, createdAt: Date.now() });
       await saveDb();
-      sendPushToUsers([order.familyId], {
+      sendPushToUsers([order.familyId, ...managerIds()], {
         title: 'SOS FAMILIA: ' + types[type],
         body: (alert.elderName ? alert.elderName + ' — ' : '') + (description || types[type]) + '. Toque para abrir a tela de emergencia.',
         tag: 'sos-' + alert.id, url: '/?abrir=sos', kind: 'sos', orderId: order.id, requireInteraction: true,
       }, { urgency: 'high', ttl: 3600 });
-      return sendJson(res, 201, { ok: true, alert, message: 'Alerta de emergência enviado. O celular da família está tocando o alarme até ela confirmar que viu, com a faixa vermelha na tela e a mensagem no chat do plantão. Aguarde o retorno da família aqui no aplicativo. Se houver risco de vida, ligue 192 (SAMU).' });
+      return sendJson(res, 201, { ok: true, alert, message: 'SOS enviado para a família e para a Gestora. Se o celular da família estiver com notificações permitidas, ele recebe o alerta; com o app aberto, aparece a faixa vermelha e o alarme. Aguarde a confirmação de que viram. Se houver risco de vida, ligue 192 (SAMU).' });
     }
 
     if (method === 'GET' && action === 'messages') {
       const u = needAuth(); if (!u) return;
       const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id || !!shareForOrder(order.id, u.id);
       if (!allowed) return sendErr(res, 403, 'sem permissão');
-      return sendJson(res, 200, db.messages.filter(m => m.orderId === order.id).sort((a, b) => a.createdAt - b.createdAt));
+      const visible = db.messages.filter(m => m.orderId === order.id &&
+        (u.role === 'manager' || !m.toUserId || m.toUserId === u.id || m.fromUserId === u.id));
+      return sendJson(res, 200, visible.sort((a, b) => a.createdAt - b.createdAt));
     }
 
     if (method === 'POST' && action === 'messages') {
       const u = needAuth(); if (!u) return;
       const allowed = order.familyId === u.id || order.caregiverId === u.id;
       if (!allowed) return sendErr(res, 403, 'somente família e cuidador(a) deste pedido');
-      const text = body && body.text ? String(body.text).trim() : '';
+      if (!order.caregiverId) return sendErr(res, 409, 'O chat abre quando um cuidador aceitar o plantão.');
+      if (['cancelled','no_caregiver'].includes(order.status)) return sendErr(res, 409, 'Este plantão foi encerrado/cancelado. Fale com a Prepara Téc se precisar.');
+      const text = body && body.text ? String(body.text).trim().slice(0, 2000) : '';
       if (!text) return sendErr(res, 400, 'mensagem vazia');
-      const msg = { id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: u.role, text, kind: 'chat', createdAt: Date.now() };
+      const otherId = u.id === order.familyId ? order.caregiverId : order.familyId;
+      const msg = { id: nextId('m'), orderId: order.id, toUserId: otherId, fromUserId: u.id, fromRole: u.role, text, kind: 'chat', createdAt: Date.now() };
       db.messages.push(msg);
       await saveDb();
+      sendPushToUsers([otherId], { title: '💬 Nova mensagem no plantão', body: text.slice(0, 140), tag: 'chat-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'chat', orderId: order.id }, { urgency: 'high', ttl: 86400 });
       return sendJson(res, 201, msg);
     }
 
@@ -6904,7 +7074,8 @@ async function handleApi(req, res, pathname, body) {
       .filter(o => o.familyId === u.id || o.caregiverId === u.id)
       .map(o => o.id);
     const list = db.messages.filter(m =>
-      (m.orderId && myOrderIds.includes(m.orderId)) || m.toUserId === u.id);
+      m.toUserId === u.id || m.fromUserId === u.id ||
+      (m.orderId && myOrderIds.includes(m.orderId) && !m.toUserId));
     return sendJson(res, 200, list.sort((a, b) => b.createdAt - a.createdAt));
   }
 
@@ -7266,7 +7437,7 @@ async function handleApi(req, res, pathname, body) {
     const cleanEmail = String((body && body.newEmail) || '').trim().toLowerCase();
     const currentPassword = body && body.currentPassword;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe o novo e-mail completo e válido.');
-    if (!currentPassword || hashPassword(String(currentPassword), u.salt) !== u.passwordHash) {
+    if (!currentPassword || !verifyPassword(String(currentPassword), u.salt, u.passwordHash)) {
       return sendErr(res, 401, 'Senha atual incorreta. O e-mail não foi alterado.');
     }
     const other = findUserByEmail(cleanEmail);
@@ -7287,7 +7458,7 @@ async function handleApi(req, res, pathname, body) {
     } else if (decision === 'renewal') {
       target.certReview = 'renewal';
       target.renewalDeadline = Date.now() + 30 * 86400000;
-      const alert = { id: nextId('al'), title: 'Renove seu certificado', message: 'Seu certificado precisa ser renovado em até 30 dias. Envie a foto do novo certificado na aba Conta.', createdAt: Date.now() };
+      const alert = { id: nextId('al'), title: 'Renove seu certificado', message: 'Seu certificado precisa ser renovado em até 30 dias. Envie a foto do novo certificado na aba Conta.', target: 'person', recipientIds: [target.id], recipientCount: 1, createdAt: Date.now() };
       db.alerts.push(alert);
       db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager', text: alert.message, kind: 'system', createdAt: Date.now() });
     } else return sendErr(res, 400, 'decisão inválida (ok ou renewal)');
@@ -7350,6 +7521,11 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+  if (String(req.headers['x-forwarded-proto'] || '').includes('https')) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
   try {
     const url = new URL(req.url, 'http://localhost');
@@ -7357,7 +7533,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/')) {
       let body = {};
       if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
-        try { body = await readBody(req); }
+        const smallRoute = /^\/api\/(auth\/(login|forgot|reset)|manager\/login|webhooks\/asaas|identity\/capture-session|shares\/claim)$/.test(pathname);
+        try { body = await readBody(req, smallRoute ? 64 * 1024 : 30 * 1024 * 1024); }
         catch (e) { return sendErr(res, 400, e.message === 'invalid JSON' ? 'JSON inválido' : e.message); }
       }
       await handleApi(req, res, pathname, body);

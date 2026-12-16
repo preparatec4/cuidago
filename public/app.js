@@ -395,7 +395,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
     ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); });
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
-A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
+A.logout = function(){ const t=A.token; if(t) fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+t}}).catch(()=>{}); saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ stopLiveSelfie('registration'); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
 };
@@ -947,7 +947,7 @@ A.submitForgot = async function(ev){
     const data = await api('POST','/auth/forgot',{email:f.get('email')});
     A.forgotEmail = f.get('email');
     const box = $('#forgot-code');
-    if (box) box.innerHTML = `<div class="ok">Seu código de recuperação é: <b style="font-size:20px">${esc(data.code||'')}</b><br><span class="small">Demonstração: o código aparece aqui porque nenhum e-mail é enviado.</span></div>`;
+    if (box) box.innerHTML = `<div class="ok">${esc(data.message||'Pedido enviado para a Gestora. Fale com a Prepara Téc para receber o código.')}</div>`;
     const rf = $('#reset-form'); if (rf) rf.classList.remove('hidden');
   } catch(e){ A.err = e.message; render(); }
   return false;
@@ -2370,7 +2370,7 @@ A.payCard = async function(prefix, kind, id, tipId){
   A.err=''; A.msg='';
   try {
     const r=await api('POST','/card-payments',{kind,id,tipId:tipId||null,
-      installments:Number(val('installments')||1), saveCard:true,
+      installments:Number(val('installments')||1), saveCard: saveEl ? !!saveEl.checked : true,
       card:{number:val('number'),holderName:val('holder-name'),expiry:formatCardExpiry(val('expiry')),ccv:val('ccv')},
       holder:{name:val('name'),email:val('email'),cpfCnpj:val('cpf'),postalCode:val('cep'),addressNumber:val('address-number'),mobilePhone:val('phone'),phone:val('phone')}});
     await afterCardPayment(prefix,kind,r);
@@ -3301,7 +3301,7 @@ function viewCaregiverHome(){
     ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
     <div class="meta">📅 ${dt(o.createdAt)}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="price-big">${BRL(o.total)}</div>
-    <div class="small muted">Você recebe ${BRL(o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:78)||78)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
+    <div class="small muted">Você recebe ${BRL(o.caregiverShare != null ? o.caregiverShare : o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:78)||78)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
     ${moneyNote()}
     <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">Aceitar plantão</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
   });
@@ -5225,8 +5225,10 @@ A.blockManagerPerson=async function(userId,blocked){
 };
 function managerPersonMatches(u){
   const q=String(A.peopleSearch||'').trim().toLowerCase();
-  if(q && ![u.name,u.email,u.phone,u.city,u.plate,u.cnpj,u.id].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
-  if(A.peopleRoleFilter!=='all'&&u.role!==A.peopleRoleFilter)return false;
+  if(q && ![u.name,u.email,u.phone,u.city,u.plate,u.cnpj,u.id,u.pharmacyName,u.cpf,u.cnh,u.motoPlate,u.carPlate,(u.plates&&u.plates.moto),(u.plates&&u.plates.car)].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
+  if(A.peopleRoleFilter==='courier'&&!((u.vehicleTypes||[]).includes('moto')||u.role==='courier'))return false;
+  if(A.peopleRoleFilter==='driver'&&!((u.vehicleTypes||[]).includes('car')||u.role==='driver'))return false;
+  if(!['all','courier','driver'].includes(A.peopleRoleFilter)&&u.role!==A.peopleRoleFilter)return false;
   const st=A.peopleStatusFilter;
   if(st==='online'&&!(u.online&&!(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))))return false;
   if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
