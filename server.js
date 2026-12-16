@@ -1151,7 +1151,7 @@ function seedData() {
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
       delivery: { commissionOwnDeliveryPct: 10, commissionMotoPct: 18,
-        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true },
+        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true },
     },
     ads: [], // anuncios sao gerados dos produtos proprios + escola opcional
     alerts: [],
@@ -1298,7 +1298,16 @@ function normalizeDb(parsed) {
   for (const pr of out.pharmacyProducts) {
     if (!['pequeno','grande'].includes(pr.packageSize)) pr.packageSize = 'pequeno';
     if (typeof pr.weightKg !== 'number') pr.weightKg = 0;
+    // Bruno 2026-12-15: a loja digita quanto quer RECEBER (liquido). Produto
+    // antigo: o preco ja cadastrado vira o liquido desejado uma unica vez;
+    // netPrice presente impede aplicar o acrescimo de novo a cada restart.
+    const net = Number(pr.netPrice) > 0 ? Math.round(Number(pr.netPrice) * 100) / 100
+      : Math.round((Number(pr.price) || 0) * 100) / 100;
+    pr.netPrice = net;
+    pr.price = net; // compatibilidade: price guarda a base liquida da loja
+    pr.netPriceV1 = true;
   }
+  out.settings.delivery.storeNetPriceV1 = true;
   delete out.shopEvents;
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
@@ -1689,9 +1698,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-15.2';
+const TERMS_VERSION = '2026-12-15.3';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026 (atualização 2).',
+  'TERMOS DE USO DO CUIDAGO — versão 15/12/2026 (atualização 3).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -1727,7 +1736,7 @@ const TERMS_BY_ROLE = {
     'TERMOS DA LOJA/FARMÁCIA PARCEIRA:',
     '7. Sua loja responde pelo produto que vende: qualidade, procedência, validade, conservação, embalagem segura, preço, estoque, informações do anúncio e nota/documento fiscal quando exigido. Remédio só com as exigências legais (receita quando obrigatória).',
     '8. Entrega ao condutor: ao entregar o pedido ao motorista/motoqueiro, confira se é o condutor certo do pedido (nome/placa/código mostrado no app) e só libere para ele, registrando a coleta. A loja fica ciente de que, depois da coleta registrada, a guarda da mercadoria passa ao condutor até a entrega; antes da coleta, e se entregar para a pessoa errada, a responsabilidade é da loja.',
-    '9. Se a loja fizer entrega própria, ela responde pela sua própria entrega e pelo seu entregador. Comissão do CuidaGo, prazos e repasses são os mostrados na Gestora/financeiro; não combine venda por fora com cliente vindo do app para burlar a comissão.',
+    '9. Preço e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula automaticamente o preço pago pelo cliente embutindo a comissão configurada (padrão 10% quando a loja entrega e 18% quando o CuidaGo entrega): preço do cliente = líquido ÷ (1 − comissão). A loja recebe o líquido integral do produto; na entrega própria recebe também a taxa de entrega mostrada, e na entrega CuidaGo a corrida é cobrada separada do cliente. Se a loja fizer entrega própria, ela responde pela sua própria entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
   ].join('\n'),
 };
 function termsForRole(role) {
@@ -3113,15 +3122,36 @@ function pharmacyView(ph, viewer) {
   }
   return out;
 }
+function storeNetPrice(pr) {
+  const net = Number(pr && pr.netPrice) > 0 ? Number(pr.netPrice) : Number(pr && pr.price);
+  return round2(Math.max(0, net || 0));
+}
+function storeGrossPrice(netPrice, commissionPct) {
+  const pctv = Math.min(90, Math.max(0, Number(commissionPct) || 0));
+  return round2(Math.max(0, Number(netPrice) || 0) / (1 - pctv / 100));
+}
 function pharmacyProductView(pr, viewer) {
   if (!pr) return null;
   const ph = (db.pharmacies || []).find(x => x.id === pr.pharmacyId);
-  return { id: pr.id, pharmacyId: pr.pharmacyId, pharmacyName: ph ? ph.name : '',
+  const cfg = deliveryConfig();
+  const netPrice = storeNetPrice(pr);
+  const priceOwnDelivery = storeGrossPrice(netPrice, cfg.commissionOwnDeliveryPct);
+  const priceCuidaGoDelivery = storeGrossPrice(netPrice, cfg.commissionMotoPct);
+  const out = { id: pr.id, pharmacyId: pr.pharmacyId, pharmacyName: ph ? ph.name : '',
     name: pr.name, size: pr.size || '', packageSize: cleanPackageSize(pr.packageSize), weightKg: cleanWeightKg(pr.weightKg), description: pr.description || '',
-    photo: pr.photo || null, price: round2(pr.price),
+    photo: pr.photo || null,
+    // Cliente paga o bruto com a comissao embutida; price = entrega CuidaGo
+    // (padrao da tela). A loja recebe netPrice integralmente.
+    price: priceCuidaGoDelivery, priceOwnDelivery, priceCuidaGoDelivery,
     stock: Math.max(0, Math.floor(Number(pr.stock) || 0)),
     stockAvailable: pharmacyStockAvailable(pr), active: !!pr.active,
     createdAt: pr.createdAt, updatedAt: pr.updatedAt };
+  if (viewer && (viewer.role === 'manager' || (ph && ph.ownerUserId === viewer.id))) {
+    out.netPrice = netPrice;
+    out.commissionOwnDeliveryPct = cfg.commissionOwnDeliveryPct;
+    out.commissionCuidaGoDeliveryPct = cfg.commissionMotoPct;
+  }
+  return out;
 }
 function pharmacyReservedQty(productId, exceptOrderId) {
   let q = 0;
@@ -3149,7 +3179,7 @@ const DELIVERY_STATUS_LABEL = {
 };
 function deliveryOrderView(o, viewer) {
   if (!o) return null;
-  const out = { ...o, statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status };
+  const out = { ...o, items: (o.items || []).map(it => ({ ...it })), statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status };
   if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl; }
   if (out.extraPayment) { out.extraPayment = { ...out.extraPayment }; delete out.extraPayment.invoiceUrl; }
   if (o.kind === 'pharmacy' && ['moto','car'].includes(o.fulfillment)) {
@@ -3173,13 +3203,15 @@ function deliveryOrderView(o, viewer) {
   } else if (viewer && ['family','caregiver'].includes(viewer.role)) {
     // Família vê total/produto/entrega, nunca a divisão interna.
     delete out.commissionPct; delete out.commissionAmount; delete out.pharmacyAmount;
-    delete out.courierAmount; delete out.platformAmount;
+    delete out.courierAmount; delete out.platformAmount; delete out.productNetSubtotal;
+    for (const it of (out.items || [])) { delete it.unitNetPrice; delete it.lineNetTotal; }
     out.courierName = courier ? courier.name : null;
     out.courierPlate = courier ? (courier.plate || '') : '';
     out.courierPhoto = courier ? (courier.photo || null) : null;
   } else if (viewer && ['courier','driver'].includes(viewer.role)) {
     delete out.commissionPct; delete out.commissionAmount; delete out.pharmacyAmount;
-    delete out.platformAmount;
+    delete out.platformAmount; delete out.productNetSubtotal;
+    for (const it of (out.items || [])) { delete it.unitNetPrice; delete it.lineNetTotal; }
     out.familyName = o.courierId === viewer.id && fam ? fam.name : null;
     if (o.courierId !== viewer.id) {
       // Antes de aceitar: bairros/cidades e ganho, sem endereço exato.
@@ -5218,7 +5250,7 @@ async function handleApi(req, res, pathname, body) {
     if (!paymentMethod) return sendErr(res, 400, 'Escolha pagar com Pix, cartão' + (kind === 'caregiver_ride' ? ' ou crédito da carteira.' : '.'));
     if (paymentMethod === 'wallet' && kind !== 'caregiver_ride') return sendErr(res, 400, 'Crédito da carteira é só para o transporte do cuidador.');
     const cfg = deliveryConfig();
-    let items = [], productSubtotal = 0, pharmacy = null, fulfillment = 'moto';
+    let items = [], productSubtotal = 0, productNetSubtotal = 0, pharmacy = null, fulfillment = 'moto';
     let pickupAddress = null, dropoffAddress = null, description = String(b.description || '').slice(0, 600);
     let shiftOrder = null;
     if (kind === 'pharmacy') {
@@ -5239,8 +5271,14 @@ async function handleApi(req, res, pathname, body) {
         if (!pr) return sendErr(res, 404, 'Um produto não está mais nesta farmácia. Atualize a página.');
         const avail = pharmacyStockAvailable(pr);
         if (qty > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + pr.name + '": restam ' + avail + '.');
-        items.push({ productId: pr.id, name: pr.name, size: pr.size || '', packageSize: cleanPackageSize(pr.packageSize), weightKg: cleanWeightKg(pr.weightKg), unitPrice: round2(pr.price), quantity: qty, lineTotal: round2(pr.price * qty) });
-        productSubtotal = round2(productSubtotal + pr.price * qty);
+        const commissionForPrice = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
+        const unitNetPrice = storeNetPrice(pr);
+        const unitPrice = storeGrossPrice(unitNetPrice, commissionForPrice);
+        items.push({ productId: pr.id, name: pr.name, size: pr.size || '', packageSize: cleanPackageSize(pr.packageSize), weightKg: cleanWeightKg(pr.weightKg),
+          unitNetPrice, unitPrice, quantity: qty,
+          lineNetTotal: round2(unitNetPrice * qty), lineTotal: round2(unitPrice * qty) });
+        productNetSubtotal = round2(productNetSubtotal + unitNetPrice * qty);
+        productSubtotal = round2(productSubtotal + unitPrice * qty);
       }
       pickupAddress = pharmacy.address;
       dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
@@ -5296,8 +5334,10 @@ async function handleApi(req, res, pathname, body) {
     let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0;
     if (kind === 'pharmacy') {
       commissionPct = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
-      commissionAmount = round2(productSubtotal * commissionPct / 100);
-      pharmacyAmount = round2(productSubtotal - commissionAmount + (fulfillment === 'pharmacy_own' ? deliveryFee : 0));
+      // Comissao embutida no preco bruto: a loja recebe o liquido integral.
+      // Diferenca (e nao % arredondado) para fechar centavo a centavo.
+      commissionAmount = round2(productSubtotal - productNetSubtotal);
+      pharmacyAmount = round2(productNetSubtotal + (fulfillment === 'pharmacy_own' ? deliveryFee : 0));
       if (fulfillment === 'car' || fulfillment === 'moto') {
         // Corrida de entrega (moto ou carro): comissao inicial 20% CuidaGo
         // e 80% motoboy/motorista, editavel na Gestora. A comissao do
@@ -5321,7 +5361,7 @@ async function handleApi(req, res, pathname, body) {
       waitStartedAt: null, waitEndedAt: null, waitActualMinutes: null, waitOverrunMinutes: 0,
       familyId: u.id, payerRole: u.role,
       pharmacyId: pharmacy ? pharmacy.id : null, shiftOrderId: shiftOrder ? shiftOrder.id : null,
-      items, productSubtotal, deliveryFee, distanceKm, total,
+      items, productSubtotal, productNetSubtotal, deliveryFee, distanceKm, total,
       creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false, fulfillment,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
@@ -5583,7 +5623,20 @@ async function handleApi(req, res, pathname, body) {
       if (action === 'pickup-instead') {
         if (!['pharmacy','shop'].includes(order.kind)) return sendErr(res, 409, 'Retirar no local só vale para farmácia ou lojinha.');
         recordFamilyChoice(order, 'retirar no local');
-        const refundFee = round2(order.deliveryFee || 0);
+        let productRefund = 0;
+        if (order.kind === 'pharmacy' && Number(order.productNetSubtotal) > 0) {
+          const pickupGross = (order.items || []).reduce((a, it) =>
+            a + round2(storeGrossPrice(it.unitNetPrice, cfg.commissionOwnDeliveryPct) * (it.quantity || 1)), 0);
+          productRefund = round2(Math.max(0, (order.productSubtotal || 0) - pickupGross));
+          order.productSubtotal = round2((order.productSubtotal || 0) - productRefund);
+          order.commissionPct = cfg.commissionOwnDeliveryPct;
+          order.commissionAmount = round2(order.productSubtotal - order.productNetSubtotal);
+          for (const it of (order.items || [])) {
+            it.unitPrice = storeGrossPrice(it.unitNetPrice, cfg.commissionOwnDeliveryPct);
+            it.lineTotal = round2(it.unitPrice * (it.quantity || 1));
+          }
+        }
+        const refundFee = round2((order.deliveryFee || 0) + productRefund);
         const creditRefund = round2(Math.min(order.creditApplied || 0, refundFee));
         const cashRefund = round2(refundFee - creditRefund);
         if (cashRefund > 0 && pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
@@ -5599,13 +5652,13 @@ async function handleApi(req, res, pathname, body) {
         order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
         order.fulfillment = 'pickup';
         order.status = 'ready_pickup';
-        order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Entrega estornada: R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
+        order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Estorno de entrega' + (productRefund > 0 ? ' e diferença do preço do produto' : '') + ': R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
         const ph2 = order.pharmacyId ? (db.pharmacies || []).find(x => x.id === order.pharmacyId) : null;
         if (ph2) deliveryNotify(order, [ph2.ownerUserId], '🏪 A família vai retirar o pedido na farmácia. Termine de separar e entregue no balcão com nome de quem retirou.');
         deliveryNotify(order, managerIds(), '🏪 Família trocou entrega por retirada no local. Entrega estornada.');
         await saveDb();
         return sendJson(res, 200, { order: deliveryOrderView(order, u),
-          note: 'Combinado: retire no local. A entrega de R$ ' + refundFee.toFixed(2).replace('.', ',') + ' foi estornada.' });
+          note: 'Combinado: retire no local. O valor de R$ ' + refundFee.toFixed(2).replace('.', ',') + ' foi estornado.' });
       }
     }
     if (action === 'accept') {
@@ -5763,14 +5816,14 @@ async function handleApi(req, res, pathname, body) {
     if (ph.status !== 'approved') return sendErr(res, 403, 'Sua farmácia ainda aguarda aprovação da Gestora para vender.');
     const b = body || {};
     const name = String(b.name || '').trim().slice(0, 160);
-    const price = round2(Number(b.price));
+    const price = round2(Number(b.netPrice != null ? b.netPrice : b.price));
     const stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
     const photo = String(b.photo || '').trim();
     if (!name) return sendErr(res, 400, 'Informe o nome do produto.');
-    if (!(price > 0)) return sendErr(res, 400, 'Informe o preço do produto.');
+    if (!(price > 0)) return sendErr(res, 400, 'Informe quanto você quer receber pelo produto.');
     if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
     const pr = { id: nextId('phprod'), pharmacyId: ph.id, name, size: String(b.size || '').trim().slice(0, 80), packageSize: cleanPackageSize(b.packageSize), weightKg: cleanWeightKg(b.weightKg),
-      price, stock, photo: photo || null, description: String(b.description || '').slice(0, 600),
+      price, netPrice: price, netPriceV1: true, stock, photo: photo || null, description: String(b.description || '').slice(0, 600),
       active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
     db.pharmacyProducts.push(pr);
     await saveDb();
@@ -5791,7 +5844,7 @@ async function handleApi(req, res, pathname, body) {
       if (b.packageSize != null) pr.packageSize = cleanPackageSize(b.packageSize);
       if (b.weightKg != null) pr.weightKg = cleanWeightKg(b.weightKg);
       if (b.description != null) pr.description = String(b.description).slice(0, 600);
-      if (b.price != null) { const price = round2(Number(b.price)); if (!(price > 0)) return sendErr(res, 400, 'Informe o preço.'); pr.price = price; }
+      if (b.netPrice != null || b.price != null) { const price = round2(Number(b.netPrice != null ? b.netPrice : b.price)); if (!(price > 0)) return sendErr(res, 400, 'Informe quanto você quer receber.'); pr.netPrice = price; pr.price = price; pr.netPriceV1 = true; }
       if (b.stock != null) pr.stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
       if (b.active != null) pr.active = !!b.active;
     }

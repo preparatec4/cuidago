@@ -749,7 +749,7 @@ function viewAuth(){
 function termsSummary(role){
   const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
-  if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
+  if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
 }
@@ -1490,7 +1490,7 @@ function deliveryOrderHtml(o, viewerRole){
   h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
   if (['family','caregiver'].includes(viewerRole)) h += creditSummaryHtml(o.total,o.creditApplied||0,'Total do pedido');
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
-  if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua farmácia recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>`;
+  if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua loja recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>${o.productNetSubtotal!=null?`<p class="small muted">Produtos: você recebe ${BRL(o.productNetSubtotal)} integralmente${o.fulfillment==='pharmacy_own'?' + a taxa da sua entrega':''}. A comissão já estava embutida no preço que o cliente pagou.</p>`:''}`;
   if (viewerRole==='courier') h += payMethodBanner(o.paymentMethod,'corrida');
   if (viewerRole==='pharmacy') h += payMethodBanner(o.paymentMethod,'pedido');
   if (viewerRole==='manager') h += `<div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
@@ -1552,6 +1552,15 @@ function readAddressFields(prefix){
   const v = id => { const el=document.getElementById(prefix+'-'+id); return el ? el.value.trim() : ''; };
   return { street:v('street'), number:v('number'), neighborhood:v('neighborhood'), city:v('city'), complement:v('complement') };
 }
+function pharmacyCustomerPrice(pr, fulfillment){
+  if (!pr) return 0;
+  const v = fulfillment==='pharmacy_own' ? pr.priceOwnDelivery : pr.priceCuidaGoDelivery;
+  return Math.round((Number(v!=null?v:pr.price)||0)*100)/100;
+}
+function storeGrossPreview(net, pct){
+  const n=Number(net)||0, c=Math.min(90,Math.max(0,Number(pct)||0));
+  return Math.round((n/(1-c/100))*100)/100;
+}
 function viewDeliveryFamily(opts){
   opts = opts || {};
   const d = A.delivery || { pharmacies:[], products:[], myOrders:[], config:{} };
@@ -1570,30 +1579,37 @@ function viewDeliveryFamily(opts){
     products.forEach(pr=>{
       const qty = Math.max(0, Math.round(Number((A.pharmCart||{})[pr.id])||0));
       const avail = pr.stockAvailable!=null?pr.stockAvailable:pr.stock;
-      h += `<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' — '+esc(pr.size):''}${pr.packageSize==='grande'?' 📦 <b>pacote grande</b>':''}<br><span class="small muted">${avail>0?avail+' em estoque':'esgotado'}</span></span><b>${BRL(pr.price)}</b></div>
+      const ownOk = ph.ownDelivery!==false, cuidagoOk = ph.motoDelivery!==false;
+      const mainPrice = pharmacyCustomerPrice(pr, ownOk&&!cuidagoOk?'pharmacy_own':'moto');
+      h += `<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' — '+esc(pr.size):''}${pr.packageSize==='grande'?' 📦 <b>pacote grande</b>':''}<br><span class="small muted">${avail>0?avail+' em estoque':'esgotado'}${ownOk&&cuidagoOk?` · entrega da loja ${BRL(pr.priceOwnDelivery)} · entrega CuidaGo ${BRL(pr.priceCuidaGoDelivery)}`:''}</span></span><b>${BRL(mainPrice)}</b></div>
       <div class="row" style="align-items:center"><button class="btn btn-ghost" style="width:auto" ${qty<=0?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',-1)">−</button>
       <b style="text-align:center">${qty} no carrinho</b>
       <button class="btn btn-blue" style="width:auto" ${qty>=avail?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',1)">＋ Adicionar</button></div>`;
     });
     h += `</div>`;
   });
+  const cartPharmacy = pharmacies.find(ph=>ph.id===A.pharmId) || null;
+  if (cartPharmacy && cartPharmacy.ownDelivery===false && A.pharmFulfillment==='pharmacy_own') A.pharmFulfillment='moto';
+  if (cartPharmacy && cartPharmacy.motoDelivery===false && A.pharmFulfillment!=='pharmacy_own') A.pharmFulfillment='pharmacy_own';
   const cartItems = Object.keys(A.pharmCart||{}).map(id=>{
     const pr=(d.products||[]).find(x=>x.id===id); const qty=Math.round(Number(A.pharmCart[id])||0);
-    return pr&&qty>0?{pr,qty,line:Math.round(pr.price*qty*100)/100}:null;
+    const unit=pharmacyCustomerPrice(pr,A.pharmFulfillment);
+    return pr&&qty>0?{pr,qty,unit,line:Math.round(unit*qty*100)/100}:null;
   }).filter(Boolean);
   if (cartItems.length) {
     const subtotal = Math.round(cartItems.reduce((a,it)=>a+it.line,0)*100)/100;
     const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
     h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho da farmácia</h3>
-    ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)}</span><b>${BRL(it.line)}</b></div>`).join('')}
+    ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)} <span class="small muted">(${BRL(it.unit)} cada)</span></span><b>${BRL(it.line)}</b></div>`).join('')}
     <div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
+    <p class="small muted">O preço dos produtos muda conforme quem entrega. A taxa de entrega, calculada pela distância, entra separada no total.</p>
     ${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'
       ? '<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> recomendamos <b>entrega de carro</b> — pode não caber na moto. Você escolhe abaixo.</div>'
       : '<p class="small muted">Pacote pequeno/leve: moto costuma bastar. Pacote grande/pesado, escolha carro.</p>'}
     <label>Como quer receber?</label><div class="seg">
-      <button class="${A.pharmFulfillment==='moto'?'on':''}" onclick="A.pharmFulfillment='moto';render()">🛵 Motoqueiro CuidaGo</button>
-      <button class="${A.pharmFulfillment==='car'?'on':''}" onclick="A.pharmFulfillment='car';render()">🚗 Carro CuidaGo${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'?' ⭐':''}</button>
-      <button class="${A.pharmFulfillment==='pharmacy_own'?'on':''}" onclick="A.pharmFulfillment='pharmacy_own';render()">🏪 Entrega da farmácia</button>
+      <button class="${A.pharmFulfillment==='moto'?'on':''}" ${cartPharmacy&&cartPharmacy.motoDelivery===false?'disabled':''} onclick="A.pharmFulfillment='moto';render()">🛵 Motoqueiro CuidaGo</button>
+      <button class="${A.pharmFulfillment==='car'?'on':''}" ${cartPharmacy&&cartPharmacy.motoDelivery===false?'disabled':''} onclick="A.pharmFulfillment='car';render()">🚗 Carro CuidaGo${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'?' ⭐':''}</button>
+      <button class="${A.pharmFulfillment==='pharmacy_own'?'on':''}" ${cartPharmacy&&cartPharmacy.ownDelivery===false?'disabled':''} onclick="A.pharmFulfillment='pharmacy_own';render()">🏪 Entrega da loja</button>
     </div>
     <h3>Endereço de entrega</h3>${deliveryAddressFields('pharm-drop', saved)}
     <label>Observação (opcional)</label><input id="pharm-note" placeholder="Ex.: tocar interfone">
@@ -1911,28 +1927,34 @@ function viewPharmacy(){
     return h+`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Sua farmácia está <b>aguardando aprovação da Gestora</b>. Depois de aprovada, você cadastra produtos e recebe pedidos.</div>`;
   }
   if (A.tab==='products') {
+    const cfg=d.config||{}, ownPct=cfg.commissionOwnDeliveryPct!=null?cfg.commissionOwnDeliveryPct:10, cuidagoPct=cfg.commissionMotoPct!=null?cfg.commissionMotoPct:18;
     h+=`<form class="card" onsubmit="return A.addPharmacyProduct(event)"><h3 style="margin-top:0">➕ Cadastrar produto</h3>
+    <div class="cert-banner ok">💰 <b>Você não perde na comissão.</b> Digite quanto quer <b>receber</b>: o app coloca a comissão por cima automaticamente. Ex.: quer receber <b>R$ 100,00</b> → cliente paga <b>${BRL(storeGrossPreview(100,ownPct))}</b> na entrega da loja (${ownPct}%) ou <b>${BRL(storeGrossPreview(100,cuidagoPct))}</b> na entrega CuidaGo (${cuidagoPct}%), e você recebe os R$ 100,00.</div>
     <label>Nome</label><input name="name" required placeholder="Ex.: Fralda geriátrica">
     <label>Tamanho/apresentação</label><input name="size" placeholder="Ex.: G, pacote com 30">
     <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno">Pequeno/leve (moto)</option><option value="grande">Grande/pesado (carro ⭐)</option></select></div>
     <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="0"></div></div>
-    <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" required></div>
+    <div class="row"><div><label>Quanto você quer receber (R$)</label><input name="netPrice" type="number" min="0.01" step="0.01" required oninput="A.storePricePreview(this,'new')"></div>
     <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" required></div></div>
+    <p class="small" id="store-preview-new">Cliente paga: <b>—</b> na entrega da loja · <b>—</b> na entrega CuidaGo. Você recebe o valor digitado.</p>
     <label>Descrição</label><input name="description" placeholder="Opcional">
     <button class="btn btn-green" type="submit">Cadastrar produto</button></form>`;
     const mine=(d.products||[]).filter(pr=>pr.pharmacyId===d.myPharmacy.id);
     h+=`<h2>Meus produtos (${mine.length})</h2>`;
     if(!mine.length) h+=`<div class="empty">Nenhum produto ainda. Cadastre o primeiro acima.</div>`;
-    mine.forEach(pr=>{ h+=`<div class="card"><h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
-      <div class="kv"><span>Preço</span><b>${BRL(pr.price)}</b></div>
+    mine.forEach(pr=>{ const net=pr.netPrice!=null?pr.netPrice:pr.price; h+=`<div class="card"><h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
+      <div class="kv"><span>Você recebe</span><b>${BRL(net)}</b></div>
+      <div class="kv"><span>Cliente paga — entrega da loja</span><b>${BRL(pr.priceOwnDelivery)}</b></div>
+      <div class="kv"><span>Cliente paga — entrega CuidaGo</span><b>${BRL(pr.priceCuidaGoDelivery)}</b></div>
       <div class="kv"><span>Estoque</span><b>${pr.stock} (${pr.stockAvailable} disponível)</b></div>
       <span class="pill ${pr.active?'green':'red'}">${pr.active?'ativo':'desativado'}</span>
       <form onsubmit="return A.updatePharmacyProduct(event,'${pr.id}')">
       <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno" ${pr.packageSize!=='grande'?'selected':''}>Pequeno/leve (moto)</option><option value="grande" ${pr.packageSize==='grande'?'selected':''}>Grande/pesado (carro ⭐)</option></select></div>
       <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="${pr.weightKg||0}"></div></div>
-      <div class="row"><div><label>Preço (R$)</label><input name="price" type="number" step="0.01" value="${pr.price}"></div>
+      <div class="row"><div><label>Quanto você quer receber (R$)</label><input name="netPrice" type="number" min="0.01" step="0.01" value="${net}" oninput="A.storePricePreview(this,'${pr.id}')"></div>
       <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" value="${pr.stock}"></div></div>
-      <button class="btn btn-blue btn-sm" type="submit">Salvar preço/estoque</button></form>
+      <p class="small" id="store-preview-${pr.id}">Cliente paga: <b>${BRL(pr.priceOwnDelivery)}</b> na entrega da loja · <b>${BRL(pr.priceCuidaGoDelivery)}</b> na entrega CuidaGo. Você recebe <b>${BRL(net)}</b>.</p>
+      <button class="btn btn-blue btn-sm" type="submit">Salvar valor/estoque</button></form>
       <button class="btn btn-ghost btn-sm" onclick="A.togglePharmacyProduct('${pr.id}',${pr.active?'false':'true'})">${pr.active?'Desativar':'Ativar'}</button></div>`; });
     return h;
   }
@@ -1942,16 +1964,26 @@ function viewPharmacy(){
   else h+=orders.map(o=>deliveryOrderHtml(o,'pharmacy')).join('');
   return h;
 }
+A.storePricePreview = function(input,key){
+  const cfg=(A.delivery||{}).config||{};
+  const ownPct=cfg.commissionOwnDeliveryPct!=null?cfg.commissionOwnDeliveryPct:10;
+  const cuidagoPct=cfg.commissionMotoPct!=null?cfg.commissionMotoPct:18;
+  const net=Number(input.value)||0;
+  const el=document.getElementById('store-preview-'+key);
+  if (el) el.innerHTML = net>0
+    ? 'Cliente paga: <b>'+BRL(storeGrossPreview(net,ownPct))+'</b> na entrega da loja · <b>'+BRL(storeGrossPreview(net,cuidagoPct))+'</b> na entrega CuidaGo. Você recebe <b>'+BRL(net)+'</b>.'
+    : 'Cliente paga: <b>—</b> na entrega da loja · <b>—</b> na entrega CuidaGo. Você recebe o valor digitado.';
+};
 A.addPharmacyProduct = async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),price:Number(f.get('price')),stock:Number(f.get('stock')),description:f.get('description')});
+  try { await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),description:f.get('description')});
     await reloadDelivery(); A.msg='Produto cadastrado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
 };
 A.updatePharmacyProduct = async function(ev,id){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products/'+id+'/update',{price:Number(f.get('price')),stock:Number(f.get('stock')),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0)});
+  try { await api('POST','/pharmacy/products/'+id+'/update',{netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0)});
     await reloadDelivery(); A.msg='Produto atualizado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
@@ -4681,9 +4713,10 @@ function managerExtrasHtml(){
   const delCfg = fin.deliveryConfig || {};
   const delEx = fin.deliveryExamples || [];
   h += `<form class="card" onsubmit="return A.saveDeliveryConfig(event)"><h3 style="margin-top:0">🛵 CuidaGo Entrega — motoqueiro e farmácias</h3>
-    <p class="small muted">Comissão inicial do transporte/entrega: <b>20% CuidaGo e 80% motorista/motoboy</b>, editável abaixo. Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b>. Farmácia parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
-    <div class="row"><div><label>Comissão se a FARMÁCIA entrega (%)</label><input name="commissionOwnDeliveryPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionOwnDeliveryPct!=null?delCfg.commissionOwnDeliveryPct:10}"></div>
-    <div><label>Comissão do produto se o CuidaGo entrega — moto ou carro (%)</label><input name="commissionMotoPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionMotoPct!=null?delCfg.commissionMotoPct:18}"></div></div>
+    <p class="small muted">Comissão inicial do transporte/entrega: <b>20% CuidaGo e 80% motorista/motoboy</b>, editável abaixo. Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b>. Loja parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
+    <p class="small"><b>Preço da loja parceira:</b> ela digita quanto quer <b>receber</b> e o app embute a comissão no preço do cliente. Ex.: líquido R$ 100 → cliente paga <b>R$ 111,11</b> se a loja entrega (10%) ou <b>R$ 121,95</b> se o CuidaGo entrega (18%); a loja recebe os R$ 100 e você fica com a diferença. A taxa da corrida é separada: cliente paga, entregador 80% e você 20%.</p>
+    <div class="row"><div><label>Comissão embutida se a LOJA entrega (%)</label><input name="commissionOwnDeliveryPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionOwnDeliveryPct!=null?delCfg.commissionOwnDeliveryPct:10}"></div>
+    <div><label>Comissão embutida se o CuidaGo entrega — moto ou carro (%)</label><input name="commissionMotoPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionMotoPct!=null?delCfg.commissionMotoPct:18}"></div></div>
     <h3>Preço da corrida (encomenda e transporte do cuidador)</h3>
     <div class="row"><div><label>Mínimo (R$)</label><input name="minFee" type="number" step="0.01" min="0" value="${delCfg.minFee!=null?delCfg.minFee:6}"></div>
     <div><label>Base (R$)</label><input name="baseFee" type="number" step="0.01" min="0" value="${delCfg.baseFee!=null?delCfg.baseFee:2}"></div>
