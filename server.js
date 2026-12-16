@@ -3540,6 +3540,7 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
   '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4',
+  '.apk': 'application/vnd.android.package-archive',
 };
 
 // Arquivos do app em memória + gzip + ETag: abertura repetida não relê disco
@@ -3560,7 +3561,7 @@ function staticEntry(file) {
   return entry;
 }
 function serveStatic(req, res, pathname, search) {
-  let rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  let rel = pathname === '/' ? 'index.html' : pathname === '/baixar' ? 'baixar.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -3572,7 +3573,8 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js') headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'cuidago.apk') headers['Cache-Control'] = 'no-cache';
+  if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
     res.writeHead(304, headers);

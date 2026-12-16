@@ -318,6 +318,7 @@ A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
 function isStandaloneApp(){
   try { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; } catch(e){ return false; }
 }
+function isNativeApp(){ return /CuidaGoApp/i.test(navigator.userAgent || '') || new URLSearchParams(location.search).get('app') === 'android'; }
 function isIosDevice(){ return /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
 function installPromptEvent(){ return window.__cuidagoInstallPrompt || null; }
 function shouldShowInstallBanner(){
@@ -325,7 +326,7 @@ function shouldShowInstallBanner(){
   // (standalone) nunca ve; quem dispensou nao ve de novo nesta sessao.
   // Logado ve so nas telas calmas (inicio/painel/tutorial/conta), nunca em
   // pedido, pagamento, chat ou SOS.
-  if (A.installDone || isStandaloneApp()) return false;
+  if (A.installDone || isStandaloneApp() || isNativeApp()) return false;
   if (A.installFromQr) return true;
   if (A.installDismissed) return false;
   try { if (sessionStorage.getItem('cuidago_install_dismissed_session') === '1') return false; } catch(e){}
@@ -334,6 +335,7 @@ function shouldShowInstallBanner(){
   return true;
 }
 function installButtonHtml(){
+  if (isNativeApp()) return '';
   if (A.installDone || isStandaloneApp()) return '<div class="install-done">✅ CuidaGo instalado neste aparelho. Abra pelo ícone na tela inicial.</div>';
   if (shouldShowInstallBanner()) return '';
   return '<button type="button" class="install-main-btn" onclick="A.installApp()">📲 Instalar CuidaGo na tela do celular</button>';

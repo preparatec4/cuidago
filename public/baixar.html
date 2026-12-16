@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e50c8">
+<title>Baixar o CuidaGo — Pediu, chegou</title>
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+    background:linear-gradient(160deg,#06265c,#1e50c8 55%,#0a7ad6);color:#fff;min-height:100dvh;
+    display:flex;align-items:center;justify-content:center;padding:24px 18px}
+  .card{max-width:440px;width:100%;text-align:center}
+  .icon{width:112px;height:112px;border-radius:26px;box-shadow:0 14px 40px rgba(0,0,0,.35)}
+  h1{font-size:44px;margin:16px 0 2px;letter-spacing:-.5px} h1 span{color:#ff3b4e}
+  .slogan{opacity:.85;margin:0 0 8px;font-size:17px}
+  .pitch{font-size:19px;line-height:1.45;margin:14px 0 24px}
+  .btn{display:block;background:#e1192d;color:#fff;text-decoration:none;font-weight:800;
+    font-size:21px;padding:18px 20px;border-radius:999px;box-shadow:0 10px 28px rgba(225,25,45,.45)}
+  .btn:active{transform:scale(.98)}
+  .steps{background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.25);
+    border-radius:18px;padding:16px 20px;text-align:left;font-size:16.5px;line-height:1.55;margin-top:20px}
+  .steps b{color:#ffe9a8}
+  .open{display:inline-block;margin-top:22px;color:#cfe6ff;font-size:16.5px}
+  .foot{opacity:.65;font-size:13px;margin-top:26px;line-height:1.5}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <img class="icon" src="/icon-512.png" alt="Ícone do CuidaGo">
+  <h1>Cuida<span>Go</span></h1>
+  <p class="slogan">Pediu, chegou</p>
+  <p class="pitch">Delivery de cuidadores de idosos.<br>Baixe o aplicativo e deixe o ícone na tela do seu celular.</p>
+
+  <div id="android" class="hidden">
+    <a class="btn" id="dl" href="/cuidago.apk" download="cuidago.apk">📲 Baixar o aplicativo</a>
+    <div class="steps">
+      1. Toque em <b>Baixar o aplicativo</b>.<br>
+      2. Quando terminar, toque no arquivo baixado e em <b>Instalar</b>.<br>
+      3. Se o celular perguntar, permita instalar desta fonte.<br>
+      Pronto: o ícone do <b>CuidaGo</b> fica na sua tela. ✅
+    </div>
+  </div>
+
+  <div id="ios" class="hidden">
+    <a class="btn" href="/?instalar=1">📲 Colocar o CuidaGo na tela</a>
+    <div class="steps">
+      No iPhone é assim:<br>
+      1. Toque no botão acima para abrir o CuidaGo.<br>
+      2. Toque em <b>Compartilhar</b> (quadrado com seta para cima).<br>
+      3. Toque em <b>“Adicionar à Tela de Início”</b> e em <b>Adicionar</b>.<br>
+      Pronto: o ícone do <b>CuidaGo</b> fica na sua tela. ✅
+    </div>
+  </div>
+
+  <div id="other" class="hidden">
+    <a class="btn" href="/cuidago.apk" download="cuidago.apk">📲 Baixar o aplicativo Android</a>
+    <div class="steps">No <b>iPhone</b>: abra <b>cuidagoapp.com.br</b> no Safari, toque em <b>Compartilhar</b> e em <b>“Adicionar à Tela de Início”</b>.</div>
+  </div>
+
+  <a class="open" href="/">Ou abrir o CuidaGo pelo link, sem baixar →</a>
+  <p class="foot">CuidaGo é um serviço da Prepara Téc — CNPJ 64.998.640/0001-15<br>
+  Cuidador em casa ou no hospital, plantões de 12h e 24h.</p>
+</div>
+<script>
+(function(){
+  var ua = navigator.userAgent || '';
+  var ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var android = /Android/i.test(ua);
+  document.getElementById(ios ? 'ios' : android ? 'android' : 'other').classList.remove('hidden');
+  // Android: o download comeca sozinho ao ler o QR; o botao fica de reserva.
+  if (android && !/CuidaGoApp/i.test(ua)) {
+    setTimeout(function(){ window.location.href = '/cuidago.apk'; }, 900);
+  }
+})();
+</script>
+</body>
+</html>
