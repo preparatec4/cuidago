@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1e50c8">
 <title>CuidaGo — Pediu, chegou</title>
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="CuidaGo">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="style.css?v=20261215-pessoas-miniatura-1">
+<link rel="stylesheet" href="style.css?v=20261215-instalar-tela-1">
 </head>
 <body>
 <div id="phone">
@@ -27,6 +29,11 @@
   <footer class="app-footer">CuidaGo é um serviço da <strong>Prepara Téc</strong><br>CNPJ 64.998.640/0001-15</footer>
   <nav id="tabbar" class="tabbar hidden"></nav>
 </div>
-<script src="app.js?v=20261215-pessoas-miniatura-1"></script>
+<script>
+window.__cuidagoInstallPrompt=null;
+window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__cuidagoInstallPrompt=e;window.dispatchEvent(new Event('cuidago-install-ready'));});
+window.addEventListener('appinstalled',function(){window.__cuidagoInstallPrompt=null;window.dispatchEvent(new Event('cuidago-installed'));});
+</script>
+<script src="app.js?v=20261215-instalar-tela-1"></script>
 </body>
 </html>

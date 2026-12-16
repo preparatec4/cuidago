@@ -3,9 +3,12 @@
   "short_name": "CuidaGo",
   "description": "Cuidador de idosos sob demanda em casa ou no hospital.",
   "lang": "pt-BR",
-  "start_url": "/",
+  "id": "/",
+  "start_url": "/?origem=icone",
   "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
+  "categories": ["health", "medical", "lifestyle"],
   "background_color": "#eef2fb",
   "theme_color": "#1e50c8",
   "icons": [

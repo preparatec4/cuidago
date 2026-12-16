@@ -50,6 +50,7 @@ const A = {
   pendingDeepLink: '', managerAdsConfig: null,
   voiceHelpOpen: false, voiceHelpAnswer: '', voiceHelpQuestion: '', voiceListening: false,
   alertedMedicationIds: new Set(),
+  installFromQr:false, installHelpOpen:false, installDismissed:false, installDone:false,
 };
 
 /* ---------- helpers ---------- */
@@ -308,6 +309,105 @@ A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth
 };
 A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
 
+
+/* ---------- Instalar na tela inicial (PWA) ----------
+   QR do panfleto abre /?instalar=1: na primeira abertura o aviso aparece
+   em destaque. Android/Chrome: prompt nativo (beforeinstallprompt).
+   iPhone: o Safari nao tem prompt — instrucao Compartilhar > Adicionar
+   a Tela de Inicio. Nenhum site instala sozinho sem o toque da pessoa. */
+function isStandaloneApp(){
+  try { return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; } catch(e){ return false; }
+}
+function isIosDevice(){ return /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+function installPromptEvent(){ return window.__cuidagoInstallPrompt || null; }
+function shouldShowInstallBanner(){
+  if (A.installDone || isStandaloneApp()) return false;
+  if (A.installFromQr) return true;
+  if (A.installDismissed) return false;
+  if (!['role','auth'].includes(A.screen) && !['home','dashboard','tutorial','account'].includes(A.tab)) return false;
+  try { if (localStorage.getItem('cuidago_install_dismissed') === '1') return false; } catch(e){}
+  return true;
+}
+function installButtonHtml(){
+  if (A.installDone || isStandaloneApp()) return '<div class="install-done">✅ CuidaGo instalado neste aparelho. Abra pelo ícone na tela inicial.</div>';
+  if (shouldShowInstallBanner()) return '';
+  return '<button type="button" class="install-main-btn" onclick="A.installApp()">📲 Instalar CuidaGo na tela do celular</button>';
+}
+function installBannerHtml(){
+  if (!shouldShowInstallBanner()) return '';
+  const ios = isIosDevice();
+  const ready = !!installPromptEvent();
+  const sub = ios
+    ? 'No iPhone: toque em Compartilhar e depois em “Adicionar à Tela de Início”.'
+    : ready ? 'Toque no botão e confirme “Instalar”. O ícone fica na tela inicial, igual a um aplicativo.'
+    : 'Deixe o ícone na tela inicial para abrir com um toque, sem procurar o link de novo.';
+  return `<section class="install-banner${A.installFromQr ? ' install-banner-qr' : ''}" aria-label="Instalar CuidaGo">
+    <button type="button" class="install-close" aria-label="Fechar aviso de instalação" onclick="A.dismissInstall()">×</button>
+    <img src="/icon-192.png" alt="Ícone do CuidaGo" class="install-icon">
+    <div class="install-copy">
+      <h2>${A.installFromQr ? 'Deixe o CuidaGo na sua tela' : 'Instale o CuidaGo'}</h2>
+      <p>${sub}</p>
+      <button type="button" class="install-action" onclick="A.installApp()">📲 Instalar CuidaGo</button>
+    </div>
+  </section>`;
+}
+function installHelpHtml(){
+  if (!A.installHelpOpen || A.installDone || isStandaloneApp()) return '';
+  const ios = isIosDevice();
+  const steps = ios
+    ? `<ol class="install-steps">
+        <li>Toque no botão <b>Compartilhar</b> do Safari <span class="install-share-icon" aria-hidden="true">⎋</span> (quadrado com seta para cima).</li>
+        <li>Role a lista e toque em <b>“Adicionar à Tela de Início”</b>.</li>
+        <li>Toque em <b>“Adicionar”</b>. Pronto: o ícone do <b>CuidaGo</b> fica na tela do iPhone.</li>
+      </ol>
+      <p class="small muted">Se você abriu pelo Instagram, WhatsApp ou outro aplicativo, abra <b>cuidagoapp.com.br</b> no Safari primeiro.</p>`
+    : `<ol class="install-steps">
+        <li>Toque no menu <b>⋮</b> do navegador (canto superior).</li>
+        <li>Toque em <b>“Instalar aplicativo”</b> ou <b>“Adicionar à tela inicial”</b>.</li>
+        <li>Confirme em <b>“Instalar”</b>. O ícone do <b>CuidaGo</b> fica na tela do celular.</li>
+      </ol>`;
+  return `<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Como instalar o CuidaGo">
+    <div class="install-panel">
+      <button type="button" class="install-close" aria-label="Fechar" onclick="A.closeInstallHelp()">×</button>
+      <img src="/icon-192.png" alt="Ícone do CuidaGo" class="install-panel-icon">
+      <h2>Colocar o CuidaGo na tela</h2>
+      ${steps}
+      <button type="button" class="install-action install-action-full" onclick="A.closeInstallHelp()">Entendi</button>
+    </div>
+  </div>`;
+}
+A.installApp = async function(){
+  const promptEvent = installPromptEvent();
+  if (promptEvent && typeof promptEvent.prompt === 'function') {
+    try {
+      await promptEvent.prompt();
+      const choice = promptEvent.userChoice ? await promptEvent.userChoice : null;
+      window.__cuidagoInstallPrompt = null;
+      if (choice && choice.outcome === 'accepted') {
+        A.installDone = true; A.installFromQr = false; A.installHelpOpen = false;
+        A.msg = 'CuidaGo instalado! Procure o ícone na tela inicial do celular.';
+      } else {
+        A.installHelpOpen = true;
+      }
+      render(); return;
+    } catch(e){ window.__cuidagoInstallPrompt = null; }
+  }
+  A.installHelpOpen = true;
+  render();
+};
+A.dismissInstall = function(){
+  A.installDismissed = true; A.installFromQr = false; A.installHelpOpen = false;
+  try { localStorage.setItem('cuidago_install_dismissed','1'); } catch(e){}
+  render();
+};
+A.closeInstallHelp = function(){ A.installHelpOpen = false; render(); };
+window.addEventListener('cuidago-install-ready', () => { if (!isEditing()) render(); });
+window.addEventListener('cuidago-installed', () => {
+  A.installDone = true; A.installFromQr = false; A.installHelpOpen = false;
+  A.msg = 'CuidaGo instalado! Procure o ícone na tela inicial do celular.';
+  render();
+});
+
 /* ---------- render ---------- */
 function render(){
   if (A.screen==='app' && A.tab==='order' && typeof captureOrderFields==='function') captureOrderFields();
@@ -317,16 +417,17 @@ function render(){
   // até confirmar que viu (sirene tocando enquanto isso).
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
   const voiceHelp = (A.user && A.user.role === 'family' && ['app','order','chat'].includes(A.screen)) ? voiceHelpHtml() : '';
-  if (A.screen === 'role') { app.innerHTML = sosOverlay + viewRole(); return; }
-  if (A.screen === 'auth') { app.innerHTML = sosOverlay + viewAuth(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + viewOrderDetail() + voiceHelp; wireOrderTimers(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + viewChat() + voiceHelp; return; }
-  if (!A.user) { app.innerHTML = sosOverlay + viewRole(); return; }
-  if (A.user.role === 'family') app.innerHTML = sosOverlay + viewFamily() + voiceHelp;
-  else if (A.user.role === 'caregiver') app.innerHTML = viewCaregiver();
-  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = viewCourier();
-  else if (A.user.role === 'pharmacy') app.innerHTML = viewPharmacy();
-  else app.innerHTML = viewManager();
+  const installUi = sosOverlay ? '' : installBannerHtml() + installHelpHtml();
+  if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); return; }
+  if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + viewOrderDetail() + voiceHelp; wireOrderTimers(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + viewChat() + voiceHelp; return; }
+  if (!A.user) { app.innerHTML = sosOverlay + installUi + viewRole(); return; }
+  if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + viewFamily() + voiceHelp;
+  else if (A.user.role === 'caregiver') app.innerHTML = installUi + viewCaregiver();
+  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + viewCourier();
+  else if (A.user.role === 'pharmacy') app.innerHTML = installUi + viewPharmacy();
+  else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
 }
 function banner(){
@@ -507,6 +608,7 @@ const placeLabel = p => p === 'hospital' ? 'Hospital' : 'Em casa';
 function viewRole(){
   return `<h1>Bem-vindo(a) ao CuidaGo</h1>
   <p class="muted">Cuidador de idosos quando você precisa. Escolha como você vai entrar:</p>
+  ${installButtonHtml()}
   <div class="role-grid">
     <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou cliente / família</h2><p>Peça cuidador para casa ou hospital, compre na loja/farmácia e chame carro para o idoso.</p></button>
     <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
@@ -5189,10 +5291,11 @@ if ('serviceWorker' in navigator) {
 function handleDeepLink(){
   try {
     const params = new URLSearchParams(location.search);
+    if (params.get('instalar') === '1') { A.installFromQr = true; A.installDismissed = false; try { localStorage.removeItem('cuidago_install_dismissed'); } catch(e){} }
     const acomp = params.get('acomp');
     if (acomp) { A.pendingShareCode = acomp.trim().toUpperCase(); A.msg='Código de acompanhamento recebido: '+A.pendingShareCode+'. Entre como família e toque em Acompanhar.'; }
     const abrir = params.get('abrir');
-    if (!abrir) { if (acomp) history.replaceState(null,'',location.pathname); return; }
+    if (!abrir) { if (acomp || A.installFromQr || params.get('origem') === 'icone') history.replaceState(null,'',location.pathname); return; }
     A.pendingDeepLink = abrir;
     history.replaceState(null,'',location.pathname);
   } catch(e){}
