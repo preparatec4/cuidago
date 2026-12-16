@@ -1116,6 +1116,10 @@ async function asaasPixWithdraw(user, amount, pixKey) {
 // file with atomic writes (temp file + rename; lost on Render free restarts).
 // Saves are serialized and coalesced.
 // ---------------------------------------------------------------------------
+function loadFamilyLeadSeed() {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed.json'), 'utf8')); }
+  catch (e) { console.error('Radar famílias seed:', e.message); return []; }
+}
 function seedData() {
   return {
     users: [],
@@ -1173,6 +1177,8 @@ function seedData() {
     tips: [], shopProducts: defaultShopProducts(), shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
     managerNotifications: [], // cadastros e avisos internos da Gestora
+    managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
+    managerLeadsSeedV1: true,
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -1323,6 +1329,21 @@ function normalizeDb(parsed) {
   }
   out.settings.delivery.storeNetPriceV1 = true;
   delete out.shopEvents;
+  // Radar de famílias (Bruno 2026-12-16): somente pessoas precisando de
+  // cuidador de idosos em BH/Contagem/Betim. Seed uma vez a partir de
+  // contatos públicos já encontrados; depois vale o estado salvo/Gestora.
+  if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
+  if (out.managerLeadsSeedV1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed.json'), 'utf8'));
+      const known = new Set(out.managerLeads.map(x => String(x.id || x.instagram || x.phone || x.name).toLowerCase()));
+      for (const lead of seedLeads) {
+        const key = String(lead.id || lead.instagram || lead.phone || lead.name).toLowerCase();
+        if (!known.has(key)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar famílias seed:', e.message); }
+    out.managerLeadsSeedV1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -4703,6 +4724,83 @@ async function handleApi(req, res, pathname, body) {
     alert.pushSent = push.sent; alert.pushFailed = push.failed;
     await saveDb();
     return sendJson(res, 201, { ...alert, counts: broadcastCounts(), people: messagePeople() });
+  }
+
+
+  // ---- Radar da Gestora: SOMENTE famílias precisando de cuidador --------
+  // Contatos públicos/divulgados; nada é enviado automaticamente. Bruno
+  // aprova cada lead antes de copiar/abrir contato na tela.
+  const leadCities = ['Belo Horizonte','Contagem','Betim'];
+  const cleanLead = (raw, existing) => {
+    const b = raw || {}; const old = existing || {};
+    const txt = (v,max) => String(v == null ? '' : v).trim().slice(0,max);
+    let city = txt(b.city != null ? b.city : old.city, 80);
+    if (!leadCities.some(c => city.toLowerCase().startsWith(c.toLowerCase()))) {
+      throw Object.assign(new Error('O radar é só para Belo Horizonte, Contagem e Betim.'), { statusCode:400 });
+    }
+    const status = txt(b.status != null ? b.status : old.status, 40) || 'aguardando_aprovacao';
+    if (!['aguardando_aprovacao','confirmar','aprovado','enviado','respondeu','nao_chamar','sem_interesse'].includes(status)) {
+      throw Object.assign(new Error('Status do lead inválido.'), { statusCode:400 });
+    }
+    const lead = {
+      id: old.id || nextId('lead'),
+      niche: 'Família precisando de cuidador de idosos',
+      name: txt(b.name != null ? b.name : old.name, 120),
+      city, neighborhood: txt(b.neighborhood != null ? b.neighborhood : old.neighborhood, 80),
+      phone: txt(b.phone != null ? b.phone : old.phone, 40),
+      email: txt(b.email != null ? b.email : old.email, 140),
+      instagram: txt(b.instagram != null ? b.instagram : old.instagram, 80).replace(/^@?/, '@'),
+      signal: txt(b.signal != null ? b.signal : old.signal, 500),
+      source: txt(b.source != null ? b.source : old.source, 200),
+      sourceUrl: txt(b.sourceUrl != null ? b.sourceUrl : old.sourceUrl, 500),
+      priority: Math.max(0, Math.min(100, Math.round(Number(b.priority != null ? b.priority : old.priority) || 50))),
+      status,
+      notes: txt(b.notes != null ? b.notes : old.notes, 500),
+      approvedAt: status === 'aprovado' ? (old.approvedAt || Date.now()) : (old.approvedAt || null),
+      sentAt: status === 'enviado' ? (old.sentAt || Date.now()) : (old.sentAt || null),
+      createdAt: old.createdAt || Date.now(), updatedAt: Date.now(),
+    };
+    if (lead.instagram === '@') lead.instagram = '';
+    if (!lead.name) throw Object.assign(new Error('Informe o nome da família/pessoa.'), { statusCode:400 });
+    if (!lead.phone && !lead.email && !lead.instagram) throw Object.assign(new Error('Informe um contato público: telefone, e-mail ou Instagram.'), { statusCode:400 });
+    if (!lead.signal) throw Object.assign(new Error('Informe o sinal de que a família precisa de cuidador.'), { statusCode:400 });
+    return lead;
+  };
+  const leadList = () => [...(db.managerLeads || [])].sort((a,b)=>(b.priority||0)-(a.priority||0) || (b.updatedAt||0)-(a.updatedAt||0));
+  if (method === 'GET' && pathname === '/api/manager/leads') {
+    const u = needRole(['manager']); if (!u) return;
+    const leads = leadList();
+    return sendJson(res, 200, { leads, counts: {
+      total: leads.length,
+      aguardando: leads.filter(x=>['aguardando_aprovacao','confirmar'].includes(x.status)).length,
+      aprovados: leads.filter(x=>x.status==='aprovado').length,
+      enviados: leads.filter(x=>x.status==='enviado').length,
+      cidades: Object.fromEntries(leadCities.map(c=>[c, leads.filter(x=>String(x.city||'').toLowerCase().startsWith(c.toLowerCase())).length])),
+    }, cities: leadCities, niche: 'Família precisando de cuidador de idosos' });
+  }
+  if (method === 'POST' && pathname === '/api/manager/leads') {
+    const u = needRole(['manager']); if (!u) return;
+    try {
+      const lead = cleanLead(body || {});
+      const dup = (db.managerLeads || []).some(x =>
+        (lead.instagram && x.instagram && lead.instagram.toLowerCase()===x.instagram.toLowerCase()) ||
+        (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
+        (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()));
+      if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');
+      db.managerLeads.unshift(lead); await saveDb();
+      return sendJson(res, 201, { lead, leads: leadList() });
+    } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
+  }
+  const leadPatch = pathname.match(/^\/api\/manager\/leads\/([^/]+)$/);
+  if (method === 'PATCH' && leadPatch) {
+    const u = needRole(['manager']); if (!u) return;
+    const idx = (db.managerLeads || []).findIndex(x=>x.id===decodeURIComponent(leadPatch[1]));
+    if (idx < 0) return sendErr(res, 404, 'Lead não encontrado.');
+    try {
+      const lead = cleanLead(body || {}, db.managerLeads[idx]);
+      db.managerLeads[idx] = lead; await saveDb();
+      return sendJson(res, 200, { lead, leads: leadList() });
+    } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
   }
 
   // ---- Caregiver status ----------------------------------------------------
