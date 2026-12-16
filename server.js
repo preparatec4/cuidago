@@ -1150,8 +1150,8 @@ function seedData() {
         pickupLat: null, pickupLng: null, catalogVersion: 'utensilios-idoso-2026-12-15' },
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
-      delivery: { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18,
-        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true },
+      delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
+        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
     ads: [], // anuncios sao gerados dos produtos proprios + escola opcional
     alerts: [],
@@ -1257,7 +1257,7 @@ function normalizeDb(parsed) {
   // Bruno 2026-12-15: anuncio so de produto proprio em promocao e, se quiser,
   // da escola. Farmacia/supermercado/outra empresa nao entra no rodizio.
   out.ads = (Array.isArray(out.ads) ? out.ads : []).filter(ad => ad && ad.type === 'school');
-  out.settings.delivery = { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18, errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, ...(out.settings.delivery || {}) };
+  out.settings.delivery = { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15, errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, ...(out.settings.delivery || {}) };
   // Preco do carro na faixa Uber/99Pop (Bruno 2026-12-14): migra o padrao
   // antigo (min R$10, R$1,80/km) uma unica vez; depois vale o que a Gestora
   // salvar em Financas. Nao ativa nenhuma promocao.
@@ -1270,11 +1270,11 @@ function normalizeDb(parsed) {
     Object.assign(out.settings.delivery, { errandPlatformPct: 20, carPlatformPct: 20, transportCommission20V1: true });
   }
   // Bruno 2026-12-16: preco do produto da loja parceira e FIXO, nao muda
-  // conforme quem entrega. Comissao unica inicial de 18% embutida sobre o
-  // liquido desejado (100 -> 121,95 sempre); migra uma vez e sincroniza os
-  // campos antigos para nenhuma tela/calculo voltar a variar 10/18.
-  if (out.settings.delivery.storeFixedPriceV1 !== true) {
-    Object.assign(out.settings.delivery, { storeCommissionPct: 18, commissionOwnDeliveryPct: 18, commissionMotoPct: 18, storeFixedPriceV1: true });
+  // conforme quem entrega. Taxa fixa de 15% embutida sobre o liquido
+  // desejado (100 -> 117,65 sempre; loja 100, CuidaGo 17,65). Migra uma
+  // vez da regra anterior de 18% e sincroniza os campos antigos.
+  if (out.settings.delivery.storeFixedPrice15V2 !== true) {
+    Object.assign(out.settings.delivery, { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15, storeFixedPriceV1: true, storeFixedPrice15V2: true });
   }
   for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications']) if (!Array.isArray(out[k])) out[k] = [];
   // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
@@ -1705,9 +1705,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-16.1';
+const TERMS_VERSION = '2026-12-16.2';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 1).',
+  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 2).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -1743,7 +1743,7 @@ const TERMS_BY_ROLE = {
     'TERMOS DA LOJA/FARMÁCIA PARCEIRA:',
     '7. Sua loja responde pelo produto que vende: qualidade, procedência, validade, conservação, embalagem segura, preço, estoque, informações do anúncio e nota/documento fiscal quando exigido. Remédio só com as exigências legais (receita quando obrigatória).',
     '8. Entrega ao condutor: ao entregar o pedido ao motorista/motoqueiro, confira se é o condutor certo do pedido (nome/placa/código mostrado no app) e só libere para ele, registrando a coleta. A loja fica ciente de que, depois da coleta registrada, a guarda da mercadoria passa ao condutor até a entrega; antes da coleta, e se entregar para a pessoa errada, a responsabilidade é da loja.',
-    '9. Preço fixo e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula um único preço fixo para o cliente embutindo a comissão única configurada (padrão inicial de 18%): preço do cliente = líquido ÷ (1 − comissão). Exemplo: líquido de R$ 100,00 vira preço fixo de R$ 121,95, igual na retirada, na entrega própria e na entrega CuidaGo; a loja recebe os R$ 100,00 do produto e o CuidaGo fica com R$ 21,95. A entrega é separada do preço do produto: na entrega CuidaGo, a taxa pela distância é cobrada à parte do cliente e dividida entre entregador e CuidaGo; na entrega própria, não há taxa de entrega do CuidaGo no pedido e a loja responde pela sua entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
+    '9. Preço fixo e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula um único preço fixo para o cliente embutindo a taxa fixa configurada (padrão de 15%): preço do cliente = líquido ÷ (1 − comissão). Exemplo: líquido de R$ 100,00 vira preço fixo de R$ 117,65, igual na retirada, na entrega própria e na entrega CuidaGo; a loja recebe os R$ 100,00 do produto e o CuidaGo fica com R$ 17,65. A entrega é separada do preço do produto: na entrega CuidaGo, a taxa pela distância é cobrada à parte do cliente e dividida entre entregador e CuidaGo; na entrega própria, não há taxa de entrega do CuidaGo no pedido e a loja responde pela sua entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
   ].join('\n'),
 };
 function termsForRole(role) {
@@ -3029,7 +3029,7 @@ function deliveryConfig() {
   const c = (db.settings && db.settings.delivery) || {};
   const pct = (v, d) => Math.min(90, Math.max(0, Number(v != null ? v : d) || 0));
   const money = (v, d) => Math.max(0, round2(Number(v != null ? v : d) || 0));
-  const storeCommissionPct = pct(c.storeCommissionPct != null ? c.storeCommissionPct : c.commissionMotoPct, 18);
+  const storeCommissionPct = pct(c.storeCommissionPct != null ? c.storeCommissionPct : c.commissionMotoPct, 15);
   return {
     storeCommissionPct,
     // Compatibilidade: campos antigos sempre iguais a comissao unica, para
@@ -4235,7 +4235,7 @@ async function handleApi(req, res, pathname, body) {
       const cur = deliveryConfig();
       const storeCommissionPct = pct(d.storeCommissionPct != null ? d.storeCommissionPct : (d.commissionMotoPct != null ? d.commissionMotoPct : d.commissionOwnDeliveryPct), cur.storeCommissionPct);
       db.settings.delivery = {
-        storeCommissionPct, commissionOwnDeliveryPct: storeCommissionPct, commissionMotoPct: storeCommissionPct, storeFixedPriceV1: true, storeNetPriceV1: true, transportCommission20V1: true,
+        storeCommissionPct, commissionOwnDeliveryPct: storeCommissionPct, commissionMotoPct: storeCommissionPct, storeFixedPriceV1: true, storeFixedPrice15V2: true, storeNetPriceV1: true, transportCommission20V1: true,
         errandPlatformPct: pct(d.errandPlatformPct, cur.errandPlatformPct),
         baseFee: money(d.baseFee, cur.baseFee), perKm: money(d.perKm, cur.perKm),
         perMinute: money(d.perMinute, cur.perMinute),

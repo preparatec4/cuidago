@@ -6,11 +6,11 @@
 // Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
 // versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
 // no cache (pedido/pagamento/SOS sempre frescos do servidor).
-const SHELL_CACHE = 'cuidago-shell-20261216-loja-preco-fixo-1';
+const SHELL_CACHE = 'cuidago-shell-20261216-loja-15-cuidador-2';
 const SHELL_URLS = [
   '/',
   '/index.html',
-  '/app.js?v=20261216-loja-preco-fixo-1',
+  '/app.js?v=20261216-loja-15-cuidador-2',
   '/style.css?v=20261215-instalar-tela-2',
   '/manifest.webmanifest',
   '/icon-192.png',

@@ -1565,13 +1565,13 @@ function viewDeliveryFamily(opts){
   opts = opts || {};
   const d = A.delivery || { pharmacies:[], products:[], myOrders:[], config:{} };
   const cfg = d.config || {};
-  let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — farmácias e encomendas</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
+  let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — lojas e encomendas</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
   <div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Só encomendas:</b> remédio, fralda, documento, exame. <b>Não transportamos pessoa/idoso de moto.</b> Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.</div>
   <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>${prepaidNote()}`;
   if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   const pharmacies = (d.pharmacies||[]).filter(ph=>ph.status==='approved');
-  h += `<h2>💊 Farmácias parceiras</h2>`;
-  if (!pharmacies.length) h += `<div class="empty">Nenhuma farmácia parceira aprovada ainda.<br>Quando uma farmácia se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`;
+  h += `<h2 id="lojas-parceiras">🏪 Lojas parceiras — farmácia, padaria e mercado</h2>`;
+  if (!pharmacies.length) h += `<div class="empty">Nenhuma loja parceira aprovada ainda.<br>Quando uma farmácia, padaria, mercado ou outra loja se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`;
   pharmacies.forEach(ph=>{
     const products = (d.products||[]).filter(pr=>pr.pharmacyId===ph.id && pr.active);
     h += `<div class="card"><h3>${esc(ph.name)}</h3><p class="small muted">📍 ${esc(addrText(ph.address))}</p>`;
@@ -1599,7 +1599,7 @@ function viewDeliveryFamily(opts){
   if (cartItems.length) {
     const subtotal = Math.round(cartItems.reduce((a,it)=>a+it.line,0)*100)/100;
     const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
-    h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho da farmácia</h3>
+    h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho da loja</h3>
     ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)} <span class="small muted">(${BRL(it.unit)} cada)</span></span><b>${BRL(it.line)}</b></div>`).join('')}
     <div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
     <p class="small muted"><b>O preço dos produtos é fixo</b> e não muda conforme quem entrega. Na entrega CuidaGo, a taxa pela distância entra separada; na entrega da loja, não há taxa de entrega do CuidaGo.</p>
@@ -1848,7 +1848,7 @@ function viewDeliveryCaregiver(){
   accepted.forEach(o=>{ h += caregiverRideHtml(o); });
   const others = (d.myOrders||[]).filter(x=>!accepted.some(o=>o.id===x.shiftOrderId));
   if (others.length) h += `<h2>Meus pedidos e corridas</h2>` + others.map(o=>deliveryOrderHtml(o,'caregiver')).join('');
-  h += `<div class="cert-banner ok">🛵💊 <b>Você também pode pedir:</b> farmácias parceiras, busca/entrega de encomenda e carro para o idoso aqui embaixo — e produtos na aba <b>Loja</b> 🛒. Você paga Pix ou cartão, igual à família.</div>`;
+  h += `<div class="cert-banner ok">🏪 <b>Você também pode comprar:</b> farmácia, padaria, mercado e outras lojas parceiras aqui embaixo, além de busca/entrega de encomenda, carro para o idoso e produtos na aba <b>Loja</b> 🛒. Você paga Pix ou cartão, igual à família.<br><button type="button" class="btn btn-blue btn-sm" onclick="document.getElementById('lojas-parceiras')&&document.getElementById('lojas-parceiras').scrollIntoView({behavior:'smooth'})">🏪 Ver lojas parceiras</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.goTab('shop')">🛒 Abrir Loja</button></div>`;
   h += viewDeliveryFamily({skipOrders:true});
   return h;
 }
@@ -1927,7 +1927,7 @@ function viewPharmacy(){
     return h+`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Sua farmácia está <b>aguardando aprovação da Gestora</b>. Depois de aprovada, você cadastra produtos e recebe pedidos.</div>`;
   }
   if (A.tab==='products') {
-    const cfg=d.config||{}, storePct=cfg.storeCommissionPct!=null?cfg.storeCommissionPct:(cfg.commissionMotoPct!=null?cfg.commissionMotoPct:18);
+    const cfg=d.config||{}, storePct=cfg.storeCommissionPct!=null?cfg.storeCommissionPct:(cfg.commissionMotoPct!=null?cfg.commissionMotoPct:15);
     h+=`<form class="card" onsubmit="return A.addPharmacyProduct(event)"><h3 style="margin-top:0">➕ Cadastrar produto</h3>
     <div class="cert-banner ok">💰 <b>Você não perde na comissão.</b> Digite quanto quer <b>receber</b>: o app coloca a comissão única de ${storePct}% por cima e cria um <b>preço fixo</b>. Ex.: quer receber <b>R$ 100,00</b> → cliente paga <b>${BRL(storeGrossPreview(100,storePct))}</b> sempre — retirada, entrega da loja ou entrega CuidaGo — e você recebe os R$ 100,00 do produto. A entrega é separada.</div>
     <label>Nome</label><input name="name" required placeholder="Ex.: Fralda geriátrica">
@@ -1965,7 +1965,7 @@ function viewPharmacy(){
 }
 A.storePricePreview = function(input,key){
   const cfg=(A.delivery||{}).config||{};
-  const storePct=cfg.storeCommissionPct!=null?cfg.storeCommissionPct:(cfg.commissionMotoPct!=null?cfg.commissionMotoPct:18);
+  const storePct=cfg.storeCommissionPct!=null?cfg.storeCommissionPct:(cfg.commissionMotoPct!=null?cfg.commissionMotoPct:15);
   const net=Number(input.value)||0;
   const el=document.getElementById('store-preview-'+key);
   if (el) el.innerHTML = net>0
@@ -4712,8 +4712,8 @@ function managerExtrasHtml(){
   const delEx = fin.deliveryExamples || [];
   h += `<form class="card" onsubmit="return A.saveDeliveryConfig(event)"><h3 style="margin-top:0">🛵 CuidaGo Entrega — motoqueiro e farmácias</h3>
     <p class="small muted">Comissão inicial do transporte/entrega: <b>20% CuidaGo e 80% motorista/motoboy</b>, editável abaixo. Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b>. Loja parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
-    <p class="small"><b>Preço fixo da loja parceira:</b> ela digita quanto quer <b>receber</b> e o app embute a comissão única no preço do cliente. Ex.: líquido R$ 100 → cliente paga <b>R$ 121,95 sempre</b> (retirada, entrega da loja ou entrega CuidaGo); a loja recebe os R$ 100 do produto e você fica com R$ 21,95. A taxa da corrida CuidaGo é separada: cliente paga pela distância, entregador 80% e você 20%. Na entrega própria não há taxa de entrega do CuidaGo e a loja recebe só o líquido do produto.</p>
-    <div class="row"><div><label>Comissão única embutida no preço fixo da loja (%)</label><input name="storeCommissionPct" type="number" step="0.01" min="0" max="90" value="${delCfg.storeCommissionPct!=null?delCfg.storeCommissionPct:18}"></div></div>
+    <p class="small"><b>Preço fixo da loja parceira:</b> ela digita quanto quer <b>receber</b> e o app embute a comissão única no preço do cliente. Ex.: líquido R$ 100 → cliente paga <b>R$ 117,65 sempre</b> (retirada, entrega da loja ou entrega CuidaGo); a loja recebe os R$ 100 do produto e você fica com R$ 17,65. A taxa da corrida CuidaGo é separada: cliente paga pela distância, entregador 80% e você 20%. Na entrega própria não há taxa de entrega do CuidaGo e a loja recebe só o líquido do produto.</p>
+    <div class="row"><div><label>Comissão única embutida no preço fixo da loja (%)</label><input name="storeCommissionPct" type="number" step="0.01" min="0" max="90" value="${delCfg.storeCommissionPct!=null?delCfg.storeCommissionPct:15}"></div></div>
     <h3>Preço da corrida (encomenda e transporte do cuidador)</h3>
     <div class="row"><div><label>Mínimo (R$)</label><input name="minFee" type="number" step="0.01" min="0" value="${delCfg.minFee!=null?delCfg.minFee:6}"></div>
     <div><label>Base (R$)</label><input name="baseFee" type="number" step="0.01" min="0" value="${delCfg.baseFee!=null?delCfg.baseFee:2}"></div>
