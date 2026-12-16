@@ -55,6 +55,9 @@ textarea{min-height:80px;resize:vertical}
 .card.radar-lead-enviado{background:#e6f6ec;border:3px solid #147a3d;box-shadow:0 0 0 3px rgba(30,158,82,.18)}
 .card.radar-lead-enviado h3{color:#0f5c2e}
 .radar-sent-banner{background:#147a3d;color:#fff;font-weight:900;font-size:15px;border-radius:10px;padding:10px 12px;margin:8px 0;text-align:center;letter-spacing:.2px}
+.radar-chips{display:flex;flex-wrap:wrap;gap:8px;margin:7px 0 14px}
+.radar-chip{border:2px solid var(--blue);background:#fff;color:var(--blue-dark);border-radius:999px;padding:10px 14px;font-size:15px;font-weight:800;cursor:pointer;font-family:inherit}
+.radar-chip.sel{background:var(--blue);color:#fff;box-shadow:0 2px 8px rgba(30,80,200,.3)}
 .radar-legend-enviado{background:#e6f6ec;border:2px solid #147a3d;color:#0f5c2e;border-radius:10px;padding:9px 11px;margin:8px 0;font-weight:800}
 .money-note{font-size:12px;color:var(--muted);background:#fff8e6;border:1px solid #f0dfa8;border-radius:8px;padding:8px 10px;margin:8px 0}
 .money-note.ok{color:#146c2e;background:#e9f7ee;border-color:#b7e2c4}

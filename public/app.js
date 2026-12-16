@@ -17,7 +17,7 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
-  leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'',
+  leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
@@ -5141,18 +5141,28 @@ A.refreshManagerLeads = async function(){
 };
 A.setLeadFilter=function(kind,v){ if(kind==='search')A.leadSearch=v; else if(kind==='city')A.leadCity=v; else if(kind==='status')A.leadStatus=v; render();
   if(kind==='search'){const el=document.getElementById('lead-search'); if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}} };
-A.setLeadHunt=function(kind,v){ if(kind==='need')A.leadNeed=v; else if(kind==='contact')A.leadContact=v; else if(kind==='keyword')A.leadKeyword=v; else A.leadCity=v; if(kind!=='keyword')render(); };
+A.setLeadHunt=function(kind,v){ if(kind==='keyword')A.leadKeyword=v; };
+A.toggleRadarOption=function(kind,v){
+  const key=kind==='city'?'leadCitiesSel':kind==='need'?'leadNeedsSel':'leadContactsSel';
+  if(v==='all') A[key]=['all'];
+  else {
+    let sel=(A[key]||['all']).filter(x=>x!=='all');
+    sel=sel.includes(v)?sel.filter(x=>x!==v):[...sel,v];
+    A[key]=sel.length?sel:['all'];
+  }
+  A.msg=''; render();
+};
 A.searchRadar=async function(){
   A.leadSearching=true; A.err=''; render();
   try{
-    const r=await api('POST','/manager/leads/search',{city:A.leadCity,need:A.leadNeed,contact:A.leadContact,keyword:A.leadKeyword||''});
+    const r=await api('POST','/manager/leads/search',{cities:A.leadCitiesSel,needs:A.leadNeedsSel,contacts:A.leadContactsSel,keyword:A.leadKeyword||''});
     A.leadResults=r.leads||[]; A.leadSearchSummary=r.summary||'';
     A.msg=A.leadResults.length?`Busca feita dentro do CuidaGo: ${A.leadResults.length} família(s) encontrada(s) no Radar.`:'Busca feita dentro do CuidaGo: nenhuma família com essas características no Radar ainda.';
   }catch(e){A.err=e.message;A.leadResults=null;}
   A.leadSearching=false; render();
   const el=document.getElementById('radar-results'); if(el)el.scrollIntoView({behavior:'smooth',block:'start'});
 };
-A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadNeed='qualquer';A.leadContact='qualquer';A.leadKeyword='';A.leadCity='all';A.msg='';render();};
+A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadKeyword='';A.leadCitiesSel=['all'];A.leadNeedsSel=['all'];A.leadContactsSel=['all'];A.msg='';render();};
 function leadStatusLabel(st){ return ({aguardando_aprovacao:'⏳ aguardando sua aprovação',confirmar:'❓ confirmar se é família',aprovado:'✅ aprovado para enviar',enviado:'📨 enviado',respondeu:'💬 respondeu',nao_chamar:'🚫 não chamar',sem_interesse:'sem interesse'})[st]||st; }
 function leadMessage(l){
   const first=String(l.name||'').split('(')[0].trim().split(/\s+/)[0]||'';
@@ -5180,14 +5190,9 @@ A.addFamilyLead=async function(ev){
 };
 function viewManagerRadar(){
   const all=A.manager.leads||[]; const counts=A.manager.leadCounts||{};
-  const q=String(A.leadSearch||'').toLowerCase();
-  const base=A.leadResults||all;
-  const leads=base.filter(l=>{
-    if(A.leadCity!=='all' && !String(l.city||'').toLowerCase().startsWith(A.leadCity.toLowerCase()))return false;
-    if(A.leadStatus!=='all' && l.status!==A.leadStatus)return false;
-    if(q && ![l.name,l.city,l.neighborhood,l.phone,l.email,l.instagram,l.signal].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
-    return true;
-  });
+  const leads=A.leadResults||[];
+  const chip=(kind,value,label,selected)=>`<button type="button" class="radar-chip${selected?' sel':''}" aria-pressed="${selected?'true':'false'}" onclick="A.toggleRadarOption('${kind}','${value}')">${selected?'✓ ':''}${label}</button>`;
+  const chips=(kind,options,selected)=>`<div class="radar-chips">${options.map(o=>chip(kind,o[0],o[1],(selected||['all']).includes(o[0]))).join('')}</div>`;
   let h=`<h1>◎ Radar de famílias</h1>${banner()}
   <p class="muted small"><b>Só pessoas precisando de cuidador de idosos</b> em Belo Horizonte, Contagem e Betim. Sem curso, sem cuidadores e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
   <div class="monitor-stats">
@@ -5197,27 +5202,18 @@ function viewManagerRadar(){
     <div><b>${counts.enviados||0}</b><span>enviadas</span></div>
   </div>
   <div class="radar-legend-enviado">🟩 Card verde = já enviado. Não mande de novo para a mesma pessoa.</div>
-  <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias no Radar</h3>
-    <p class="small muted">Escolha as características e aperte <b>Buscar</b>. As pessoas aparecem aqui dentro do CuidaGo, sem abrir Google nem outro site de busca.</p>
+  <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias</h3>
+    <p class="small"><b>1.</b> Aperte as opções que você quer — ou deixe em <b>Todas</b>.<br><b>2.</b> Aperte <b>Buscar</b>.<br><b>3.</b> As pessoas aparecem aqui no aplicativo.</p>
     <label>Cidade</label>
-    <select onchange="A.setLeadHunt('city',this.value)">
-      <option value="all" ${A.leadCity==='all'?'selected':''}>Belo Horizonte + Contagem + Betim</option>
-      ${['Belo Horizonte','Contagem','Betim'].map(x=>`<option ${A.leadCity===x?'selected':''}>${x}</option>`).join('')}
-    </select>
+    ${chips('city',[['all','Todas as cidades'],['Belo Horizonte','Belo Horizonte'],['Contagem','Contagem'],['Betim','Betim']],A.leadCitiesSel)}
     <label>Precisa de cuidador para</label>
-    <select onchange="A.setLeadHunt('need',this.value)">
-      ${[['qualquer','Qualquer familiar idoso'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']].map(x=>`<option value="${x[0]}" ${A.leadNeed===x[0]?'selected':''}>${x[1]}</option>`).join('')}
-    </select>
+    ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']],A.leadNeedsSel)}
     <label>Contato disponível</label>
-    <select onchange="A.setLeadHunt('contact',this.value)">
-      ${[['qualquer','WhatsApp ou Instagram'],['whatsapp','Só quem tem WhatsApp'],['instagram','Só quem tem Instagram']].map(x=>`<option value="${x[0]}" ${A.leadContact===x[0]?'selected':''}>${x[1]}</option>`).join('')}
-    </select>
+    ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram']],A.leadContactsSel)}
     <label>Bairro ou palavra (opcional)</label>
     <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, hemodiálise">
-    <div class="row" style="flex-wrap:wrap;margin-top:12px">
-      <button class="btn btn-blue" type="button" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 Buscar'}</button>
-      ${A.leadResults?'<button class="btn btn-ghost" type="button" onclick="A.clearRadarSearch()">Limpar busca</button>':''}
-    </div>
+    <button class="btn btn-blue" type="button" style="font-size:19px;padding:16px" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 BUSCAR'}</button>
+    ${A.leadResults?'<button class="btn btn-ghost" type="button" onclick="A.clearRadarSearch()">Voltar para Todas e limpar resultado</button>':''}
     <details style="margin-top:12px"><summary><b>➕ Adicionar família encontrada</b></summary>
     <form onsubmit="return A.addFamilyLead(event)" style="margin-top:10px">
       <label>Nome</label><input name="name" required placeholder="Nome da pessoa/família">
@@ -5232,17 +5228,10 @@ function viewManagerRadar(){
       <button class="btn btn-green" type="submit">Adicionar ao radar</button>
     </form></details>
   </div>
-  <div class="card" id="radar-results"><h3 style="margin-top:0">👨‍👩‍👧 ${A.leadResults?'Resultado da busca':'Famílias encontradas'} (${leads.length})</h3>
-    <label>Buscar nome, bairro, telefone ou Instagram</label>
-    <input id="lead-search" value="${esc(A.leadSearch||'')}" oninput="A.setLeadFilter('search',this.value)" placeholder="Digite para achar">
-    <div class="row"><div><label>Cidade</label><select onchange="A.setLeadFilter('city',this.value)">
-      <option value="all" ${A.leadCity==='all'?'selected':''}>BH + Contagem + Betim</option>
-      ${['Belo Horizonte','Contagem','Betim'].map(c=>`<option ${A.leadCity===c?'selected':''}>${c}</option>`).join('')}</select></div>
-    <div><label>Status</label><select onchange="A.setLeadFilter('status',this.value)">
-      <option value="all" ${A.leadStatus==='all'?'selected':''}>Todos</option>
-      ${['aguardando_aprovacao','confirmar','aprovado','enviado','respondeu','nao_chamar'].map(st=>`<option value="${st}" ${A.leadStatus===st?'selected':''}>${leadStatusLabel(st)}</option>`).join('')}</select></div></div>
+  <div class="card" id="radar-results"><h3 style="margin-top:0">👨‍👩‍👧 ${A.leadResults?`Pessoas encontradas (${leads.length})`:'Pessoas encontradas'}</h3>
+    ${A.leadResults?'':'<p class="muted">Escolha as opções acima e aperte <b>BUSCAR</b>. As pessoas vão aparecer aqui.</p>'}
   </div>`;
-  h += leads.length ? leads.map(l=>{
+  h += !A.leadResults ? '' : leads.length ? leads.map(l=>{
     const approved=['aprovado','enviado','respondeu'].includes(l.status);
     const digits=leadPhoneDigits(l);
     const insta=String(l.instagram||'').replace(/^@/,'');

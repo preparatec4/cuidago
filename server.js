@@ -4929,30 +4929,32 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['manager']); if (!u) return;
     const b = body || {};
     const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-    const city = String(b.city || 'all');
-    const need = String(b.need || 'qualquer');
-    const contact = String(b.contact || 'qualquer');
+    const arr = (v, fallback) => Array.isArray(v) && v.length ? [...new Set(v.map(x => String(x)))] : [String(v || fallback)];
+    const cities = arr(b.cities != null ? b.cities : b.city, 'all');
+    const needs = arr(b.needs != null ? b.needs : b.need, 'all').map(x => x === 'qualquer' ? 'all' : x);
+    const contacts = arr(b.contacts != null ? b.contacts : b.contact, 'all').map(x => x === 'qualquer' ? 'all' : x);
     const keyword = norm(b.keyword || '').trim();
-    if (city !== 'all' && !leadCities.includes(city)) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem e Betim.');
+    if (cities.some(c => c !== 'all' && !leadCities.includes(c))) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem e Betim.');
     const needWords = {
-      qualquer: [], mae: ['mae'], pai: ['pai'], urgente: ['urgente','urgencia'],
+      all: [], qualquer: [], mae: ['mae'], pai: ['pai'], urgente: ['urgente','urgencia'],
       fim_de_semana: ['fim de semana','final de semana','sabado','domingo','weekend'],
       hospital: ['hospital','internad','hemodialise'], casa: ['casa','domicilio','residencia'],
       noite: ['noite','noturno','pernoite'],
     };
-    if (!(need in needWords)) return sendErr(res, 400, 'Característica de busca inválida.');
-    if (!['qualquer','whatsapp','instagram'].includes(contact)) return sendErr(res, 400, 'Contato de busca inválido.');
+    if (needs.some(n => !(n in needWords))) return sendErr(res, 400, 'Característica de busca inválida.');
+    if (contacts.some(c => !['all','whatsapp','instagram'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
     const leads = leadList().filter(l => {
-      if (city !== 'all' && !String(l.city || '').toLowerCase().startsWith(city.toLowerCase())) return false;
-      if (contact === 'whatsapp' && !String(l.phone || '').replace(/\D/g,'').length) return false;
-      if (contact === 'instagram' && !String(l.instagram || '').replace(/^@/,'').length) return false;
+      if (!cities.includes('all') && !cities.some(c => String(l.city || '').toLowerCase().startsWith(c.toLowerCase()))) return false;
+      if (!contacts.includes('all') && !contacts.some(c =>
+        (c === 'whatsapp' && String(l.phone || '').replace(/\D/g,'').length) ||
+        (c === 'instagram' && String(l.instagram || '').replace(/^@/,'').length))) return false;
       const hay = norm([l.name,l.city,l.neighborhood,l.signal,l.notes,l.source].filter(Boolean).join(' '));
-      if (needWords[need].length && !needWords[need].some(w => hay.includes(w))) return false;
+      if (!needs.includes('all') && !needs.some(n => needWords[n].some(w => hay.includes(w)))) return false;
       if (keyword && !keyword.split(/\s+/).every(w => hay.includes(w))) return false;
       return true;
     });
     return sendJson(res, 200, { leads, total: leads.length, internal: true,
-      summary: `${leads.length} família(s) em ${city === 'all' ? 'BH, Contagem e Betim' : city}` });
+      summary: `${leads.length} família(s) em ${cities.includes('all') ? 'BH, Contagem e Betim' : cities.join(' + ')}` });
   }
   if (method === 'POST' && pathname === '/api/manager/leads') {
     const u = needRole(['manager']); if (!u) return;
