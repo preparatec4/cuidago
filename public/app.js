@@ -17,7 +17,7 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
-  leadSearch:'', leadCity:'all', leadStatus:'all', leadPhrase:'preciso de cuidador de idosos', leadSearchCity:'Contagem',
+  leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'',
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
@@ -5141,7 +5141,18 @@ A.refreshManagerLeads = async function(){
 };
 A.setLeadFilter=function(kind,v){ if(kind==='search')A.leadSearch=v; else if(kind==='city')A.leadCity=v; else if(kind==='status')A.leadStatus=v; render();
   if(kind==='search'){const el=document.getElementById('lead-search'); if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}} };
-A.setLeadHunt=function(kind,v){ if(kind==='phrase')A.leadPhrase=v; else A.leadSearchCity=v; render(); };
+A.setLeadHunt=function(kind,v){ if(kind==='need')A.leadNeed=v; else if(kind==='contact')A.leadContact=v; else if(kind==='keyword')A.leadKeyword=v; else A.leadCity=v; if(kind!=='keyword')render(); };
+A.searchRadar=async function(){
+  A.leadSearching=true; A.err=''; render();
+  try{
+    const r=await api('POST','/manager/leads/search',{city:A.leadCity,need:A.leadNeed,contact:A.leadContact,keyword:A.leadKeyword||''});
+    A.leadResults=r.leads||[]; A.leadSearchSummary=r.summary||'';
+    A.msg=A.leadResults.length?`Busca feita dentro do CuidaGo: ${A.leadResults.length} família(s) encontrada(s) no Radar.`:'Busca feita dentro do CuidaGo: nenhuma família com essas características no Radar ainda.';
+  }catch(e){A.err=e.message;A.leadResults=null;}
+  A.leadSearching=false; render();
+  const el=document.getElementById('radar-results'); if(el)el.scrollIntoView({behavior:'smooth',block:'start'});
+};
+A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadNeed='qualquer';A.leadContact='qualquer';A.leadKeyword='';A.leadCity='all';A.msg='';render();};
 function leadStatusLabel(st){ return ({aguardando_aprovacao:'⏳ aguardando sua aprovação',confirmar:'❓ confirmar se é família',aprovado:'✅ aprovado para enviar',enviado:'📨 enviado',respondeu:'💬 respondeu',nao_chamar:'🚫 não chamar',sem_interesse:'sem interesse'})[st]||st; }
 function leadMessage(l){
   const first=String(l.name||'').split('(')[0].trim().split(/\s+/)[0]||'';
@@ -5156,7 +5167,7 @@ A.copyLeadMessage=async function(id){
   render();
 };
 A.updateLeadStatus=async function(id,status){
-  try{const r=await api('PATCH','/manager/leads/'+encodeURIComponent(id),{status});A.manager.leads=r.leads||A.manager.leads;
+  try{const r=await api('PATCH','/manager/leads/'+encodeURIComponent(id),{status});A.manager.leads=r.leads||A.manager.leads; if(A.leadResults)A.leadResults=A.leadResults.map(x=>x.id===id?{...x,status}:x);
     A.msg=status==='aprovado'?'Lead aprovado. Agora você pode copiar a mensagem e abrir o contato.':status==='enviado'?'Marcado como enviado.':'Lead atualizado.';A.err='';}
   catch(e){A.err=e.message;} render();
 };
@@ -5169,14 +5180,13 @@ A.addFamilyLead=async function(ev){
 function viewManagerRadar(){
   const all=A.manager.leads||[]; const counts=A.manager.leadCounts||{};
   const q=String(A.leadSearch||'').toLowerCase();
-  const leads=all.filter(l=>{
+  const base=A.leadResults||all;
+  const leads=base.filter(l=>{
     if(A.leadCity!=='all' && !String(l.city||'').toLowerCase().startsWith(A.leadCity.toLowerCase()))return false;
     if(A.leadStatus!=='all' && l.status!==A.leadStatus)return false;
     if(q && ![l.name,l.city,l.neighborhood,l.phone,l.email,l.instagram,l.signal].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
     return true;
   });
-  const huntQ=encodeURIComponent(`"${A.leadPhrase}" "${A.leadSearchCity}" idoso OR idosa OR pai OR mãe`);
-  const instaQ=encodeURIComponent(`${A.leadPhrase} ${A.leadSearchCity}`);
   let h=`<h1>◎ Radar de famílias</h1>${banner()}
   <p class="muted small"><b>Só pessoas precisando de cuidador de idosos</b> em Belo Horizonte, Contagem e Betim. Sem curso, sem cuidadores e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
   <div class="monitor-stats">
@@ -5185,22 +5195,28 @@ function viewManagerRadar(){
     <div><b>${counts.aprovados||0}</b><span>aprovadas p/ enviar</span></div>
     <div><b>${counts.enviados||0}</b><span>enviadas</span></div>
   </div>
-  <div class="card"><h3 style="margin-top:0">🔎 Procurar mais famílias por nicho e cidade</h3>
-    <label>Nicho (só família precisando de cuidador)</label>
-    <select onchange="A.setLeadHunt('phrase',this.value)">
-      ${['preciso de cuidador de idosos','preciso de cuidadora para minha mãe','preciso de cuidador para meu pai','procuro cuidador de idosos','contrato cuidadora de idosos'].map(x=>`<option ${A.leadPhrase===x?'selected':''}>${x}</option>`).join('')}
-    </select>
+  <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias no Radar</h3>
+    <p class="small muted">Escolha as características e aperte <b>Buscar</b>. As pessoas aparecem aqui dentro do CuidaGo, sem abrir Google nem outro site de busca.</p>
     <label>Cidade</label>
     <select onchange="A.setLeadHunt('city',this.value)">
-      ${['Contagem','Belo Horizonte','Betim'].map(x=>`<option ${A.leadSearchCity===x?'selected':''}>${x}</option>`).join('')}
+      <option value="all" ${A.leadCity==='all'?'selected':''}>Belo Horizonte + Contagem + Betim</option>
+      ${['Belo Horizonte','Contagem','Betim'].map(x=>`<option ${A.leadCity===x?'selected':''}>${x}</option>`).join('')}
     </select>
-    <div class="row" style="flex-wrap:wrap;margin-top:10px">
-      <a class="btn btn-blue btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?q=${huntQ}">Buscar no Google</a>
-      <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent('site:instagram.com '+A.leadPhrase+' '+A.leadSearchCity)}">Buscar no Instagram</a>
-      <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.facebook.com/search/posts/?q=${instaQ}">Buscar no Facebook</a>
+    <label>Precisa de cuidador para</label>
+    <select onchange="A.setLeadHunt('need',this.value)">
+      ${[['qualquer','Qualquer familiar idoso'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']].map(x=>`<option value="${x[0]}" ${A.leadNeed===x[0]?'selected':''}>${x[1]}</option>`).join('')}
+    </select>
+    <label>Contato disponível</label>
+    <select onchange="A.setLeadHunt('contact',this.value)">
+      ${[['qualquer','WhatsApp ou Instagram'],['whatsapp','Só quem tem WhatsApp'],['instagram','Só quem tem Instagram']].map(x=>`<option value="${x[0]}" ${A.leadContact===x[0]?'selected':''}>${x[1]}</option>`).join('')}
+    </select>
+    <label>Bairro ou palavra (opcional)</label>
+    <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, hemodiálise">
+    <div class="row" style="flex-wrap:wrap;margin-top:12px">
+      <button class="btn btn-blue" type="button" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 Buscar'}</button>
+      ${A.leadResults?'<button class="btn btn-ghost" type="button" onclick="A.clearRadarSearch()">Limpar busca</button>':''}
     </div>
-    <p class="small muted">Achou uma família pedindo cuidador em post/comentário público? Adicione abaixo com o contato público. Não coloque telefone privado nem lista comprada.</p>
-    <details><summary><b>➕ Adicionar família encontrada</b></summary>
+    <details style="margin-top:12px"><summary><b>➕ Adicionar família encontrada</b></summary>
     <form onsubmit="return A.addFamilyLead(event)" style="margin-top:10px">
       <label>Nome</label><input name="name" required placeholder="Nome da pessoa/família">
       <div class="row"><div><label>Cidade</label><select name="city"><option>Contagem</option><option>Belo Horizonte</option><option>Betim</option></select></div>
@@ -5209,13 +5225,12 @@ function viewManagerRadar(){
       <label>Instagram público</label><input name="instagram" placeholder="@perfil">
       <label>E-mail público</label><input name="email" type="email" placeholder="email@...">
       <label>Sinal de que precisa de cuidador</label><textarea name="signal" required placeholder="Ex.: comentou que precisa de cuidadora para a mãe"></textarea>
-      <label>Fonte</label><input name="source" placeholder="Ex.: comentário público no Instagram">
-      <label>Link da fonte</label><input name="sourceUrl" placeholder="https://...">
+      <label>Fonte</label><input name="source" placeholder="Ex.: comentário público">
       <label>Observação</label><input name="notes" placeholder="Confirmar cidade/data">
       <button class="btn btn-green" type="submit">Adicionar ao radar</button>
     </form></details>
   </div>
-  <div class="card"><h3 style="margin-top:0">👨‍👩‍👧 Famílias encontradas (${leads.length})</h3>
+  <div class="card" id="radar-results"><h3 style="margin-top:0">👨‍👩‍👧 ${A.leadResults?'Resultado da busca':'Famílias encontradas'} (${leads.length})</h3>
     <label>Buscar nome, bairro, telefone ou Instagram</label>
     <input id="lead-search" value="${esc(A.leadSearch||'')}" oninput="A.setLeadFilter('search',this.value)" placeholder="Digite para achar">
     <div class="row"><div><label>Cidade</label><select onchange="A.setLeadFilter('city',this.value)">
@@ -5234,7 +5249,7 @@ function viewManagerRadar(){
       <div class="meta">${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
       <span class="pill ${approved?'green':l.status==='nao_chamar'?'red':'amber'}">${leadStatusLabel(l.status)}</span>
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
-      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.sourceUrl?` · <a target="_blank" rel="noopener" href="${esc(l.sourceUrl)}">ver fonte</a>`:''}${l.notes?`<br>${esc(l.notes)}`:''}</p>
+      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
       ${approved?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
       ${!approved && l.status!=='nao_chamar'?`<button class="btn btn-green btn-sm" onclick="A.updateLeadStatus('${l.id}','aprovado')">✅ Aprovar para enviar</button>`:''}
@@ -5246,7 +5261,7 @@ function viewManagerRadar(){
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}
       ${l.status!=='nao_chamar'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','nao_chamar')">Não chamar</button>`:''}
       </div></div>`;
-  }).join('') : '<div class="empty">Nenhuma família nesse filtro. Use a busca por nicho e cidade acima para achar mais e adicione o contato público.</div>';
+  }).join('') : '<div class="empty">Nenhuma família com essas características no Radar ainda. Tente outra cidade ou característica, ou adicione uma família encontrada.</div>';
   return h;
 }
 

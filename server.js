@@ -4901,6 +4901,35 @@ async function handleApi(req, res, pathname, body) {
       cidades: Object.fromEntries(leadCities.map(c=>[c, leads.filter(x=>String(x.city||'').toLowerCase().startsWith(c.toLowerCase())).length])),
     }, cities: leadCities, niche: 'Família precisando de cuidador de idosos' });
   }
+  if (method === 'POST' && pathname === '/api/manager/leads/search') {
+    const u = needRole(['manager']); if (!u) return;
+    const b = body || {};
+    const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const city = String(b.city || 'all');
+    const need = String(b.need || 'qualquer');
+    const contact = String(b.contact || 'qualquer');
+    const keyword = norm(b.keyword || '').trim();
+    if (city !== 'all' && !leadCities.includes(city)) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem e Betim.');
+    const needWords = {
+      qualquer: [], mae: ['mae'], pai: ['pai'], urgente: ['urgente','urgencia'],
+      fim_de_semana: ['fim de semana','final de semana','sabado','domingo','weekend'],
+      hospital: ['hospital','internad','hemodialise'], casa: ['casa','domicilio','residencia'],
+      noite: ['noite','noturno','pernoite'],
+    };
+    if (!(need in needWords)) return sendErr(res, 400, 'Característica de busca inválida.');
+    if (!['qualquer','whatsapp','instagram'].includes(contact)) return sendErr(res, 400, 'Contato de busca inválido.');
+    const leads = leadList().filter(l => {
+      if (city !== 'all' && !String(l.city || '').toLowerCase().startsWith(city.toLowerCase())) return false;
+      if (contact === 'whatsapp' && !String(l.phone || '').replace(/\D/g,'').length) return false;
+      if (contact === 'instagram' && !String(l.instagram || '').replace(/^@/,'').length) return false;
+      const hay = norm([l.name,l.city,l.neighborhood,l.signal,l.notes,l.source].filter(Boolean).join(' '));
+      if (needWords[need].length && !needWords[need].some(w => hay.includes(w))) return false;
+      if (keyword && !keyword.split(/\s+/).every(w => hay.includes(w))) return false;
+      return true;
+    });
+    return sendJson(res, 200, { leads, total: leads.length, internal: true,
+      summary: `${leads.length} família(s) em ${city === 'all' ? 'BH, Contagem e Betim' : city}` });
+  }
   if (method === 'POST' && pathname === '/api/manager/leads') {
     const u = needRole(['manager']); if (!u) return;
     try {
