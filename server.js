@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { spawn } = require('child_process');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const DATA_PATH = process.env.CUIDAGO_DATA
@@ -1485,7 +1486,8 @@ function sanitizeUserLight(u) {
   if (!out) return out;
   out.hasPhoto = !!out.photo; delete out.photo;
   out.hasCertPhoto = !!out.certPhoto; delete out.certPhoto;
-  out.documents = (out.documents || []).map(d => ({ type: d.type, name: d.name }));
+  out.documents = (out.documents || []).map(d => ({ type: d.type, name: d.name, verification: d.verification || null, uploadedAt: d.uploadedAt || null }));
+  delete out.cnhPhoto;
   if (out.backgroundCheck) { const { dataUrl, ...meta } = out.backgroundCheck; out.backgroundCheck = { ...meta, hasFile: !!dataUrl }; }
   delete out.lastLocation;
   return out;
@@ -1506,6 +1508,181 @@ function parseBackgroundCheck(dataUrl, name) {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Fiscalização de identidade/documentos no cadastro (Bruno 2026-12-16).
+// A foto do rosto é capturada ao vivo pela câmera na tela (sem galeria) e
+// amarrada a uma sessão curta de captura. Os documentos são lidos no
+// servidor (texto do PDF ou OCR da foto/PDF escaneado) e só entram se o
+// conteúdo for mesmo o documento pedido, com nome/CPF/CNH/CNPJ conferindo.
+// Limite honesto: OCR confere o conteúdo legível e barra foto errada/de
+// outra pessoa; ele não prova sozinho autenticidade contra falsificação
+// bem feita nem substitui conferência oficial/Gestora.
+// ---------------------------------------------------------------------------
+const identityCaptureSessions = new Map();
+function digitsOnly(v){ return String(v||'').replace(/\D/g,''); }
+function normalizeDocText(v){
+  return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/[^a-z0-9]+/g,' ').replace(/\s+/g,' ').trim();
+}
+function validCpf(v){
+  const d=digitsOnly(v); if(d.length!==11 || /^(\d)\1+$/.test(d)) return false;
+  for(const len of [9,10]){ let sum=0; for(let i=0;i<len;i++) sum+=Number(d[i])*(len+1-i);
+    let dig=(sum*10)%11; if(dig===10) dig=0; if(dig!==Number(d[len])) return false; }
+  return true;
+}
+function validCnpj(v){
+  const d=digitsOnly(v); if(d.length!==14 || /^(\d)\1+$/.test(d)) return false;
+  const calc=(len)=>{ let sum=0,pos=len-7; for(let i=0;i<len;i++){ sum+=Number(d[i])*pos--; if(pos<2) pos=9; }
+    const r=sum%11; return r<2?0:11-r; };
+  return calc(12)===Number(d[12]) && calc(13)===Number(d[13]);
+}
+function docNameMatches(text,name){
+  const stop=new Set(['de','da','do','das','dos','e']);
+  const toks=normalizeDocText(name).split(' ').filter(x=>x.length>=3&&!stop.has(x));
+  if(toks.length<2) return false;
+  const hay=' '+normalizeDocText(text)+' ';
+  const found=toks.filter(t=>hay.includes(' '+t+' ')||hay.includes(t));
+  return found.includes(toks[0]) && found.includes(toks[toks.length-1]) && found.length>=Math.min(2,toks.length);
+}
+function docNumberMatches(text,number){
+  const d=digitsOnly(number); if(!d) return false;
+  return digitsOnly(text).includes(d);
+}
+function parseDataUrlFile(dataUrl,allowPdf){
+  if(typeof dataUrl!=='string' || dataUrl.length>14*1024*1024) return null;
+  const m=dataUrl.match(/^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/=]+)$/);
+  if(!m || (!allowPdf && m[1]==='application/pdf')) return null;
+  let buffer; try{ buffer=Buffer.from(m[2],'base64'); }catch(e){ return null; }
+  if(buffer.length<1024) return null;
+  const magicOk = m[1]==='application/pdf' ? buffer.subarray(0,5).toString()==='%PDF-'
+    : m[1]==='image/jpeg' ? buffer[0]===0xff&&buffer[1]===0xd8&&buffer[2]===0xff
+    : m[1]==='image/png' ? buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+    : buffer.subarray(0,4).toString()==='RIFF'&&buffer.subarray(8,12).toString()==='WEBP';
+  if(!magicOk) return null;
+  return {mime:m[1],buffer,sha256:crypto.createHash('sha256').update(buffer).digest('hex')};
+}
+function imageDimensions(file){
+  const b=file.buffer;
+  try{
+    if(file.mime==='image/png') return {width:b.readUInt32BE(16),height:b.readUInt32BE(20)};
+    if(file.mime==='image/webp'){
+      if(b.subarray(12,16).toString()==='VP8X') return {width:1+b.readUIntLE(24,3),height:1+b.readUIntLE(27,3)};
+      return null;
+    }
+    if(file.mime==='image/jpeg'){
+      let i=2; while(i<b.length-9){ if(b[i]!==0xff){i++;continue;} const marker=b[i+1];
+        if([0xc0,0xc1,0xc2].includes(marker)) return {height:b.readUInt16BE(i+5),width:b.readUInt16BE(i+7)};
+        const len=b.readUInt16BE(i+2); if(len<2) break; i+=2+len; }
+    }
+  }catch(e){}
+  return null;
+}
+function runDocumentTool(bin,args,input,timeoutMs){
+  return new Promise((resolve,reject)=>{
+    const child=spawn(bin,args,{env:{...process.env,OMP_THREAD_LIMIT:'1'}});
+    const out=[],err=[]; let size=0,done=false;
+    const timer=setTimeout(()=>{ if(!done){done=true;child.kill('SIGKILL');reject(new Error('timeout')); } },timeoutMs||30000);
+    child.stdout.on('data',c=>{size+=c.length;if(size<=8*1024*1024)out.push(c);});
+    child.stderr.on('data',c=>{if(Buffer.concat(err).length<8192)err.push(c);});
+    child.on('error',e=>{if(!done){done=true;clearTimeout(timer);reject(e);}});
+    child.on('close',code=>{if(done)return;done=true;clearTimeout(timer);
+      if(code===0) resolve(Buffer.concat(out)); else reject(new Error(Buffer.concat(err).toString().slice(0,300)||('exit '+code)));});
+    child.stdin.end(input);
+  });
+}
+async function ocrImageBuffer(buffer){
+  const bin=process.env.CUIDAGO_TESSERACT_BIN||'tesseract';
+  try{ return (await runDocumentTool(bin,['stdin','stdout','-l','por','--psm','6'],buffer,35000)).toString('utf8'); }
+  catch(e){ return (await runDocumentTool(bin,['stdin','stdout','-l','eng','--psm','6'],buffer,35000)).toString('utf8'); }
+}
+async function extractDocumentText(file){
+  if(file.mime!=='application/pdf') return ocrImageBuffer(file.buffer);
+  const textBin=process.env.CUIDAGO_PDFTOTEXT_BIN||'pdftotext';
+  let text='';
+  try{ text=(await runDocumentTool(textBin,['-layout','-f','1','-l','2','-','-'],file.buffer,20000)).toString('utf8'); }catch(e){}
+  if(normalizeDocText(text).length>=80) return text;
+  const ppmBin=process.env.CUIDAGO_PDFTOPPM_BIN||'pdftoppm';
+  const png=await runDocumentTool(ppmBin,['-png','-r','200','-f','1','-l','1','-singlefile','-','-'],file.buffer,30000);
+  return ocrImageBuffer(png);
+}
+function documentHashInUse(hash,exceptUserId){
+  if(!db||!hash) return false;
+  const same=(dataUrl)=>{ const f=parseDataUrlFile(dataUrl,true); return !!(f&&f.sha256===hash); };
+  return (db.users||[]).some(u=>u.id!==exceptUserId&&!u.deletedAt&&(
+    same(u.photo)||same(u.certPhoto)||same(u.cnhPhoto)||
+    (u.backgroundCheck&&same(u.backgroundCheck.dataUrl))||
+    (u.documents||[]).some(d=>same(d.dataUrl))));
+}
+const DOCUMENT_LABELS={background:'atestado de bons antecedentes',certificate:'certificado de cuidador(a)',identity:'RG ou CNH',cnh:'CNH',cnpj:'comprovante/cartão do CNPJ ou alvará'};
+async function validateRegistrationDocument(kind,dataUrl,ctx){
+  const label=DOCUMENT_LABELS[kind]||'documento';
+  const file=parseDataUrlFile(dataUrl,true);
+  if(!file) return {ok:false,error:'Arquivo inválido. Envie foto legível (JPG/PNG) ou PDF do '+label+'.'};
+  if(file.mime.startsWith('image/')){
+    const dim=imageDimensions(file);
+    if(!dim||dim.width<600||dim.height<350) return {ok:false,error:'A foto do '+label+' está pequena ou ilegível. Tire outra foto da página inteira, de perto e com boa luz.'};
+  }
+  if(documentHashInUse(file.sha256,ctx&&ctx.exceptUserId)) return {ok:false,error:'Este mesmo arquivo já foi usado em outro cadastro. Envie o documento da própria pessoa/empresa.'};
+  let raw='';
+  try{ raw=await extractDocumentText(file); }
+  catch(e){ return {ok:false,status:503,error:'Não consegui conferir o '+label+' agora. Tente de novo em instantes; sem a conferência o cadastro não é liberado.'}; }
+  const t=' '+normalizeDocText(raw)+' ';
+  const has=(...words)=>words.some(w=>t.includes(' '+normalizeDocText(w)+' ')||t.includes(normalizeDocText(w)));
+  const nameOk=docNameMatches(raw,ctx&&ctx.name);
+  const cpfOk=ctx&&ctx.cpf ? docNumberMatches(raw,ctx.cpf) : false;
+  let ok=false,reason='';
+  if(kind==='background'){
+    const docType=(has('atestado','certidao')&&has('antecedentes'))||has('antecedentes criminais','bons antecedentes');
+    const official=has('policia civil','secretaria de seguranca','governo do estado','tribunal de justica','poder judiciario','certidao de antecedentes','nada consta','antecedentes criminais');
+    ok=docType&&official&&(nameOk||cpfOk);
+    reason=!docType||!official?'Isso não parece um atestado de bons antecedentes. Envie a página inteira do atestado/certidao de antecedentes, legível.'
+      :'Não encontrei seu nome ou CPF nesse atestado. Envie o atestado da própria pessoa, com nome/CPF legível.';
+  }else if(kind==='certificate'){
+    const docType=has('certificado','diploma','certificamos','concluiu o curso','conclusao do curso');
+    const course=has('cuidador de idosos','cuidadora de idosos','cuidador','cuidadora','home care','cuidado de idosos','assistencia domiciliar');
+    ok=docType&&course&&nameOk;
+    reason=!docType||!course?'Isso não parece certificado de cuidador(a). Envie a foto inteira do certificado do curso de cuidador de idosos/home care.'
+      :'Não encontrei seu nome nesse certificado. Envie o certificado da própria pessoa, com o nome legível.';
+  }else if(kind==='identity'){
+    const docType=has('carteira nacional de habilitacao','habilitacao','registro geral','carteira de identidade','identidade','republica federativa do brasil');
+    ok=docType&&(nameOk||cpfOk);
+    reason=!docType?'Isso não parece RG ou CNH. Envie a foto legível do seu RG ou da sua CNH.'
+      :'Não encontrei seu nome ou CPF nesse documento. Envie RG/CNH da própria pessoa, legível.';
+  }else if(kind==='cnh'){
+    const docType=has('carteira nacional de habilitacao','habilitacao','permissao para dirigir');
+    const cnhOk=ctx&&ctx.cnh ? docNumberMatches(raw,ctx.cnh) : false;
+    ok=docType&&(nameOk||cpfOk||cnhOk);
+    reason=!docType?'Isso não parece uma CNH. Envie a foto legível da sua Carteira Nacional de Habilitação.'
+      :'Não confirmei nome, CPF ou número da CNH nessa foto. Envie sua própria CNH, inteira e legível.';
+  }else if(kind==='cnpj'){
+    const docType=has('cnpj','comprovante de inscricao','cartao cnpj','alvara','inscricao estadual','cadastro nacional da pessoa juridica');
+    const cnpjOk=ctx&&ctx.cnpj ? docNumberMatches(raw,ctx.cnpj) : false;
+    ok=docType&&cnpjOk;
+    reason=!docType?'Isso não parece comprovante do CNPJ/alvará. Envie o cartão/comprovante do CNPJ ou o alvará da loja.'
+      :'O CNPJ desse documento não confere com o CNPJ digitado. Confira o número e envie o documento da própria loja.';
+  }
+  if(!ok) return {ok:false,error:reason};
+  return {ok:true,file,meta:{status:'verified',method:file.mime==='application/pdf'?'pdf-texto-ou-ocr':'ocr-foto',checkedAt:Date.now(),sha256:file.sha256,nameMatched:!!nameOk,numberMatched:!!(cpfOk||(ctx&&ctx.cnpj&&docNumberMatches(raw,ctx.cnpj))||(ctx&&ctx.cnh&&docNumberMatches(raw,ctx.cnh)))}};
+}
+function validateLiveSelfie(photo,proof,exceptUserId){
+  const file=parseDataUrlFile(photo,false);
+  if(!file) return {ok:false,error:'Tire a foto do rosto agora, pela câmera do app. Foto da galeria não é aceita.'};
+  const dim=imageDimensions(file);
+  if(!dim||dim.width<320||dim.height<320||file.buffer.length<12000) return {ok:false,error:'A foto do rosto ficou pequena/ilegível. Abra a câmera de novo e enquadre seu rosto inteiro.'};
+  const ratio=dim.width/dim.height;
+  if(ratio<0.45||ratio>1.8) return {ok:false,error:'Enquadre só o seu rosto, de frente, e tire a foto de novo pela câmera.'};
+  const nonce=proof&&String(proof.nonce||'');
+  const session=identityCaptureSessions.get(nonce);
+  if(!session||session.expiresAt<Date.now()||session.usedAt) return {ok:false,error:'A foto do rosto precisa ser tirada agora pela câmera. Abra a câmera de novo e capture na hora.'};
+  const capturedAt=Number(proof.capturedAt||0);
+  if(!capturedAt||capturedAt<session.createdAt-5000||capturedAt>Date.now()+60000) return {ok:false,error:'A foto do rosto precisa ser tirada agora pela câmera. Capture de novo.'};
+  if(proof.faceDetected===false) return {ok:false,error:'Não reconheci um rosto na câmera. Fique de frente, com boa luz, e tire de novo.'};
+  if(documentHashInUse(file.sha256,exceptUserId)) return {ok:false,error:'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.'};
+  return {ok:true,file,nonce,meta:{status:'live-camera',method:proof.faceDetected?'camera-ao-vivo-rosto-detectado':'camera-ao-vivo',checkedAt:Date.now(),capturedAt,sha256:file.sha256}};
+}
+function consumeLiveSelfie(check){ const s=identityCaptureSessions.get(check&&check.nonce); if(s) s.usedAt=Date.now(); }
+
 function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroundCheck.dataUrl); }
 // Cuidador só trabalha com certificado E atestado (Bruno 2026-12-15, foto da
 // Gestora): pendente de documento não fica online, não recebe chamado e não
@@ -1525,9 +1702,11 @@ function caregiverCanWork(u) {
     && !caregiverDocumentError(u));
 }
 function transportBackgroundCheckError(u) {
-  return ['courier','driver'].includes(u && u.role) && !hasBackgroundCheck(u)
-    ? 'Envie o atestado de bons antecedentes na aba Conta para ficar online e receber corridas. Sem ele, o cadastro de motorista/motoqueiro não fica liberado para trabalhar.'
-    : null;
+  if (!['courier','driver'].includes(u && u.role)) return null;
+  const missing=[];
+  if (!u.cnhPhoto && !(u.documents||[]).some(d=>d.type==='cnh'&&d.dataUrl)) missing.push('foto da CNH conferida');
+  if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
+  return missing.length ? 'Envie na aba Conta: ' + missing.join(' e ') + '. Sem documento conferido, motorista/motoqueiro não fica online nem recebe corridas.' : null;
 }
 function parseLocation(body) {
   const lat = Number(body && body.lat);
@@ -1561,7 +1740,7 @@ function refreshCertStatus(u) {
   if (u && ['courier','driver'].includes(u.role) && u.approvalStatus === 'pending' && !u.disabledAt && !u.deletedAt) {
     u.approvalStatus = 'approved';
   }
-  if (u && ['courier','driver'].includes(u.role) && !hasBackgroundCheck(u)) u.online = false;
+  if (u && ['courier','driver'].includes(u.role) && transportBackgroundCheckError(u)) u.online = false;
   if (u && u.role === 'caregiver' && (caregiverDocumentError(u) || u.certReview === 'blocked' || u.disabledAt || u.deletedAt || u.approvalStatus === 'rejected')) u.online = false;
   if (u && u.role === 'caregiver' && u.certReview === 'renewal'
       && u.renewalDeadline && Date.now() > u.renewalDeadline) {
@@ -1705,15 +1884,16 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-16.2';
+const TERMS_VERSION = '2026-12-16.3';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 2).',
+  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 3).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc, é uma plataforma de tecnologia que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
   '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24, 25, 30 e 31 de dezembro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
-  '6. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
+  '6. Identidade e documentos: no cadastro, a foto do rosto deve ser tirada na hora pela câmera do app (não da galeria) e os documentos pedidos são conferidos automaticamente pelo conteúdo legível (nome e número, quando houver). Documento errado, ilegível ou de outra pessoa bloqueia a conclusão/troca até enviar o documento correto. Essa conferência reduz fraude, mas não é garantia absoluta de autenticidade; a Gestora pode pedir nova foto/documento e bloquear cadastro falso.',
+  '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
 const TERMS_BY_ROLE = {
   family: TERMS_COMMON + '\n' + [
@@ -3691,8 +3871,15 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // ---- Auth ---------------------------------------------------------------
+  if (method === 'POST' && pathname === '/api/identity/capture-session') {
+    for (const [k,v] of identityCaptureSessions) if (v.expiresAt < Date.now()-60000) identityCaptureSessions.delete(k);
+    const nonce = crypto.randomBytes(24).toString('hex');
+    const now = Date.now();
+    identityCaptureSessions.set(nonce, { createdAt: now, expiresAt: now + 5*60*1000, usedAt: null });
+    return sendJson(res, 201, { nonce, expiresAt: now + 5*60*1000 });
+  }
   if (method === 'POST' && pathname === '/api/auth/register') {
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
     let role = rawRole;
     let vehicleTypes = Array.isArray(rawVehicleTypes) ? [...new Set(rawVehicleTypes.filter(v => ['moto','car'].includes(v)))] : [];
     if (role === 'courier') vehicleTypes = ['moto'];
@@ -3703,10 +3890,11 @@ async function handleApi(req, res, pathname, body) {
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
     if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
-    if (!photo) return sendErr(res, 400, 'A foto do rosto é obrigatória para concluir o cadastro.');
-    if (role === 'caregiver' && !certPhoto) {
-      return sendErr(res, 400, 'Envie a foto do seu certificado para concluir o cadastro.');
-    }
+    if (String(name).trim().split(/\s+/).length < 2) return sendErr(res, 400, 'Informe seu nome completo, igual ao documento.');
+    if (role !== 'pharmacy' && !validCpf(cpf)) return sendErr(res, 400, 'CPF inválido. Confira o número do seu CPF e tente de novo.');
+    if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
+    const selfieCheck = validateLiveSelfie(photo, identityCapture, null);
+    if (!selfieCheck.ok) return sendErr(res, 422, selfieCheck.error, { field: 'photo' });
     if (['courier','driver'].includes(role)) {
       if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.');
       if (!cpf || !cnh || !city) return sendErr(res, 400, 'Motorista/motoqueiro: informe CPF, CNH e cidade onde você atende.');
@@ -3714,10 +3902,21 @@ async function handleApi(req, res, pathname, body) {
       if (vehicleTypes.includes('car') && (!(carPlate || plate) || !vehicle)) return sendErr(res, 400, 'Informe o veículo (modelo/cor) e a placa do carro.');
     }
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
-    const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
-    if (['caregiver','courier','driver'].includes(role) && !parsedBackgroundCheck) {
-      return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro. O PDF pode ter até 10 MB.');
+    const docCtx = { name, cpf, cnh, cnpj };
+    const documentVerification = {};
+    const requiredDocs = role === 'caregiver' ? [['certificate',certPhoto,'certPhoto'],['background',backgroundCheck,'backgroundCheck']]
+      : ['courier','driver'].includes(role) ? [['cnh',cnhPhoto,'cnhPhoto'],['background',backgroundCheck,'backgroundCheck']]
+      : role === 'pharmacy' ? [['cnpj',cnpjDocument,'cnpjDocument']]
+      : [['identity',docPhoto,'docPhoto']];
+    for (const [kind,dataUrl,field] of requiredDocs) {
+      if (!dataUrl) return sendErr(res, 422, 'Envie o documento pedido: ' + DOCUMENT_LABELS[kind] + '.', { field });
+      const check = await validateRegistrationDocument(kind, dataUrl, docCtx);
+      if (!check.ok) return sendErr(res, check.status || 422, check.error, { field });
+      documentVerification[kind] = check.meta;
     }
+    consumeLiveSelfie(selfieCheck);
+    const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
+    if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
       id: nextId('u'), role, name, email, phone, cpf: cpf || '',
@@ -3726,6 +3925,9 @@ async function handleApi(req, res, pathname, body) {
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' ? certPhoto : null,
+      cnhPhoto: ['courier','driver'].includes(role) ? cnhPhoto : null,
+      identityVerification: selfieCheck.meta,
+      documentVerification,
       backgroundCheck: parsedBackgroundCheck,
       lastLocation: null,
       certReview: role === 'caregiver' ? 'approved' : null, // documentos obrigatórios enviados = entra automático, sem OK da Gestora
@@ -3751,9 +3953,9 @@ async function handleApi(req, res, pathname, body) {
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role }],
       cnpj: role === 'pharmacy' ? String(cnpj).slice(0, 30) : null,
     };
-    if (role === 'family' && docPhoto) {
-      user.documents.push({ type: 'documento', dataUrl: docPhoto, name: 'documento.jpg' });
-    }
+    if (role === 'family') user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
+    if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
+    if (role === 'pharmacy') user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
     ensureUserExtras(user);
     if (role === 'family' && referralCode && db.settings.referral && db.settings.referral.enabled) {
       const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
@@ -4120,25 +4322,39 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/me/photo') {
     const u = needAuth(); if (!u) return;
-    if (!body || !body.photo) return sendErr(res, 400, 'foto obrigatória');
-    u.photo = body.photo;
+    const check = validateLiveSelfie(body && body.photo, body && body.identityCapture, u.id);
+    if (!check.ok) return sendErr(res, 422, check.error, { field: 'photo' });
+    consumeLiveSelfie(check);
+    u.photo = body.photo; u.identityVerification = check.meta;
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/documents') {
     const u = needAuth(); if (!u) return;
     const { type, dataUrl, name } = body || {};
-    if (!dataUrl) return sendErr(res, 400, 'arquivo obrigatório');
-    u.documents.push({ type: type || 'documento', dataUrl, name: name || 'documento' });
+    const kindByType = { 'rg-cnh':'identity', 'identity':'identity', 'cnh':'cnh', 'cnpj':'cnpj' };
+    const kind = kindByType[String(type||'').toLowerCase()];
+    if (!kind) return sendErr(res, 422, 'Escolha o documento certo para conferir: RG/CNH, CNH ou CNPJ. Documento genérico não entra.');
+    if (kind === 'cnh' && !['courier','driver'].includes(u.role)) return sendErr(res, 403, 'CNH é para motorista/motoqueiro.');
+    if (kind === 'cnpj' && u.role !== 'pharmacy') return sendErr(res, 403, 'CNPJ é para loja/farmácia.');
+    const ph = u.role === 'pharmacy' ? pharmacyOf(u) : null;
+    const check = await validateRegistrationDocument(kind, dataUrl, { name: u.name, cpf: u.cpf, cnh: u.cnh, cnpj: u.cnpj || (ph && ph.cnpj), exceptUserId: u.id });
+    if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: type });
+    u.documents = (u.documents || []).filter(d => d.type !== type);
+    u.documents.push({ type, dataUrl, name: name || type, verification: check.meta, uploadedAt: Date.now() });
+    if (kind === 'cnh') u.cnhPhoto = dataUrl;
+    u.documentVerification = { ...(u.documentVerification || {}), [kind]: check.meta };
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/certificate') {
     const u = needAuth(); if (!u) return;
     if (u.role !== 'caregiver') return sendErr(res, 403, 'somente cuidador(a)');
-    if (!body || !body.photo) return sendErr(res, 400, 'foto do certificado obrigatória');
+    const check = await validateRegistrationDocument('certificate', body && body.photo, { name: u.name, cpf: u.cpf, exceptUserId: u.id });
+    if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: 'certPhoto' });
     u.certPhoto = body.photo;
-    u.certReview = 'approved'; // novo certificado também entra automático
+    u.documentVerification = { ...(u.documentVerification || {}), certificate: check.meta };
+    u.certReview = 'approved';
     u.renewalDeadline = null;
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
@@ -4148,14 +4364,18 @@ async function handleApi(req, res, pathname, body) {
     if (!['caregiver','courier','driver'].includes(u.role)) return sendErr(res, 403, 'somente cuidador(a), motorista ou motoqueiro');
     const parsed = parseBackgroundCheck(body && body.dataUrl, body && body.name);
     if (!parsed) return sendErr(res, 400, 'Envie a foto ou o PDF do atestado de bons antecedentes. O PDF pode ter até 10 MB.');
+    const check = await validateRegistrationDocument('background', body.dataUrl, { name: u.name, cpf: u.cpf, exceptUserId: u.id });
+    if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: 'backgroundCheck' });
+    parsed.verification = check.meta;
     u.backgroundCheck = parsed;
+    u.documentVerification = { ...(u.documentVerification || {}), background: check.meta };
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
 
   // ---- Settings / ads / alerts (public reads) ------------------------------
   if (method === 'GET' && pathname === '/api/settings') {
-    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount() }, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=60' });
+    return sendJson(res, 200, { ...db.settings, dynamicDemandWaiting: dynamicWaitingCount(), identityDocumentCheckV1: true, liveSelfieRequired: true, documentOcrRequired: true }, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=60' });
   }
   if (method === 'PUT' && pathname === '/api/settings') {
     const u = needRole(['manager']); if (!u) return;
@@ -5931,7 +6151,7 @@ async function handleApi(req, res, pathname, body) {
     if (!target || !['courier','driver','pharmacy'].includes(target.role)) return sendErr(res, 404, 'Motoqueiro/motorista/farmácia não encontrado.');
     const decision = body && body.decision;
     if (!['approve','reject'].includes(decision)) return sendErr(res, 400, 'Decida: aprovar ou recusar.');
-    if (decision === 'approve' && transportBackgroundCheckError(target)) return sendErr(res, 400, 'Não dá para liberar motorista/motoqueiro sem atestado de bons antecedentes. Peça para enviar na aba Conta.');
+    if (decision === 'approve' && transportBackgroundCheckError(target)) return sendErr(res, 400, 'Não dá para liberar motorista/motoqueiro sem CNH e atestado conferidos. Peça para enviar na aba Conta.');
     target.approvalStatus = decision === 'approve' ? 'approved' : 'rejected';
     if (decision === 'reject') target.online = false;
     if (target.role === 'pharmacy') {
@@ -6880,6 +7100,13 @@ async function handleApi(req, res, pathname, body) {
     if (findUserByEmail(cleanEmail)) return sendErr(res, 409, 'Esse e-mail já está cadastrado no CuidaGo. Confira se a pessoa já tem conta.');
     const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
     if (backgroundCheck && ['caregiver','courier','driver'].includes(role) && !parsedBackgroundCheck) return sendErr(res, 400, 'Atestado inválido: envie foto legível ou PDF de até 10 MB.');
+    let manualDocumentVerification = {};
+    if (parsedBackgroundCheck) {
+      const check = await validateRegistrationDocument('background', backgroundCheck, { name, cpf });
+      if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: 'backgroundCheck' });
+      parsedBackgroundCheck.verification = check.meta;
+      manualDocumentVerification.background = check.meta;
+    }
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
       id: nextId('u'), role, name: String(name).trim(), email: cleanEmail,
@@ -6888,7 +7115,7 @@ async function handleApi(req, res, pathname, body) {
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
-      certPhoto: null, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
+      certPhoto: null, cnhPhoto: null, identityVerification: { status:'pending-live-selfie', method:'cadastro-manual-gestora' }, documentVerification: manualDocumentVerification, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
       // Entra automático; sem documento ainda fica marcado como pendente
       // de documento nas listas da Gestora (certificado/atestado faltando).
       certReview: role === 'caregiver' ? 'approved' : null,

@@ -272,3 +272,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .install-steps{font-size:16.5px;line-height:1.5;padding-left:24px;margin:10px 0 16px}.install-steps li{margin:10px 0}
 .install-share-icon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;background:#eef6ff;color:#0b5ed7;font-weight:900}
 @media(max-width:380px){.install-banner{align-items:flex-start;padding:14px}.install-icon{width:56px;height:56px}.install-copy h2{font-size:19px}.install-action{width:100%}}
+
+
+/* Foto do rosto ao vivo (sem galeria) */
+.live-selfie{margin:12px 0}.live-selfie-frame{position:relative;max-width:360px;aspect-ratio:4/5;background:#eef6ff;border:2px solid var(--blue);border-radius:18px;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--blue-dark);font-weight:700}
+.live-selfie-frame video,.live-selfie-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.live-selfie-frame video{transform:scaleX(-1)}
+.live-selfie-oval{position:absolute;left:18%;right:18%;top:8%;bottom:18%;border:3px dashed rgba(30,80,200,.75);border-radius:50%;pointer-events:none}
+.live-selfie .hidden{display:none!important}

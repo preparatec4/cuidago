@@ -52,6 +52,7 @@ const A = {
   voiceHelpOpen: false, voiceHelpAnswer: '', voiceHelpQuestion: '', voiceListening: false,
   alertedMedicationIds: new Set(),
   installFromQr:false, installHelpOpen:false, installDismissed:false, installDone:false,
+  registrationSelfie:null, accountSelfie:null, liveSelfieStreams:{}, liveSelfieSessions:{},
 };
 
 /* ---------- helpers ---------- */
@@ -84,7 +85,7 @@ const dt = iso => { if (!iso) return '—'; const d = new Date(iso); return d.to
 const hm = iso => { if (!iso) return '—'; return new Date(iso).toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'}); };
 function fmtLeft(ms){ if (ms == null) return '—'; if (ms <= 0) return '00:00:00'; const s = Math.floor(ms/1000); const h = String(Math.floor(s/3600)).padStart(2,'0'), m = String(Math.floor(s%3600/60)).padStart(2,'0'), ss = String(s%60).padStart(2,'0'); return h+':'+m+':'+ss; }
 function haversineKm(a, b, c, d){ const R=6371, r=x=>x*Math.PI/180; const dLa=r(c-a), dLo=r(d-b); const x=Math.sin(dLa/2)**2 + Math.cos(r(a))*Math.cos(r(c))*Math.sin(dLo/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
-function fileToDataURL(file){
+function fileToDataURL(file,maxSize,quality){
   // Comprime a foto no aparelho (celular gera foto de vários MB; duas fotos
   // no cadastro estouravam o limite de envio e a conexão caía).
   return new Promise((resolve) => {
@@ -94,14 +95,14 @@ function fileToDataURL(file){
       const img = new Image();
       img.onload = () => {
         try {
-          const max = 1280;
+          const max = maxSize || 1280;
           const scale = Math.min(1, max / Math.max(img.width, img.height));
           const canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(img.width * scale));
           canvas.height = Math.max(1, Math.round(img.height * scale));
           canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
           URL.revokeObjectURL(url);
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
+          resolve(canvas.toDataURL('image/jpeg', quality || 0.82));
         } catch (e) { URL.revokeObjectURL(url); fallback(); }
       };
       img.onerror = () => { URL.revokeObjectURL(url); fallback(); };
@@ -117,16 +118,101 @@ function readFileDataURL(file){
     r.readAsDataURL(file);
   });
 }
-async function documentFileToDataURL(file){
-  if (!file || !file.size) throw new Error('Escolha o arquivo do atestado de bons antecedentes.');
+async function documentFileToDataURL(file,label){
+  const docLabel = label || 'atestado de bons antecedentes';
+  if (!file || !file.size) throw new Error('Escolha o arquivo do ' + docLabel + '.');
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
   if (isPdf) {
-    if (file.size > 10 * 1024 * 1024) throw new Error('O PDF do atestado é muito grande. Envie um PDF de até 10 MB ou uma foto legível.');
+    if (file.size > 10 * 1024 * 1024) throw new Error('O PDF do ' + docLabel + ' é muito grande. Envie um PDF de até 10 MB ou uma foto legível.');
     return readFileDataURL(file);
   }
-  if ((file.type || '').startsWith('image/')) return fileToDataURL(file);
-  throw new Error('Envie o atestado de bons antecedentes em foto ou PDF.');
+  if ((file.type || '').startsWith('image/')) return fileToDataURL(file, 2200, 0.9);
+  throw new Error('Envie o ' + docLabel + ' em foto legível ou PDF.');
 }
+function liveSelfieHtml(context,title){
+  const saved = context==='account' ? A.accountSelfie : A.registrationSelfie;
+  return `<div class="live-selfie" id="live-selfie-${context}">
+    <label>${esc(title||'Foto do rosto ao vivo')} <span class="pill red">obrigatória</span></label>
+    <p class="small muted">📸 Tire agora pela câmera do app. <b>Não aceita foto da galeria.</b> Fique de frente, com boa luz e o rosto inteiro dentro da moldura.</p>
+    <div class="live-selfie-frame">
+      <video id="live-video-${context}" autoplay playsinline muted class="hidden"></video>
+      <img id="live-preview-${context}" class="${saved?'':'hidden'}" ${saved?`src="${esc(saved.dataUrl)}"`:''} alt="Foto do rosto tirada agora">
+      <div id="live-empty-${context}" class="${saved?'hidden':''}">👤<br><span>Abra a câmera e tire sua foto agora</span></div>
+      <div class="live-selfie-oval"></div>
+    </div>
+    <p class="small" id="live-status-${context}">${saved?'✅ Foto tirada ao vivo. Se não ficou boa, tire outra.':'A câmera ainda não foi aberta.'}</p>
+    <div class="row" style="flex-wrap:wrap">
+      <button type="button" class="btn btn-blue btn-sm" onclick="A.startLiveSelfie('${context}')">📷 Abrir câmera</button>
+      <button type="button" class="btn btn-green btn-sm hidden" id="live-capture-${context}" onclick="A.captureLiveSelfie('${context}')">Tirar foto agora</button>
+      <button type="button" class="btn btn-ghost btn-sm ${saved?'':'hidden'}" id="live-redo-${context}" onclick="A.startLiveSelfie('${context}')">Tirar outra</button>
+    </div>
+  </div>`;
+}
+function stopLiveSelfie(context){
+  const stream=A.liveSelfieStreams[context];
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); delete A.liveSelfieStreams[context]; }
+}
+A.startLiveSelfie = async function(context){
+  const status=document.getElementById('live-status-'+context);
+  const setStatus=(txt)=>{ if(status) status.textContent=txt; };
+  try{
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Este aparelho/navegador não abriu a câmera. Abra o CuidaGo no Chrome/Safari atualizado e permita a câmera.');
+    setStatus('Abrindo a câmera… permita o uso da câmera quando o celular perguntar.');
+    const session=await api('POST','/identity/capture-session',{});
+    A.liveSelfieSessions[context]=session;
+    stopLiveSelfie(context);
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:960},height:{ideal:1200}},audio:false});
+    A.liveSelfieStreams[context]=stream;
+    const video=document.getElementById('live-video-'+context);
+    const preview=document.getElementById('live-preview-'+context);
+    const empty=document.getElementById('live-empty-'+context);
+    const capture=document.getElementById('live-capture-'+context);
+    if(!video) throw new Error('Tela da câmera não encontrada. Recarregue e tente de novo.');
+    video.srcObject=stream; video.classList.remove('hidden');
+    if(preview) preview.classList.add('hidden');
+    if(empty) empty.classList.add('hidden');
+    if(capture) capture.classList.remove('hidden');
+    await video.play().catch(()=>{});
+    setStatus('Olhe para a câmera, rosto inteiro na moldura, e toque em “Tirar foto agora”.');
+  }catch(e){ setStatus('⚠️ '+(e.message||'Não foi possível abrir a câmera. Permita a câmera e tente de novo.')); }
+};
+A.captureLiveSelfie = async function(context){
+  const video=document.getElementById('live-video-'+context);
+  const status=document.getElementById('live-status-'+context);
+  const setStatus=(txt)=>{ if(status) status.textContent=txt; };
+  try{
+    if(!video || !video.videoWidth) throw new Error('Abra a câmera primeiro.');
+    let faceDetected=null;
+    if('FaceDetector' in window){
+      try{
+        const detector=new window.FaceDetector({fastMode:true,maxDetectedFaces:3});
+        const faces=await detector.detect(video);
+        faceDetected=faces.length===1 && faces[0].boundingBox.width>=video.videoWidth*0.16;
+        if(!faceDetected) throw new Error('Não reconheci um rosto só, de frente e perto. Centralize seu rosto na moldura e tire de novo.');
+      }catch(e){ if(/Não reconheci/.test(e.message)) throw e; faceDetected=null; }
+    }
+    const targetW=720,targetH=900,srcRatio=video.videoWidth/video.videoHeight,targetRatio=targetW/targetH;
+    let sw=video.videoWidth,sh=video.videoHeight,sx=0,sy=0;
+    if(srcRatio>targetRatio){ sw=Math.round(sh*targetRatio); sx=Math.round((video.videoWidth-sw)/2); }
+    else { sh=Math.round(sw/targetRatio); sy=Math.round((video.videoHeight-sh)/2); }
+    const canvas=document.createElement('canvas'); canvas.width=targetW; canvas.height=targetH;
+    const ctx=canvas.getContext('2d'); ctx.translate(targetW,0); ctx.scale(-1,1);
+    ctx.drawImage(video,sx,sy,sw,sh,0,0,targetW,targetH);
+    const dataUrl=canvas.toDataURL('image/jpeg',0.88);
+    const session=A.liveSelfieSessions[context]||{};
+    const saved={dataUrl,identityCapture:{nonce:session.nonce,capturedAt:Date.now(),faceDetected}};
+    if(context==='account') A.accountSelfie=saved; else A.registrationSelfie=saved;
+    stopLiveSelfie(context);
+    const preview=document.getElementById('live-preview-'+context);
+    const capture=document.getElementById('live-capture-'+context);
+    const redo=document.getElementById('live-redo-'+context);
+    video.classList.add('hidden');
+    if(preview){ preview.src=dataUrl; preview.classList.remove('hidden'); }
+    if(capture) capture.classList.add('hidden');
+    if(redo) redo.classList.remove('hidden');
+    setStatus('✅ Foto tirada ao vivo agora. Confira se é você, de frente e nítida.');
+  }catch(e){ setStatus('⚠️ '+(e.message||'Não consegui tirar a foto. Tente de novo.')); }
+};
 function openDataUrlFile(dataUrl, name){
   try {
     const m = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
@@ -310,7 +396,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
-A.goRole = function(role){ A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
+A.goRole = function(role){ stopLiveSelfie('registration'); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
 };
 A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
@@ -697,9 +783,7 @@ function viewAuth(){
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
       <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
-      <label>Foto do rosto <span class="pill red">obrigatória</span></label>
-      <input name="photo" type="file" accept="image/*" required>
-      <p class="small muted">Foto do seu rosto para identificação. Sem ela o cadastro não finaliza.</p>
+      ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='caregiver' ? `
       <label>Há quanto tempo você cuida de idosos?</label>
       <select name="experienceYears" required>
@@ -710,10 +794,10 @@ function viewAuth(){
       </select>
       <label>Foto do certificado de cuidador(a) <span class="pill red">obrigatória</span></label>
       <input name="certPhoto" type="file" accept="image/*" required>
-      <p class="small muted">Envie uma foto legível do seu certificado. Sem ela o cadastro não é concluído. Não pedimos data de validade do certificado.</p>
+      <p class="small muted">Envie a foto inteira e legível do seu certificado. O app confere na hora se é certificado de cuidador(a) e se está no seu nome; foto errada bloqueia o cadastro. Não pedimos data de validade.</p>
       <label>Atestado de bons antecedentes <span class="pill red">obrigatório</span></label>
       <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
-      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. Sem ele o cadastro não é concluído. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>.</p>
+      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. O app confere na hora se é atestado de antecedentes e se está no seu nome/CPF; documento errado bloqueia o cadastro. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>.</p>
       <span></span>`
       : role==='transport' ? `
       <label>Você vai trabalhar com o quê? <span class="pill red">selecione</span></label>
@@ -721,6 +805,9 @@ function viewAuth(){
       <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="vehicleCar" style="width:auto"> <span>🚗 Carro — idoso, cuidador e pacote grande</span></label>
       <p class="small muted">Pode selecionar os dois, se tiver os documentos dos dois veículos.</p>
       <label>Número da CNH</label><input name="cnh" required placeholder="CNH da categoria do seu veículo">
+      <label>Foto da CNH <span class="pill red">obrigatória</span></label>
+      <input name="cnhPhoto" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">Foto inteira e legível da sua CNH. O app confere na hora se é CNH e se nome/CPF/número conferem; foto errada bloqueia o cadastro.</p>
       <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
       <label>Placa da moto (se selecionou moto)</label><input name="motoPlate" placeholder="ABC1D23">
       <label>Foto da moto (se selecionou moto)</label><input name="motoPhoto" type="file" accept="image/*">
@@ -728,7 +815,7 @@ function viewAuth(){
       <label>Placa do carro (se selecionou carro)</label><input name="carPlate" placeholder="ABC1D23">
       <label>Atestado de bons antecedentes <span class="pill red">obrigatório</span></label>
       <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
-      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. Sem ele o cadastro de motorista/motoqueiro não é concluído e não fica online. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p>
+      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. O app confere na hora se é atestado de antecedentes e se está no seu nome/CPF; documento errado bloqueia o cadastro e não fica online. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p>
       <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, incluindo o atestado, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
@@ -737,11 +824,13 @@ function viewAuth(){
       <label>Rua da loja / farmácia</label><input name="phStreet" required placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="phNumber"></div><div><label>Bairro</label><input name="phNeighborhood"></div></div>
       <label>Cidade</label><input name="phCity" required placeholder="Cidade">
-      <p class="small muted">Sua loja/farmácia passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
+      <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
+      <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua loja/farmácia ainda passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
       : `
       <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*" required>
-      <p class="small muted">Envie uma foto legível do seu documento com foto.</p>`}
+      <p class="small muted">Envie a foto inteira e legível do seu RG ou CNH. O app confere na hora se é RG/CNH e se está no seu nome/CPF; foto errada bloqueia o cadastro.</p>`}
       <div class="card"><h3>Termos de Uso do CuidaGo ${A.termsVersion?'· versão '+esc(A.termsVersion):''}</h3>
       <details><summary style="cursor:pointer;color:#1e50c8;font-weight:600">Ler os termos</summary>
       <div class="terms-box" id="terms-box" style="margin-top:8px;white-space:pre-wrap">${esc(A.termsText||'Carregando termos…')}</div></details>
@@ -762,7 +851,7 @@ function termsSummary(role){
 async function loadTerms(role){
   try { const d = await api('GET','/terms?role='+encodeURIComponent(role||'family')); A.termsText=d.text; A.termsVersion=d.version; A.termsRole=d.role; } catch(e){}
 }
-A.setAuthMode = function(m){ A.authMode=m; if(m==='register'){ A.termsText=''; loadTerms(A.authRole).then(()=>render()); } A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
+A.setAuthMode = function(m){ stopLiveSelfie('registration'); A.authMode=m; if(m==='register'){ A.termsText=''; loadTerms(A.authRole).then(()=>render()); } A.err=''; A.msg=''; render(); if(m==='managerForgot'){ window.scrollTo(0,0); refreshPayStatus().then(()=>{ if(A.screen==='auth'&&A.authRole==='manager') render(); }); } };
 A.refreshManagerRecovery = async function(){ A.err=''; A.msg='Conferindo no servidor…'; render(); window.scrollTo(0,0); const s = await refreshPayStatus(); A.msg = s && s.managerRecoveryConfigured ? 'Recuperação ativada. Agora preencha o formulário abaixo.' : ''; if(!s || !s.managerRecoveryConfigured) A.err='Ainda não apareceu como ativada. Confira se salvou a variável MANAGER_RECOVERY_SECRET no serviço cuidago e espere o Render reiniciar.'; render(); window.scrollTo(0,0); };
 async function afterLogin(data){
   saveToken(data.token);
@@ -786,17 +875,19 @@ A.submitRegister = async function(ev){
   const f = new FormData(ev.target);
   const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
   try {
-    const face = f.get('photo');
-    if (!face || !face.size) throw new Error('A foto do rosto é obrigatória para concluir o cadastro.');
+    if (!A.registrationSelfie || !A.registrationSelfie.dataUrl) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
     if (!body.termsAccepted) throw new Error('É obrigatório ler e aceitar os Termos de Uso.');
-    body.photo = await fileToDataURL(face);
+    body.photo = A.registrationSelfie.dataUrl;
+    body.identityCapture = A.registrationSelfie.identityCapture;
+    const submitBtn = ev.target.querySelector('button[type="submit"]');
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '🔎 Conferindo rosto e documentos…'; }
     if (A.authRole === 'caregiver') {
       const cert = f.get('certPhoto');
       if (!cert || !cert.size) throw new Error('Envie a foto do seu certificado para concluir o cadastro.');
-      body.certPhoto = await fileToDataURL(cert);
+      body.certPhoto = await documentFileToDataURL(cert,'certificado de cuidador(a)');
       const backgroundCheck = f.get('backgroundCheck');
       if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
-      body.backgroundCheck = await documentFileToDataURL(backgroundCheck);
+      body.backgroundCheck = await documentFileToDataURL(backgroundCheck,'atestado de bons antecedentes');
       body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
       body.experienceYears = Number(f.get('experienceYears'));
     } else if (A.authRole === 'transport') {
@@ -808,19 +899,27 @@ A.submitRegister = async function(ev){
       if (body.vehicleTypes.includes('car') && (!String(body.carPlate||'').trim() || !String(body.vehicle||'').trim())) throw new Error('Informe o veículo (modelo/cor) e a placa do carro.');
       const backgroundCheck = f.get('backgroundCheck');
       if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
-      body.backgroundCheck = await documentFileToDataURL(backgroundCheck);
+      body.backgroundCheck = await documentFileToDataURL(backgroundCheck,'atestado de bons antecedentes');
       body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
+      const cnhPhoto = f.get('cnhPhoto');
+      if (!cnhPhoto || !cnhPhoto.size) throw new Error('Envie a foto da sua CNH para concluir o cadastro.');
+      body.cnhPhoto = await documentFileToDataURL(cnhPhoto,'CNH');
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
     } else if (A.authRole === 'pharmacy') {
       body.pharmacyName = f.get('pharmacyName'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
       body.pharmacyAddress = { street:f.get('phStreet'), number:f.get('phNumber'), neighborhood:f.get('phNeighborhood'), city:f.get('phCity') };
+      const cnpjDocument = f.get('cnpjDocument');
+      if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
+      body.cnpjDocument = await documentFileToDataURL(cnpjDocument,'comprovante do CNPJ ou alvará');
+      body.cnpjDocumentName = cnpjDocument.name || 'cnpj';
     } else {
       const doc = f.get('docPhoto');
       if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
-      body.docPhoto = await fileToDataURL(doc);
+      body.docPhoto = await documentFileToDataURL(doc,'RG ou CNH');
     }
     const data = await api('POST','/auth/register', body);
+    A.registrationSelfie = null;
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
     if (A.authRole==='transport') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber corridas.';
@@ -830,6 +929,8 @@ A.submitRegister = async function(ev){
     // preenchido nem as fotos escolhidas.
     A.err = e.message || 'Não foi possível concluir o cadastro. Confira os dados e tente de novo.';
     const form = document.getElementById('reg-form');
+    const btn = form && form.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = false; btn.textContent = 'Criar conta'; }
     if (form) {
       let box = document.getElementById('reg-err');
       if (!box) { box = document.createElement('div'); box.id = 'reg-err'; box.className = 'err'; form.prepend(box); }
@@ -2034,11 +2135,30 @@ function viewWalletGeneric(title){
     <p class="small muted">${e.status==='pending'?'⏳ a receber':e.status==='available'?'✅ disponível':esc(e.status||'')}${payMethodEntryLabel(e)}${e.payoutError?' · '+esc(e.payoutError):''}</p></div>`; });
   return h;
 }
+function accountPhotoCardHtml(){
+  return `<div class="card"><h3>Foto do rosto</h3>
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
+  ${liveSelfieHtml('account','Trocar foto do rosto ao vivo')}
+  <button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Salvar foto tirada agora</button></div>`;
+}
+function accountDocumentCardHtml(){
+  if (['courier','driver'].includes(A.user.role)) return `<div class="card"><h3>🪪 CNH</h3>
+    <p class="small muted">Troque só se precisar. O app confere se é CNH e se nome/CPF/número conferem.</p>
+    <label>Foto/PDF da CNH</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-cnh">
+    <button class="btn btn-blue btn-sm" onclick="A.uploadAccountDocument('cnh','acc-cnh','CNH')">Enviar e conferir CNH</button></div>`;
+  if (A.user.role==='pharmacy') return `<div class="card"><h3>🏪 CNPJ/alvará</h3>
+    <p class="small muted">Troque só se precisar. O app confere se o documento é do CNPJ cadastrado.</p>
+    <label>Foto/PDF do comprovante do CNPJ ou alvará</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-cnpj">
+    <button class="btn btn-blue btn-sm" onclick="A.uploadAccountDocument('cnpj','acc-cnpj','comprovante do CNPJ ou alvará')">Enviar e conferir CNPJ</button></div>`;
+  return '';
+}
 function viewAccountGeneric(title, extra){
   return `<h1>Minha conta — ${esc(title)}</h1>${banner()}
   <div class="card"><div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
   <div class="kv"><span>Telefone</span><b>${esc(A.user.phone||'')}</b></div>${extra||''}</div>
+  ${accountPhotoCardHtml()}
+  ${accountDocumentCardHtml()}
   ${savedCardAccountHtml()}
   ${pushBannerHtml()}`;
 }
@@ -3039,12 +3159,11 @@ function viewMessagesList(){
 }
 function viewFamilyAccount(){
   let h = `<h1>Minha conta</h1>${banner()}${appCreditBalance()>0?`<div class="cert-banner ok">💰 <b>Crédito salvo no app: ${BRL(appCreditBalance())}</b><br>Ele abate automaticamente do próximo pagamento. Exemplo: total de R$ 200,00 − ${BRL(Math.min(200,appCreditBalance()))} de crédito = <b>${BRL(Math.max(0,200-appCreditBalance()))} no Pix/cartão</b>.</div>`:''}
-  <div class="card"><h3>Foto de perfil</h3>
-  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
-  <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
+  ${accountPhotoCardHtml()}
   <div class="card"><h3>Meus documentos</h3>
-  ${(A.user.documents||[]).map(d=>`<div class="kv"><span>${esc(d.type||'Documento')}</span><span>${esc(d.name||'')}</span></div>`).join('') || '<p class="muted small">Nenhum documento enviado além do cadastro.</p>'}
-  <label>Enviar outro documento</label><input type="file" accept="image/*" id="acc-doc"><button class="btn btn-blue btn-sm" onclick="A.uploadDoc()">Enviar documento</button></div>
+  ${(A.user.documents||[]).map(d=>`<div class="kv"><span>${esc(d.type||'Documento')}</span><span>${esc(d.name||'')} ${d.verification&&d.verification.status==='verified'?'✅ conferido':''}</span></div>`).join('') || '<p class="muted small">Nenhum documento enviado além do cadastro.</p>'}
+  <label>Trocar RG ou CNH (foto/PDF legível)</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-doc"><button class="btn btn-blue btn-sm" onclick="A.uploadDoc()">Enviar e conferir RG/CNH</button>
+  <p class="small muted">O app confere se é RG/CNH e se está no seu nome/CPF. Documento errado não entra.</p></div>
   ${savedCardAccountHtml()}
   <div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
@@ -3071,13 +3190,15 @@ A.saveElderProfile = async function(){
   catch(e){ A.err=e.message; render(); }
 };
 A.uploadPhoto = async function(){
-  const inp = $('#acc-photo'); if (!inp || !inp.files[0]) { A.err='Escolha uma foto.'; render(); return; }
-  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/photo',{photo:dataUrl}); A.user.photo = dataUrl; A.msg='Foto atualizada.'; render(); } catch(e){ A.err=e.message; render(); }
+  if (!A.accountSelfie || !A.accountSelfie.dataUrl) { A.err='Abra a câmera e tire a foto do rosto agora. Foto da galeria não é aceita.'; render(); return; }
+  try { const data=await api('POST','/me/photo',{photo:A.accountSelfie.dataUrl,identityCapture:A.accountSelfie.identityCapture}); A.user=data.user||A.user; A.accountSelfie=null; A.msg='Foto do rosto atualizada e conferida.'; render(); } catch(e){ A.err=e.message; render(); }
 };
-A.uploadDoc = async function(){
-  const inp = $('#acc-doc'); if (!inp || !inp.files[0]) { A.err='Escolha um documento.'; render(); return; }
-  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/documents',{type:'Documento', dataUrl, name: inp.files[0].name}); const me = await api('GET','/me'); A.user = me.user || me; A.msg='Documento enviado.'; render(); } catch(e){ A.err=e.message; render(); }
+A.uploadAccountDocument = async function(type,inputId,label){
+  const inp = document.getElementById(inputId);
+  if (!inp || !inp.files[0]) { A.err='Escolha o arquivo do ' + label + '.'; render(); return; }
+  try { const dataUrl = await documentFileToDataURL(inp.files[0],label); const data=await api('POST','/me/documents',{type, dataUrl, name: inp.files[0].name}); A.user=data.user||A.user; A.msg='Documento conferido e salvo.'; render(); } catch(e){ A.err=e.message; render(); }
 };
+A.uploadDoc = async function(){ return A.uploadAccountDocument('rg-cnh','acc-doc','RG ou CNH'); };
 
 /* ---------- caregiver views ---------- */
 function certBannerHtml(){
@@ -3304,10 +3425,8 @@ function viewCaregiverAccount(){
   <input type="file" accept="image/*,application/pdf,.pdf" id="acc-background-check">
   <button class="btn btn-blue btn-sm" onclick="A.uploadBackgroundCheck()">Enviar atestado</button>
   <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
-  h += `<div class="card"><h3>Foto de perfil</h3>
-  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
-  <input type="file" accept="image/*" id="acc-photo"><button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Enviar foto</button></div>
-  <div class="card"><h3>Meus dados</h3>
+  h += accountPhotoCardHtml();
+  h += `<div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
   <div class="kv"><span>Tempo de cuidador(a)</span><b>${A.user.experienceYears!=null ? A.user.experienceYears + ' ano(s)' : '—'}</b></div></div>`;
@@ -3326,7 +3445,7 @@ A.withdraw = async function(){
 };
 A.uploadCert = async function(){
   const inp = $('#acc-cert'); if (!inp || !inp.files[0]) { A.err='Escolha a foto do certificado.'; render(); return; }
-  try { const dataUrl = await fileToDataURL(inp.files[0]); await api('POST','/me/certificate',{photo:dataUrl}); A.user.certPhoto = dataUrl; A.certInfo = await api('GET','/caregiver/me'); A.msg='Novo certificado enviado para conferência.'; render(); } catch(e){ A.err=e.message; render(); }
+  try { const dataUrl = await documentFileToDataURL(inp.files[0],'certificado de cuidador(a)'); const data=await api('POST','/me/certificate',{photo:dataUrl}); A.user=data.user||A.user; A.certInfo = await api('GET','/caregiver/me'); A.msg='Certificado conferido e salvo.'; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.openOwnBackgroundCheck = function(){
   const bg = A.user && A.user.backgroundCheck;
@@ -3337,12 +3456,12 @@ A.uploadBackgroundCheck = async function(){
   if (!inp || !inp.files[0]) { A.err='Escolha a foto ou o PDF do atestado de bons antecedentes.'; render(); return; }
   try {
     const file = inp.files[0];
-    const dataUrl = await documentFileToDataURL(file);
+    const dataUrl = await documentFileToDataURL(file,'atestado de bons antecedentes');
     const data = await api('POST','/me/background-check',{dataUrl, name:file.name});
     A.user = data.user || A.user;
     if (A.user.role==='caregiver') A.certInfo = await api('GET','/caregiver/me');
     if (['courier','driver'].includes(A.user.role)) await reloadDelivery();
-    A.msg='Atestado de bons antecedentes enviado para a Gestora.';
+    A.msg='Atestado conferido e salvo.';
     render();
   } catch(e){ A.err=e.message; render(); }
 };
@@ -5135,6 +5254,15 @@ function docThumbHtml(label, dataUrl, openCall, missingText){
       : `<div class="doc-missing">${esc(missingText||'não enviado')}</div>`;
   return `<div class="doc-thumb">${visual}<div class="doc-label">${esc(label)}</div>${dataUrl&&openCall?`<button type="button" class="btn btn-ghost btn-sm" onclick="${openCall}">Abrir</button>`:''}</div>`;
 }
+function verificationPillsHtml(u){
+  const v=u.documentVerification||{}; const labels={certificate:'certificado',background:'atestado',identity:'RG/CNH',cnh:'CNH',cnpj:'CNPJ'};
+  const pills=[];
+  if(u.identityVerification&&u.identityVerification.status==='live-camera') pills.push('<span class="pill green">📸 rosto ao vivo</span>');
+  else if(u.photo) pills.push('<span class="pill amber">foto antiga/sem prova ao vivo</span>');
+  Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push('<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
+  return pills.length?'<div class="person-status">'+pills.join(' ')+'</div>':'';
+}
+function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }
 function viewManagerPeople(){
   const allPeople = A.manager.people || [];
   const people = allPeople.filter(managerPersonMatches);
@@ -5149,7 +5277,7 @@ function viewManagerPeople(){
     ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;
   h += `<div class="card"><h3 style="margin-top:0">📄 Documentos entram automático</h3>
-  <p class="small muted">Quando o(a) cuidador(a) envia certificado e atestado, ou o motorista/motoqueiro envia o atestado, já entra e pode receber pedidos/corridas — <b>não precisa você dar OK</b>. Confira os documentos aqui quando quiser; se algo estiver errado, peça renovação ou exclua a pessoa.</p></div>`;
+  <p class="small muted">Foto do rosto é tirada ao vivo pela câmera, sem galeria. Certificado, atestado, RG/CNH, CNH e CNPJ são conferidos pelo conteúdo na hora; documento errado/ilegível/de outra pessoa bloqueia. Quando passa, cuidador/motorista/motoqueiro já entra sem seu OK; confira aqui e bloqueie se algo estiver errado.</p></div>`;
   h += managerPersonFormHtml('caregiver');
   h += `<h2>Cuidadores(as) (${caregivers.length})</h2>`;
   if (!caregivers.length) h += `<div class="empty">Nenhum(a) cuidador(a) cadastrado(a) ainda.</div>`;
@@ -5169,6 +5297,7 @@ function viewManagerPeople(){
     <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div></div></div>
     <div class="person-status">${status}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
+    ${verificationPillsHtml(u)}
     <div class="doc-thumbs">
       ${docThumbHtml('Certificado', hasCert?u.certPhoto:null, `A.openManagerCertificate('${u.id}')`, 'sem certificado')}
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
@@ -5186,17 +5315,20 @@ function viewManagerPeople(){
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
   couriers.forEach(u=>{
     const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
+    const hasCnh = !!(u.cnhPhoto || managerDocumentOf(u,'cnh'));
     const blocked = !!(u.disabledAt || u.approvalStatus==='rejected');
     const status = blocked
       ? '<span class="pill red">🚫 Bloqueado — não fica online</span>'
-      : !hasBg
-        ? '<span class="pill amber">⏳ Pendente: falta atestado de bons antecedentes — não fica online nem aceita corrida</span>'
+      : (!hasBg || !hasCnh)
+        ? `<span class="pill amber">⏳ Pendente: falta ${[!hasCnh?'foto da CNH':null,!hasBg?'atestado de bons antecedentes':null].filter(Boolean).join(' e ')} — confira antes de liberar</span>`
         : `<span class="pill green">✅ Liberado${u.online?' e online':' (offline)'}</span>`;
     h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
     <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div></div></div>
     <div class="person-status">${status}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
+    ${verificationPillsHtml(u)}
     <div class="doc-thumbs">
+      ${docThumbHtml('CNH', u.cnhPhoto||(managerDocumentOf(u,'cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','cnh')`, 'sem CNH')}
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
       ${u.motoPhoto?docThumbHtml('Veículo', u.motoPhoto, `A.openManagerVehiclePhoto('${u.id}')`, ''):''}
     </div>
@@ -5213,6 +5345,8 @@ function viewManagerPeople(){
     h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · CNPJ ${esc(u.cnpj||'—')}</div>
     <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'aprovada':u.approvalStatus==='rejected'?'recusada':'aguardando aprovação'}</span>
+    ${verificationPillsHtml(u)}
+    <div class="doc-thumbs">${docThumbHtml('CNPJ/alvará', (managerDocumentOf(u,'cnpj')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','cnpj')`, 'sem CNPJ')}</div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
@@ -5224,6 +5358,8 @@ function viewManagerPeople(){
   families.forEach(u=>{
     h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div>
+    ${verificationPillsHtml(u)}
+    <div class="doc-thumbs">${docThumbHtml('RG/CNH', (managerDocumentOf(u,'rg-cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','rg-cnh')`, 'sem documento')}</div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
@@ -5309,6 +5445,11 @@ A.openManagerBackgroundCheck = function(userId){
 A.openManagerCertificate = function(userId){
   const u = (A.manager.people || []).find(x => x.id === userId);
   if (u && u.certPhoto) openDataUrlFile(u.certPhoto, 'certificado-' + String(u.name||'cuidador').replace(/[^\w-]+/g,'-') + '.jpg');
+};
+A.openManagerDocument = function(userId,type){
+  const u = (A.manager.people || []).find(x => x.id === userId);
+  const d = managerDocumentOf(u,type);
+  if (d && d.dataUrl) openDataUrlFile(d.dataUrl, d.name || type);
 };
 A.openManagerVehiclePhoto = function(userId){
   const u = (A.manager.people || []).find(x => x.id === userId);
