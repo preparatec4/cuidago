@@ -238,3 +238,18 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 /* Gestora tipo Uber: painel central + busca de pessoas */
 .tabbar button{font-size:10px;padding-left:1px;padding-right:1px}.tabbar button .ic{font-size:18px}
 #people-search{font-size:17px}
+
+/* Gestora Pessoas: cartão compacto, foto e documentos em miniatura clara
+   (Bruno 2026-12-15 — nada de foto gigante nem fundo preto ocupando a tela) */
+.person-card{padding:12px}
+.person-head{display:flex;gap:10px;align-items:center}
+.person-head h3{margin:0;font-size:17px}
+.person-avatar{width:56px;height:56px;flex:none;border-radius:50%;object-fit:cover;background:#eef6ff;border:2px solid var(--line)}
+.person-avatar-fallback{display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--blue-dark);font-size:20px}
+.doc-thumbs{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+.doc-thumb{width:104px;text-align:center}
+.doc-thumb img{width:104px;height:78px;object-fit:contain;background:#f4f8ff;border:1px solid var(--line);border-radius:10px;display:block}
+.doc-thumb .doc-missing{width:104px;height:78px;display:flex;align-items:center;justify-content:center;background:#fff7ed;border:1.5px dashed #f0b26b;border-radius:10px;color:#9a5b13;font-size:12px;font-weight:700;padding:6px;box-sizing:border-box}
+.doc-thumb .doc-label{font-size:12px;font-weight:700;margin:5px 0 4px;color:var(--ink)}
+.doc-thumb .btn{width:100%;margin:0}
+.person-status{margin:8px 0 2px;font-size:13.5px}

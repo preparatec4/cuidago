@@ -4884,7 +4884,7 @@ function managerPersonMatches(u){
   if(q && ![u.name,u.email,u.phone,u.city,u.plate,u.cnpj,u.id].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
   if(A.peopleRoleFilter!=='all'&&u.role!==A.peopleRoleFilter)return false;
   const st=A.peopleStatusFilter;
-  if(st==='online'&&!u.online)return false;
+  if(st==='online'&&!(u.online&&!(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))))return false;
   if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
   if(st==='blocked'&&!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked'))return false;
   if(st==='recent'&&Date.now()-(u.createdAt||0)>7*86400000)return false;
@@ -4894,6 +4894,21 @@ function managerBlockButton(u){
   const blocked=!!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked');
   return blocked?`<button class="btn btn-green btn-sm" onclick="A.blockManagerPerson('${u.id}',false)">✅ Liberar</button>`
     :`<button class="btn btn-red btn-sm" onclick="A.blockManagerPerson('${u.id}',true)">🚫 Bloquear</button>`;
+}
+
+function personAvatarHtml(u){
+  if (u.photo) return `<img class="person-avatar" src="${esc(u.photo)}" alt="Foto de ${esc(u.name||'')}" loading="lazy">`;
+  const ini = String(u.name||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase() || '?';
+  return `<div class="person-avatar person-avatar-fallback" aria-hidden="true">${esc(ini)}</div>`;
+}
+function docThumbHtml(label, dataUrl, openCall, missingText){
+  const isImage = dataUrl && String(dataUrl).startsWith('data:image/');
+  const visual = isImage
+    ? `<img src="${esc(dataUrl)}" alt="${esc(label)}" loading="lazy">`
+    : dataUrl
+      ? `<div class="doc-missing" style="background:#f4f8ff;border-style:solid;border-color:var(--line);color:var(--blue-dark)">📄 PDF enviado</div>`
+      : `<div class="doc-missing">${esc(missingText||'não enviado')}</div>`;
+  return `<div class="doc-thumb">${visual}<div class="doc-label">${esc(label)}</div>${dataUrl&&openCall?`<button type="button" class="btn btn-ghost btn-sm" onclick="${openCall}">Abrir</button>`:''}</div>`;
 }
 function viewManagerPeople(){
   const allPeople = A.manager.people || [];
@@ -4916,20 +4931,27 @@ function viewManagerPeople(){
   caregivers.forEach(u=>{
     const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
     const hasCert = !!u.certPhoto;
-    const docPendente = !hasBg || !hasCert;
-    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
-    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div>
-    <span class="pill ${u.certReview==='blocked'?'red':u.certReview==='renewal'?'amber':'green'}">${u.certReview==='blocked'?'bloqueado':u.certReview==='renewal'?'renovação pedida':'liberado automático'}</span>
-    <span class="pill ${hasCert?'green':'red'}">${hasCert?'certificado enviado':'sem certificado'}</span>
-    <span class="pill ${hasBg?'green':'red'}">${hasBg?'atestado enviado':'sem atestado'}</span>
-    ${docPendente?'<span class="pill amber">pendente de documento</span>':''}
-    ${u.online?'<span class="pill green">online</span>':''}
-    ${hasCert?`<img class="preview" src="${esc(u.certPhoto)}" alt="Certificado de ${esc(u.name||'')}">`:''}
+    const missing = [!hasCert?'certificado':null, !hasBg?'atestado de bons antecedentes':null].filter(Boolean);
+    const blocked = !!(u.disabledAt || u.approvalStatus==='rejected' || u.certReview==='blocked');
+    const status = blocked
+      ? '<span class="pill red">🚫 Bloqueado(a) — não fica online</span>'
+      : missing.length
+        ? `<span class="pill amber">⏳ Pendente: falta ${esc(missing.join(' e '))} — não fica online nem aceita plantão</span>`
+        : u.certReview==='renewal'
+          ? `<span class="pill amber">✅ Liberado(a)${u.online?' e online':' (offline)'} · renovação do certificado pedida</span>`
+          : `<span class="pill green">✅ Liberado(a)${u.online?' e online':' (offline)'}</span>`;
+    h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
+    <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div></div></div>
+    <div class="person-status">${status}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
+    <div class="doc-thumbs">
+      ${docThumbHtml('Certificado', hasCert?u.certPhoto:null, `A.openManagerCertificate('${u.id}')`, 'sem certificado')}
+      ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
+    </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${hasBg?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
-    </div>${u.disabledAt?'<span class="pill red">desativado(a)</span>':''}${managerEditPersonHtml(u)}</div>`;
+    </div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -4938,18 +4960,25 @@ function viewManagerPeople(){
   <p class="small muted">Quem se cadastra em qualquer cidade aparece aqui <b>já liberado para trabalhar</b>, sem esperar seu OK. Se algo estiver errado, bloqueie, desative ou exclua.</p>`;
   if (!couriers.length) h += `<div class="empty">Nenhum motoqueiro cadastrado ainda.</div>`;
   couriers.forEach(u=>{
-    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
-    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div>
-    <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'liberado':u.approvalStatus==='rejected'?'bloqueado':'aguardando aprovação'}</span>
-    <span class="pill ${u.backgroundCheck&&u.backgroundCheck.dataUrl?'green':'red'}">${u.backgroundCheck&&u.backgroundCheck.dataUrl?'atestado enviado':'sem atestado'}</span>
-    ${!(u.backgroundCheck&&u.backgroundCheck.dataUrl)?'<span class="pill amber">pendente de documento — não fica online</span>':''}
-    ${u.online?'<span class="pill green">online</span>':''}
-    ${u.motoPhoto?`<img class="preview" src="${esc(u.motoPhoto)}" alt="Moto de ${esc(u.name||'')}">`:''}
+    const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
+    const blocked = !!(u.disabledAt || u.approvalStatus==='rejected');
+    const status = blocked
+      ? '<span class="pill red">🚫 Bloqueado — não fica online</span>'
+      : !hasBg
+        ? '<span class="pill amber">⏳ Pendente: falta atestado de bons antecedentes — não fica online nem aceita corrida</span>'
+        : `<span class="pill green">✅ Liberado${u.online?' e online':' (offline)'}</span>`;
+    h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
+    <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · placa ${esc(u.plate||'—')} · ${esc(u.city||'')}</div></div></div>
+    <div class="person-status">${status}${Date.now()-(u.createdAt||0)<86400000?' <span class="pill blue">novo hoje</span>':''}</div>
+    <div class="doc-thumbs">
+      ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
+      ${u.motoPhoto?docThumbHtml('Veículo', u.motoPhoto, `A.openManagerVehiclePhoto('${u.id}')`, ''):''}
+    </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${u.backgroundCheck&&u.backgroundCheck.dataUrl?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.openManagerBackgroundCheck('${u.id}')">Abrir atestado</button>`:''}
-    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
+    ${u.approvalStatus!=='approved'&&hasBg&&!blocked?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
-    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
   h += `<h2>💊 Empresas / farmácias parceiras (${pharmacyUsers.length})</h2>
@@ -5051,6 +5080,14 @@ A.openManagerBackgroundCheck = function(userId){
   const u = (A.manager.people || []).find(x => x.id === userId);
   const bg = u && u.backgroundCheck;
   if (bg && bg.dataUrl) openDataUrlFile(bg.dataUrl, bg.name);
+};
+A.openManagerCertificate = function(userId){
+  const u = (A.manager.people || []).find(x => x.id === userId);
+  if (u && u.certPhoto) openDataUrlFile(u.certPhoto, 'certificado-' + String(u.name||'cuidador').replace(/[^\w-]+/g,'-') + '.jpg');
+};
+A.openManagerVehiclePhoto = function(userId){
+  const u = (A.manager.people || []).find(x => x.id === userId);
+  if (u && u.motoPhoto) openDataUrlFile(u.motoPhoto, 'veiculo-' + String(u.name||'motorista').replace(/[^\w-]+/g,'-') + '.jpg');
 };
 
 /* ---------- Web Push: alerta fora do app ----------

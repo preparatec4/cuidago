@@ -177,6 +177,7 @@ function managerDashboardData() {
   const weekStart = dayStart - 6*dayMs;
   const monthStart = dayStart - 29*dayMs;
   const users = db.users.filter(x => !x.deletedAt && x.role !== 'manager');
+  users.forEach(refreshCertStatus);
   const byRole = {};
   for (const role of ['family','caregiver','courier','driver','pharmacy']) {
     const list = users.filter(x => x.role === role);
@@ -232,7 +233,7 @@ function pushNewOrder(order, onlyUserId) {
     && order.preferredUntil && Date.now() < order.preferredUntil
     && !(order.refusedBy || []).includes(order.preferredCaregiverId);
   const targets = db.users
-    .filter(u => u.role === 'caregiver' && u.online && !isBlocked(u)
+    .filter(u => u.role === 'caregiver' && u.online && caregiverCanWork(u)
       && !(order.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, order)
       && (!preferredActive || u.id === order.preferredCaregiverId) && (!onlyUserId || u.id === onlyUserId))
@@ -1433,6 +1434,7 @@ function noteManagerRecoveryFailure(key) {
 
 function sanitizeUser(u, includeBackgroundCheck = false) {
   if (!u) return null;
+  refreshCertStatus(u);
   const { passwordHash, salt, ...rest } = u;
   if (rest.asaas) { const { apiKey, ...asaasRest } = rest.asaas; rest.asaas = asaasRest; }
   // O atestado é documento sensível: o arquivo só vai para o próprio
@@ -1478,6 +1480,23 @@ function parseBackgroundCheck(dataUrl, name) {
 }
 
 function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroundCheck.dataUrl); }
+// Cuidador só trabalha com certificado E atestado (Bruno 2026-12-15, foto da
+// Gestora): pendente de documento não fica online, não recebe chamado e não
+// aceita plantão. Renovação dentro do prazo continua liberada.
+function caregiverDocumentError(u) {
+  if (!u || u.role !== 'caregiver') return null;
+  const missing = [];
+  if (!u.certPhoto) missing.push('certificado');
+  if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
+  return missing.length
+    ? 'Cadastro pendente de documento: falta ' + missing.join(' e ') + '. Envie na aba Conta para ficar online e aceitar plantões.'
+    : null;
+}
+function caregiverCanWork(u) {
+  return !!(u && u.role === 'caregiver' && !u.deletedAt && !u.disabledAt
+    && u.approvalStatus !== 'rejected' && u.certReview !== 'blocked'
+    && !caregiverDocumentError(u));
+}
 function transportBackgroundCheckError(u) {
   return ['courier','driver'].includes(u && u.role) && !hasBackgroundCheck(u)
     ? 'Envie o atestado de bons antecedentes na aba Conta para ficar online e receber corridas. Sem ele, o cadastro de motorista/motoqueiro não fica liberado para trabalhar.'
@@ -1516,9 +1535,11 @@ function refreshCertStatus(u) {
     u.approvalStatus = 'approved';
   }
   if (u && ['courier','driver'].includes(u.role) && !hasBackgroundCheck(u)) u.online = false;
+  if (u && u.role === 'caregiver' && (caregiverDocumentError(u) || u.certReview === 'blocked' || u.disabledAt || u.deletedAt || u.approvalStatus === 'rejected')) u.online = false;
   if (u && u.role === 'caregiver' && u.certReview === 'renewal'
       && u.renewalDeadline && Date.now() > u.renewalDeadline) {
     u.certReview = 'blocked';
+    u.online = false;
   }
   return u;
 }
@@ -2612,7 +2633,7 @@ function nearbyCaregivers(lat, lng) {
   const freshMs = 10 * 60 * 1000;
   const dists = [];
   for (const u of db.users) {
-    if (u.role !== 'caregiver' || u.deletedAt || !u.online || isBlocked(u)) continue;
+    if (u.role !== 'caregiver' || u.deletedAt || !u.online || !caregiverCanWork(u)) continue;
     const loc = u.lastLocation;
     if (!loc || loc.lat == null || loc.lng == null || !loc.at || Date.now() - loc.at > freshMs) continue;
     const d = haversineKm(lat, lng, loc.lat, loc.lng);
@@ -4225,6 +4246,10 @@ async function handleApi(req, res, pathname, body) {
     if (online && isBlocked(u)) {
       return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado para voltar a ficar online.');
     }
+    if (online && caregiverDocumentError(u)) {
+      u.online = false; await saveDb();
+      return sendErr(res, 403, caregiverDocumentError(u));
+    }
     u.online = online;
     // Fora de plantão e offline, a posição atual sai do monitoramento.
     if (!online && !activeOrderForCaregiver(u.id)) u.lastLocation = null;
@@ -4259,7 +4284,7 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, {
       certReview: u.certReview, renewalDeadline: u.renewalDeadline,
-      hasBackgroundCheck: !!(u.backgroundCheck && u.backgroundCheck.dataUrl),
+      hasBackgroundCheck: !!(u.backgroundCheck && u.backgroundCheck.dataUrl), documentPending: caregiverDocumentError(u), canWork: caregiverCanWork(u),
       hasLocation: !!(u.lastLocation && u.lastLocation.lat != null),
       locationAt: u.lastLocation ? u.lastLocation.at : null,
       daysLeft: daysLeft(u), online: u.online, blocked: isBlocked(u),
@@ -5964,6 +5989,7 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'GET' && pathname === '/api/orders/available') {
     const u = needRole(['caregiver']); if (!u) return;
+    if (caregiverDocumentError(u)) { u.online = false; await saveDb(); return sendErr(res, 403, caregiverDocumentError(u)); }
     if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
     if (expireOrders()) await saveDb();
@@ -6254,6 +6280,7 @@ async function handleApi(req, res, pathname, body) {
 
     if (method === 'POST' && action === 'accept') {
       const u = needRole(['caregiver']); if (!u) return;
+      if (caregiverDocumentError(u)) { u.online = false; await saveDb(); return sendErr(res, 403, caregiverDocumentError(u)); }
       if (!u.online) return sendErr(res, 403, 'fique online para aceitar pedidos');
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado.');
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
