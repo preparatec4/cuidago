@@ -321,11 +321,16 @@ function isStandaloneApp(){
 function isIosDevice(){ return /iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
 function installPromptEvent(){ return window.__cuidagoInstallPrompt || null; }
 function shouldShowInstallBanner(){
+  // Link normal e QR pedem a instalacao ao abrir. Quem ja abriu pelo icone
+  // (standalone) nunca ve; quem dispensou nao ve de novo nesta sessao.
+  // Logado ve so nas telas calmas (inicio/painel/tutorial/conta), nunca em
+  // pedido, pagamento, chat ou SOS.
   if (A.installDone || isStandaloneApp()) return false;
   if (A.installFromQr) return true;
   if (A.installDismissed) return false;
+  try { if (sessionStorage.getItem('cuidago_install_dismissed_session') === '1') return false; } catch(e){}
+  if (['order','chat'].includes(A.screen)) return false;
   if (!['role','auth'].includes(A.screen) && !['home','dashboard','tutorial','account'].includes(A.tab)) return false;
-  try { if (localStorage.getItem('cuidago_install_dismissed') === '1') return false; } catch(e){}
   return true;
 }
 function installButtonHtml(){
@@ -345,7 +350,7 @@ function installBannerHtml(){
     <button type="button" class="install-close" aria-label="Fechar aviso de instalação" onclick="A.dismissInstall()">×</button>
     <img src="/icon-192.png" alt="Ícone do CuidaGo" class="install-icon">
     <div class="install-copy">
-      <h2>${A.installFromQr ? 'Deixe o CuidaGo na sua tela' : 'Instale o CuidaGo'}</h2>
+      <h2>'Deixe o CuidaGo na sua tela'</h2>
       <p>${sub}</p>
       <button type="button" class="install-action" onclick="A.installApp()">📲 Instalar CuidaGo</button>
     </div>
@@ -397,7 +402,7 @@ A.installApp = async function(){
 };
 A.dismissInstall = function(){
   A.installDismissed = true; A.installFromQr = false; A.installHelpOpen = false;
-  try { localStorage.setItem('cuidago_install_dismissed','1'); } catch(e){}
+  try { sessionStorage.setItem('cuidago_install_dismissed_session','1'); localStorage.removeItem('cuidago_install_dismissed'); } catch(e){}
   render();
 };
 A.closeInstallHelp = function(){ A.installHelpOpen = false; render(); };
@@ -5291,7 +5296,7 @@ if ('serviceWorker' in navigator) {
 function handleDeepLink(){
   try {
     const params = new URLSearchParams(location.search);
-    if (params.get('instalar') === '1') { A.installFromQr = true; A.installDismissed = false; try { localStorage.removeItem('cuidago_install_dismissed'); } catch(e){} }
+    if (params.get('instalar') === '1') { A.installFromQr = true; A.installDismissed = false; try { sessionStorage.removeItem('cuidago_install_dismissed_session'); localStorage.removeItem('cuidago_install_dismissed'); } catch(e){} }
     const acomp = params.get('acomp');
     if (acomp) { A.pendingShareCode = acomp.trim().toUpperCase(); A.msg='Código de acompanhamento recebido: '+A.pendingShareCode+'. Entre como família e toque em Acompanhar.'; }
     const abrir = params.get('abrir');
