@@ -291,7 +291,7 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['monitoring','Mapa','◎'],['people','Pessoas','⚇'],['finances','Finanças','▤'],['prices','Preços','R$'],['alerts','Mensagens','✉'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
@@ -302,6 +302,10 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role!=='manager' && tab==='messages') Promise.all([
+      api('GET','/messages').then(v=>{ A.inbox=v||[]; }).catch(()=>{}),
+      api('GET','/alerts').then(v=>{ A.alerts=(v&&v.alerts)||v||[]; }).catch(()=>{})
+    ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); });
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
@@ -929,6 +933,7 @@ async function loadCommon(){
     job(api('GET','/delivery'), v => { A.delivery = v; });
     job(api('GET','/wallet'), v => { A.wallet = v; });
     job(api('GET','/messages'), v => { A.inbox = v; });
+    job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
   }
   if (A.user && A.user.role === 'manager') {
     // Pessoas/Finanças/Anúncios carregam só ao abrir a aba (são as respostas
@@ -964,6 +969,15 @@ async function pollOnce(){
   if (!A.user || !A.token) return;
   refreshSavedCard(false);
   try {
+    if (A.user.role !== 'manager' && A.screen === 'app' && A.tab === 'messages') {
+      const before = JSON.stringify((A.inbox||[]).map(m=>m.id));
+      const [inbox, alerts] = await Promise.all([
+        api('GET','/messages').catch(()=>A.inbox||[]),
+        api('GET','/alerts').catch(()=>A.alerts||[])
+      ]);
+      A.inbox = inbox || []; A.alerts = (alerts && alerts.alerts) || alerts || [];
+      if (JSON.stringify(A.inbox.map(m=>m.id)) !== before && !isEditing()) render();
+    }
     if (A.user.role === 'caregiver') {
       const avail = await api('GET','/orders/available');
       const prev = new Set(A.orders.map(o=>o.id));
@@ -3010,12 +3024,15 @@ function viewFamilyReports(){
 }
 function viewMessagesList(){
   let h = `<h1>Mensagens</h1>${banner()}<p class="small muted">Todas as conversas passam pelo app — não compartilhamos telefone de ninguém.</p>`;
-  const chats = A.mine.filter(o=>['accepted','arrived','in_progress','completed'].includes(o.status));
-  if (!chats.length && !A.inbox.length) return h + `<div class="empty">Nenhuma conversa ainda.</div>`;
+  const chats = (A.mine||[]).filter(o=>['accepted','arrived','in_progress','completed'].includes(o.status));
+  const broadcastIds = new Set((A.inbox||[]).map(m=>m.broadcastId).filter(Boolean));
+  const alertMessages = (A.alerts||[]).filter(a=>!broadcastIds.has(a.id)).map(a=>({id:'alert-'+a.id,broadcastId:a.id,kind:'manager_broadcast',title:a.title,text:a.message,createdAt:a.createdAt}));
+  const inbox = [...(A.inbox||[]), ...alertMessages].sort((a,b)=>b.createdAt-a.createdAt);
+  if (!chats.length && !inbox.length) return h + `<div class="empty">Nenhuma conversa ainda.</div>`;
   chats.forEach(o=>{ h += `<div class="order-card" style="cursor:pointer" onclick="A.openChat('${o.id}')"><h3>💬 Plantão ${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3><div class="meta">👵 ${esc(o.elder && o.elder.name||'')} · ${dt(o.createdAt)}</div><div class="small muted">Toque para abrir a conversa</div></div>`; });
-  if (A.inbox.length) {
+  if (inbox.length) {
     h += `<h2>Mensagens e avisos recebidos</h2>`;
-    A.inbox.slice(0,20).forEach(m=>{ h += `<div class="card"><span class="pill ${m.kind==='vital'?'blue':m.kind==='report'?'green':m.kind==='manager_broadcast'?'red':'grey'}">${m.kind==='manager_broadcast'?'Gestora':esc(m.kind||'chat')}</span>${m.title?`<h3>${esc(m.title)}</h3>`:''}<p>${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)}</div></div>`; });
+    inbox.slice(0,20).forEach(m=>{ h += `<div class="card"><span class="pill ${m.kind==='vital'?'blue':m.kind==='report'?'green':m.kind==='manager_broadcast'?'red':'grey'}">${m.kind==='manager_broadcast'?'Gestora':esc(m.kind||'chat')}</span>${m.title?`<h3>${esc(m.title)}</h3>`:''}<p>${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)}</div></div>`; });
   }
   return h;
 }

@@ -6,11 +6,11 @@
 // Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
 // versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
 // no cache (pedido/pagamento/SOS sempre frescos do servidor).
-const SHELL_CACHE = 'cuidago-shell-20261216-gestora-mensagens-1';
+const SHELL_CACHE = 'cuidago-shell-20261216-gestora-mensagens-2';
 const SHELL_URLS = [
   '/',
   '/index.html',
-  '/app.js?v=20261216-gestora-mensagens-1',
+  '/app.js?v=20261216-gestora-mensagens-2',
   '/style.css?v=20261215-instalar-tela-2',
   '/manifest.webmanifest',
   '/icon-192.png',
@@ -39,9 +39,12 @@ self.addEventListener('fetch', (e) => {
       if (res && res.ok) { try { await cache.put(req.mode === 'navigate' ? '/' : req, res.clone()); } catch (err) {} }
       return res;
     }).catch(() => null);
-    if (cached) { e.waitUntil(network); return cached; } // abre na hora, atualiza atrás
+    // Navegação e app.js: rede primeiro, para uma correção publicada aparecer
+    // já na próxima abertura (antes o celular abria a versão antiga do cache
+    // e só na abertura seguinte via a nova — Bruno não viu "Mensagens").
     const fresh = await network;
     if (fresh) return fresh;
+    if (cached) return cached;
     return (await cache.match('/')) || Response.error();
   })());
 });
