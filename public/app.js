@@ -16,8 +16,9 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, orders: [], monitoring: null, dashboard: null, notifications: [] },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [] },
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
+  messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
@@ -301,7 +302,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
-  if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; A.manager.messagePeople=v.people||[]; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role!=='manager' && tab==='messages') Promise.all([
       api('GET','/messages').then(v=>{ A.inbox=v||[]; }).catch(()=>{}),
       api('GET','/alerts').then(v=>{ A.alerts=(v&&v.alerts)||v||[]; }).catch(()=>{})
@@ -4953,16 +4954,65 @@ A.saveAds = async function(ev){
   } catch(e){ A.err=e.message; render(); }
   return false;
 };
+function messagePersonLabel(p){
+  if (!p) return '';
+  return (p.pharmacyName ? p.pharmacyName+' · ' : '') + (p.name || 'Sem nome');
+}
+function messagePersonMeta(p){
+  return [p.roleLabel, p.phone, p.email, p.city, p.online?'online':''].filter(Boolean).join(' · ');
+}
+function normalizeMessageSearch(v){
+  return String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+}
+A.setMessageTarget=function(v){ A.messageTarget=v; A.err=''; render(); };
+A.setMessagePersonSearch=function(v){
+  A.messagePersonSearch=v; render();
+  const el=document.getElementById('message-person-search');
+  if(el){ el.focus(); el.setSelectionRange(el.value.length,el.value.length); }
+};
+A.selectMessagePerson=function(id){
+  A.messagePersonId=id; A.err=''; render();
+  const el=document.getElementById('message-title'); if(el) el.focus();
+};
+A.clearMessagePerson=function(){ A.messagePersonId=''; A.messagePersonSearch=''; render(); const el=document.getElementById('message-person-search'); if(el) el.focus(); };
 function viewManagerAlerts(){
   const counts=A.manager.broadcastCounts||{};
-  const options=[['all','📣 Todos os cadastrados'],['caregiver','🧑‍⚕️ Cuidadores'],['moto','🛵 Motoqueiros'],['driver','🚗 Motoristas'],['pharmacy','🏪 Lojas/farmácias'],['family','👨‍👩‍👧 Famílias/clientes']];
-  let h = `<h1>Mensagens da Gestora</h1>${banner()}<p class="muted small">Escolha quem recebe. A mensagem fica na aba <b>Mensagens</b> da pessoa e também vai como notificação no celular de quem permitiu alertas.</p>
+  const people=A.manager.messagePeople||[];
+  const options=[['person','👤 Uma pessoa (individual)'],['all','📣 Todos os cadastrados'],['caregiver','🧑‍⚕️ Cuidadores'],['moto','🛵 Motoqueiros'],['driver','🚗 Motoristas'],['pharmacy','🏪 Lojas/farmácias'],['family','👨‍👩‍👧 Famílias/clientes']];
+  const selected=people.find(p=>p.id===A.messagePersonId);
+  let personHtml='';
+  if (A.messageTarget==='person') {
+    if (selected) {
+      personHtml=`<div class="card" style="border:2px solid var(--blue);margin:10px 0">
+        <div class="small muted">Vai receber individualmente:</div>
+        <h3 style="margin:4px 0">${esc(messagePersonLabel(selected))}</h3>
+        <div class="meta">${esc(messagePersonMeta(selected))}</div>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="A.clearMessagePerson()">Trocar pessoa</button>
+      </div>`;
+    } else {
+      const q=normalizeMessageSearch(A.messagePersonSearch);
+      const matches=people.filter(p=>{
+        if(!q) return true;
+        return normalizeMessageSearch([p.name,p.pharmacyName,p.email,p.phone,p.city,p.roleLabel].filter(Boolean).join(' ')).includes(q);
+      }).slice(0,30);
+      personHtml=`<label>Buscar pessoa cadastrada</label>
+      <input id="message-person-search" value="${esc(A.messagePersonSearch||'')}" oninput="A.setMessagePersonSearch(this.value)" placeholder="Digite nome, telefone, e-mail ou cidade" autocomplete="off">
+      <p class="small muted">Toque na pessoa certa para selecionar. ${people.length} pessoa(s) disponível(is).</p>
+      <div style="display:grid;gap:8px;margin:10px 0">
+      ${matches.length ? matches.map(p=>`<button class="btn btn-ghost" type="button" style="text-align:left;height:auto;padding:12px" onclick="A.selectMessagePerson('${p.id}')">
+        <b>${esc(messagePersonLabel(p))}</b><br><span class="small muted">${esc(messagePersonMeta(p))}</span>
+      </button>`).join('') : '<div class="empty">Nenhuma pessoa encontrada com essa busca.</div>'}
+      </div>`;
+    }
+  }
+  let h = `<h1>Mensagens da Gestora</h1>${banner()}<p class="muted small">Escolha uma pessoa ou um grupo. A mensagem fica na aba <b>Mensagens</b> de quem recebe e também vai como notificação no celular de quem permitiu alertas.</p>
   <form class="card" onsubmit="return A.sendAlert(event)">
-  <label>Enviar para</label><select name="target" required>${options.map(([v,l])=>`<option value="${v}">${l}${counts[v]!=null?' ('+counts[v]+')':''}</option>`).join('')}</select>
-  <p class="small muted">Quem cadastrou moto e carro recebe nos dois grupos; em “todos”, recebe uma vez só.</p>
-  <label>Título</label><input name="title" required maxlength="140" placeholder="Ex.: Atenção: novos plantões no fim de semana">
-  <label>Mensagem</label><textarea name="message" required maxlength="2000" placeholder="Escreva a mensagem…"></textarea>
-  <button class="btn btn-red" type="submit">Enviar mensagem</button></form><h2>Histórico de mensagens enviadas</h2>`;
+  <label>Enviar para</label><select name="target" required onchange="A.setMessageTarget(this.value)">${options.map(([v,l])=>`<option value="${v}" ${A.messageTarget===v?'selected':''}>${l}${counts[v]!=null?' ('+counts[v]+')':''}</option>`).join('')}</select>
+  ${personHtml}
+  <p class="small muted">Nos grupos, quem cadastrou moto e carro recebe nos dois; em “todos”, recebe uma vez só.</p>
+  <label>Título</label><input id="message-title" name="title" required maxlength="140" value="${esc(A.messageTitle||'')}" oninput="A.messageTitle=this.value" placeholder="Ex.: Atenção: novos plantões no fim de semana">
+  <label>Mensagem</label><textarea name="message" required maxlength="2000" oninput="A.messageBody=this.value" placeholder="Escreva a mensagem…">${esc(A.messageBody||'')}</textarea>
+  <button class="btn btn-red" type="submit" ${A.messageTarget==='person'&&!selected?'disabled':''}>${A.messageTarget==='person'?'Enviar para esta pessoa':'Enviar mensagem'}</button></form><h2>Histórico de mensagens enviadas</h2>`;
   const list=A.manager.alerts||[];
   h += list.length ? list.map(a=>`<div class="card"><b>${esc(a.title)}</b><p>${esc(a.message)}</p>
     <div class="small muted">${dt(a.createdAt)} · Para: <b>${esc(a.targetLabel||'Cuidadores')}</b>${a.recipientCount!=null?' · '+a.recipientCount+' pessoa(s)':''}${a.pushSent!=null?' · notificação entregue em '+a.pushSent+' aparelho(s)':''}</div></div>`).join('')
@@ -4972,10 +5022,13 @@ function viewManagerAlerts(){
 A.sendAlert = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target);
+  const target=f.get('target') || A.messageTarget;
+  if (target==='person' && !A.messagePersonId) { A.err='Busque e selecione a pessoa que vai receber a mensagem.'; render(); return false; }
   const btn=ev.target.querySelector('button[type="submit"]'); if(btn){btn.disabled=true;btn.textContent='Enviando…';}
-  try { const r=await api('POST','/manager/alerts',{target:f.get('target'),title:f.get('title'), message:f.get('message')});
-    A.manager.alerts=[r,...(A.manager.alerts||[])]; A.manager.broadcastCounts=r.counts||A.manager.broadcastCounts;
-    A.msg='Mensagem enviada para '+(r.recipientCount||0)+' pessoa(s). Notificação entregue em '+(r.pushSent||0)+' aparelho(s).'; render(); }
+  try { const r=await api('POST','/manager/alerts',{target,recipientId:target==='person'?A.messagePersonId:'',title:f.get('title'), message:f.get('message')});
+    A.manager.alerts=[r,...(A.manager.alerts||[])]; A.manager.broadcastCounts=r.counts||A.manager.broadcastCounts; A.manager.messagePeople=r.people||A.manager.messagePeople;
+    A.messageTitle=''; A.messageBody='';
+    A.msg=(target==='person' ? 'Mensagem individual enviada para '+(r.recipientName||'a pessoa selecionada')+'.' : 'Mensagem enviada para '+(r.recipientCount||0)+' pessoa(s).')+' Notificação entregue em '+(r.pushSent||0)+' aparelho(s).'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
 };

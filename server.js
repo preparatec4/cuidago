@@ -4286,6 +4286,34 @@ async function handleApi(req, res, pathname, body) {
   };
   const broadcastRecipients = target => db.users.filter(x => !x.deletedAt && !x.disabledAt && broadcastTargets[target].test(x));
   const broadcastCounts = () => Object.fromEntries(Object.keys(broadcastTargets).map(k => [k, broadcastRecipients(k).length]));
+  const messageRoleLabel = x => {
+    const vehicles = vehicleTypesOf(x);
+    if (x.role === 'caregiver') return 'Cuidador(a)';
+    if (x.role === 'family') return 'Família/cliente';
+    if (x.role === 'pharmacy') return 'Loja/farmácia';
+    if (vehicles.includes('moto') && vehicles.includes('car')) return 'Motorista e motoqueiro';
+    if (vehicles.includes('moto')) return 'Motoqueiro';
+    if (vehicles.includes('car')) return 'Motorista';
+    return 'Cadastrado(a)';
+  };
+  const messagePeople = () => db.users
+    .filter(x => x.role !== 'manager' && !x.deletedAt && !x.disabledAt)
+    .map(x => {
+      const pharmacy = x.role === 'pharmacy' ? pharmacyOf(x) : null;
+      return {
+        id: x.id,
+        name: x.name || '',
+        email: x.email || '',
+        phone: x.phone || '',
+        city: x.city || '',
+        role: x.role,
+        roleLabel: messageRoleLabel(x),
+        vehicleTypes: vehicleTypesOf(x),
+        pharmacyName: pharmacy ? (pharmacy.name || '') : '',
+        online: !!x.online,
+      };
+    })
+    .sort((a, b) => String(a.name).localeCompare(String(b.name), 'pt-BR'));
   if (method === 'GET' && pathname === '/api/alerts') {
     const u = needAuth(); if (!u) return;
     return sendJson(res, 200, (db.alerts || []).filter(a =>
@@ -4295,17 +4323,32 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'GET' && pathname === '/api/manager/alerts') {
     const u = needRole(['manager']); if (!u) return;
-    return sendJson(res, 200, { alerts: [...(db.alerts || [])].sort((a,b)=>b.createdAt-a.createdAt), counts: broadcastCounts() });
+    return sendJson(res, 200, { alerts: [...(db.alerts || [])].sort((a,b)=>b.createdAt-a.createdAt), counts: broadcastCounts(), people: messagePeople() });
   }
   if (method === 'POST' && pathname === '/api/manager/alerts') {
     const u = needRole(['manager']); if (!u) return;
     const title = String((body && body.title) || '').trim().slice(0, 140);
     const message = String((body && body.message) || '').trim().slice(0, 2000);
     const target = String((body && body.target) || 'all');
+    const recipientId = String((body && body.recipientId) || '').trim();
     if (!title || !message) return sendErr(res, 400, 'título e mensagem são obrigatórios');
-    if (!broadcastTargets[target]) return sendErr(res, 400, 'escolha para quem enviar');
-    const recipients = broadcastRecipients(target);
-    const alert = { id: nextId('al'), title, message, target, targetLabel: broadcastTargets[target].label,
+    if (target !== 'person' && !broadcastTargets[target]) return sendErr(res, 400, 'escolha para quem enviar');
+    let recipients;
+    let targetLabel;
+    let recipientName = '';
+    let recipientRoleLabel = '';
+    if (target === 'person') {
+      const person = db.users.find(x => x.id === recipientId && x.role !== 'manager' && !x.deletedAt && !x.disabledAt);
+      if (!person) return sendErr(res, 400, 'busque e selecione a pessoa que vai receber a mensagem');
+      recipients = [person];
+      recipientName = person.name || 'Pessoa cadastrada';
+      recipientRoleLabel = messageRoleLabel(person);
+      targetLabel = 'Individual: ' + recipientName + ' (' + recipientRoleLabel + ')';
+    } else {
+      recipients = broadcastRecipients(target);
+      targetLabel = broadcastTargets[target].label;
+    }
+    const alert = { id: nextId('al'), title, message, target, targetLabel, recipientName, recipientRoleLabel,
       recipientIds: recipients.map(x => x.id), recipientCount: recipients.length,
       pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: Date.now() };
     db.alerts.push(alert);
@@ -4319,7 +4362,7 @@ async function handleApi(req, res, pathname, body) {
     }, { urgency: 'high', ttl: 86400 });
     alert.pushSent = push.sent; alert.pushFailed = push.failed;
     await saveDb();
-    return sendJson(res, 201, { ...alert, counts: broadcastCounts() });
+    return sendJson(res, 201, { ...alert, counts: broadcastCounts(), people: messagePeople() });
   }
 
   // ---- Caregiver status ----------------------------------------------------
