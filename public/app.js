@@ -4681,7 +4681,7 @@ function managerExtrasHtml(){
   const delCfg = fin.deliveryConfig || {};
   const delEx = fin.deliveryExamples || [];
   h += `<form class="card" onsubmit="return A.saveDeliveryConfig(event)"><h3 style="margin-top:0">🛵 CuidaGo Entrega — motoqueiro e farmácias</h3>
-    <p class="small muted">Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b> — você aprova em <b>Pessoas</b>. Farmácia parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
+    <p class="small muted">Comissão inicial do transporte/entrega: <b>20% CuidaGo e 80% motorista/motoboy</b>, editável abaixo. Motoqueiro é quem se cadastrar, em <b>qualquer cidade</b>. Farmácia parceira também aprova em Pessoas. Sem mensalidade. Sua lojinha continua <b>sem comissão</b>.</p>
     <div class="row"><div><label>Comissão se a FARMÁCIA entrega (%)</label><input name="commissionOwnDeliveryPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionOwnDeliveryPct!=null?delCfg.commissionOwnDeliveryPct:10}"></div>
     <div><label>Comissão do produto se o CuidaGo entrega — moto ou carro (%)</label><input name="commissionMotoPct" type="number" step="0.01" min="0" max="90" value="${delCfg.commissionMotoPct!=null?delCfg.commissionMotoPct:18}"></div></div>
     <h3>Preço da corrida (encomenda e transporte do cuidador)</h3>
@@ -4689,7 +4689,7 @@ function managerExtrasHtml(){
     <div><label>Base (R$)</label><input name="baseFee" type="number" step="0.01" min="0" value="${delCfg.baseFee!=null?delCfg.baseFee:2}"></div>
     <div><label>Por km (R$)</label><input name="perKm" type="number" step="0.01" min="0" value="${delCfg.perKm!=null?delCfg.perKm:1.1}"></div></div>
     <div class="row"><div><label>Por minuto estimado (R$)</label><input name="perMinute" type="number" step="0.01" min="0" value="${delCfg.perMinute!=null?delCfg.perMinute:0.15}"></div>
-    <div><label>Sua comissão da corrida (%)</label><input name="errandPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.errandPlatformPct!=null?delCfg.errandPlatformPct:20}"></div>
+    <div><label>Sua comissão inicial da moto (%)</label><input name="errandPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.errandPlatformPct!=null?delCfg.errandPlatformPct:20}"></div>
     <div><label>Raio p/ motoqueiro ver corrida (km)</label><input name="acceptRadiusKm" type="number" min="1" max="200" value="${delCfg.acceptRadiusKm||25}"></div>
     <div><label>Alertar se ninguém aceitar em (minutos)</label><input name="courierAcceptAlertMinutes" type="number" min="1" max="180" value="${delCfg.courierAcceptAlertMinutes||10}"></div></div>
     <div class="row"><div><label>Ampliar raio a cada (minutos)</label><input name="courierRadiusExpandMinutes" type="number" min="1" max="120" value="${delCfg.courierRadiusExpandMinutes||5}"></div>
@@ -4704,7 +4704,7 @@ function managerExtrasHtml(){
     <div><label>Base carro (R$)</label><input name="carBaseFee" type="number" step="0.01" min="0" value="${delCfg.carBaseFee!=null?delCfg.carBaseFee:3}"></div>
     <div><label>Por km carro (R$)</label><input name="carPerKm" type="number" step="0.01" min="0" value="${delCfg.carPerKm!=null?delCfg.carPerKm:1.6}"></div></div>
     <div class="row"><div><label>Por minuto carro (R$)</label><input name="carPerMinute" type="number" step="0.01" min="0" value="${delCfg.carPerMinute!=null?delCfg.carPerMinute:0.25}"></div>
-    <div><label>Sua comissão do carro (%)</label><input name="carPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.carPlatformPct!=null?delCfg.carPlatformPct:20}"></div></div>
+    <div><label>Sua comissão inicial do carro (%)</label><input name="carPlatformPct" type="number" step="0.01" min="0" max="90" value="${delCfg.carPlatformPct!=null?delCfg.carPlatformPct:20}"></div></div>
     <h3>🕐 Espera do motorista no médico (ida + espera + volta)</h3>
     <p class="small muted">Benchmark: Uber paga espera por minuto após franquia curta (relatos R$ 0,67–1,02/min); motorista particular em BH cobra R$ 70–120/h. Padrão CuidaGo: só ida é uma corrida; ida+espera+volta é opcional, com tolerância grátis de 10 min + valor por minuto abaixo, comissão do carro sobre a espera também. Família escolhe a estimativa, vê o relógio e autoriza +1h pelo app.</p>
     <div class="row"><div><label>Tolerância grátis de espera (min)</label><input name="waitFreeMinutes" type="number" min="0" max="120" value="${delCfg.waitFreeMinutes!=null?delCfg.waitFreeMinutes:10}"></div>

@@ -1145,7 +1145,7 @@ function seedData() {
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
       delivery: { commissionOwnDeliveryPct: 10, commissionMotoPct: 18,
-        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true },
+        errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true },
     },
     ads: [], // anuncios sao gerados dos produtos proprios + escola opcional
     alerts: [],
@@ -1257,6 +1257,11 @@ function normalizeDb(parsed) {
   // salvar em Financas. Nao ativa nenhuma promocao.
   if (out.settings.delivery.carPricingUber99V1 !== true) {
     Object.assign(out.settings.delivery, { carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true });
+  }
+  // Bruno 2026-12-15: comissao inicial do transporte/entrega = 20% CuidaGo
+  // e 80% motorista/motoboy. Migra uma vez; depois a Gestora pode editar.
+  if (out.settings.delivery.transportCommission20V1 !== true) {
+    Object.assign(out.settings.delivery, { errandPlatformPct: 20, carPlatformPct: 20, transportCommission20V1: true });
   }
   for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications']) if (!Array.isArray(out[k])) out[k] = [];
   // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
@@ -4188,7 +4193,7 @@ async function handleApi(req, res, pathname, body) {
         acceptRadiusKm: Math.min(200, Math.max(1, Number(d.acceptRadiusKm) || cur.acceptRadiusKm)),
         carBaseFee: money(d.carBaseFee, cur.carBaseFee), carPerKm: money(d.carPerKm, cur.carPerKm),
         carPerMinute: money(d.carPerMinute, cur.carPerMinute), carMinFee: money(d.carMinFee, cur.carMinFee),
-        carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true,
+        carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true, transportCommission20V1: true,
         waitFreeMinutes: Math.min(120, Math.max(0, Number(d.waitFreeMinutes != null ? d.waitFreeMinutes : cur.waitFreeMinutes) || 0)),
         waitPerMinute: money(d.waitPerMinute, cur.waitPerMinute),
         waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)), waitToleranceV2: true,
@@ -5287,14 +5292,13 @@ async function handleApi(req, res, pathname, body) {
       commissionPct = fulfillment === 'pharmacy_own' ? cfg.commissionOwnDeliveryPct : cfg.commissionMotoPct;
       commissionAmount = round2(productSubtotal * commissionPct / 100);
       pharmacyAmount = round2(productSubtotal - commissionAmount + (fulfillment === 'pharmacy_own' ? deliveryFee : 0));
-      if (fulfillment === 'car') {
-        // Entrega de carro: comissao do produto segue a regra da farmacia
-        // (CuidaGo entrega = commissionMotoPct) e a corrida divide
-        // 20% Bruno / 80% motorista.
-        platformAmount = round2(deliveryFee * cfg.carPlatformPct / 100);
+      if (fulfillment === 'car' || fulfillment === 'moto') {
+        // Corrida de entrega (moto ou carro): comissao inicial 20% CuidaGo
+        // e 80% motoboy/motorista, editavel na Gestora. A comissao do
+        // produto da farmacia continua separada, acima.
+        const ridePct = fulfillment === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct;
+        platformAmount = round2(deliveryFee * ridePct / 100);
         courierAmount = round2(deliveryFee - platformAmount);
-      } else {
-        courierAmount = fulfillment === 'moto' ? deliveryFee : 0;
       }
     } else {
       platformAmount = round2(deliveryFee * (vehicleType === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct) / 100);
