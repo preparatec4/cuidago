@@ -16,7 +16,7 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], orders: [], monitoring: null, dashboard: null, notifications: [] },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, orders: [], monitoring: null, dashboard: null, notifications: [] },
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
@@ -286,12 +286,12 @@ function setTabbar(){
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
-    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
-    ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['monitoring','Mapa','◎'],['people','Pessoas','⚇'],['finances','Finanças','▤'],['prices','Preços','R$'],['alerts','Alertas','!'],['ads','Anúncios','▣']];
+    ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    : [['dashboard','Painel','▦'],['monitoring','Mapa','◎'],['people','Pessoas','⚇'],['finances','Finanças','▤'],['prices','Preços','R$'],['alerts','Mensagens','✉'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
@@ -301,6 +301,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
+  if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 A.logout = function(){ saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
@@ -910,6 +911,7 @@ async function loadCommon(){
     job(api('GET','/family/extras'), v => { A.extras = v; });
     job(api('GET','/shop'), v => { A.shop = v; });
     job(api('GET','/delivery'), v => { A.delivery = v; });
+    job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
   }
   if (A.user && A.user.role === 'caregiver') {
     job(api('GET','/caregiver/me'), v => { A.certInfo = v; });
@@ -1853,6 +1855,7 @@ function viewDeliveryCaregiver(){
   return h;
 }
 function viewCourier(){
+  if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='tutorial') return viewTutorialMotorista();
   const d = A.delivery || { available:[], myOrders:[], approvalStatus:'pending', online:false };
   const isDriver=A.user.role==='driver';
@@ -1919,6 +1922,7 @@ A.deliverOrder = async function(id){
   catch(e){ A.err=e.message; render(); }
 };
 function viewPharmacy(){
+  if (A.tab==='messages') return viewMessagesList();
   const d=A.delivery||{myPharmacy:null,products:[],pharmacyOrders:[],approvalStatus:'pending'};
   if (A.tab==='wallet') return viewWalletGeneric('Farmácia');
   if (A.tab==='account') return viewAccountGeneric('Farmácia', d.myPharmacy?`<div class="kv"><span>Loja</span><b>${esc(d.myPharmacy.name)}</b></div><div class="kv"><span>Endereço</span><b>${esc(addrText(d.myPharmacy.address))}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.myPharmacy.status)}</b></div>`:'');
@@ -3010,8 +3014,8 @@ function viewMessagesList(){
   if (!chats.length && !A.inbox.length) return h + `<div class="empty">Nenhuma conversa ainda.</div>`;
   chats.forEach(o=>{ h += `<div class="order-card" style="cursor:pointer" onclick="A.openChat('${o.id}')"><h3>💬 Plantão ${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3><div class="meta">👵 ${esc(o.elder && o.elder.name||'')} · ${dt(o.createdAt)}</div><div class="small muted">Toque para abrir a conversa</div></div>`; });
   if (A.inbox.length) {
-    h += `<h2>Relatórios e avisos recebidos</h2>`;
-    A.inbox.slice(0,20).forEach(m=>{ h += `<div class="card"><span class="pill ${m.kind==='vital'?'blue':m.kind==='report'?'green':'grey'}">${esc(m.kind||'chat')}</span><p>${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)}</div></div>`; });
+    h += `<h2>Mensagens e avisos recebidos</h2>`;
+    A.inbox.slice(0,20).forEach(m=>{ h += `<div class="card"><span class="pill ${m.kind==='vital'?'blue':m.kind==='report'?'green':m.kind==='manager_broadcast'?'red':'grey'}">${m.kind==='manager_broadcast'?'Gestora':esc(m.kind||'chat')}</span>${m.title?`<h3>${esc(m.title)}</h3>`:''}<p>${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)}</div></div>`; });
   }
   return h;
 }
@@ -3077,6 +3081,7 @@ function viewCaregiver(){
   if (A.tab==='shop') return viewShop();
   if (A.tab==='agenda') return viewCaregiverAgenda();
   if (A.tab==='prime') return viewPrime();
+  if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='reports') return viewCaregiverReports();
   if (A.tab==='account') return viewCaregiverAccount();
   return viewCaregiverHome();
@@ -4240,7 +4245,7 @@ function viewManagerDashboard(){
     <button class="btn btn-green btn-sm" onclick="A.goTab('people')">➕ Adicionar pessoa</button>
     <button class="btn btn-blue btn-sm" onclick="A.goTab('monitoring')">◎ Mapa ao vivo</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('finances')">▤ Finanças</button>
-    <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">! Alertas</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">✉ Mensagens</button>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
     <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
   const notes=d.notifications||[];
@@ -4932,17 +4937,28 @@ A.saveAds = async function(ev){
   return false;
 };
 function viewManagerAlerts(){
-  let h = `<h1>Alertas</h1>${banner()}<p class="muted small">O alerta vai para todos os(as) cuidadores(as) e aparece na Início deles.</p>
-  <form onsubmit="return A.sendAlert(event)">
-  <label>Título</label><input name="title" required placeholder="Ex.: Atenção: novos plantões no fim de semana">
-  <label>Mensagem</label><textarea name="message" required placeholder="Escreva a mensagem para os(as) cuidadores(as)…"></textarea>
-  <button class="btn btn-red" type="submit">Enviar alerta a todos os cuidadores</button></form>`;
+  const counts=A.manager.broadcastCounts||{};
+  const options=[['all','📣 Todos os cadastrados'],['caregiver','🧑‍⚕️ Cuidadores'],['moto','🛵 Motoqueiros'],['driver','🚗 Motoristas'],['pharmacy','🏪 Lojas/farmácias'],['family','👨‍👩‍👧 Famílias/clientes']];
+  let h = `<h1>Mensagens da Gestora</h1>${banner()}<p class="muted small">Escolha quem recebe. A mensagem fica na aba <b>Mensagens</b> da pessoa e também vai como notificação no celular de quem permitiu alertas.</p>
+  <form class="card" onsubmit="return A.sendAlert(event)">
+  <label>Enviar para</label><select name="target" required>${options.map(([v,l])=>`<option value="${v}">${l}${counts[v]!=null?' ('+counts[v]+')':''}</option>`).join('')}</select>
+  <p class="small muted">Quem cadastrou moto e carro recebe nos dois grupos; em “todos”, recebe uma vez só.</p>
+  <label>Título</label><input name="title" required maxlength="140" placeholder="Ex.: Atenção: novos plantões no fim de semana">
+  <label>Mensagem</label><textarea name="message" required maxlength="2000" placeholder="Escreva a mensagem…"></textarea>
+  <button class="btn btn-red" type="submit">Enviar mensagem</button></form><h2>Histórico de mensagens enviadas</h2>`;
+  const list=A.manager.alerts||[];
+  h += list.length ? list.map(a=>`<div class="card"><b>${esc(a.title)}</b><p>${esc(a.message)}</p>
+    <div class="small muted">${dt(a.createdAt)} · Para: <b>${esc(a.targetLabel||'Cuidadores')}</b>${a.recipientCount!=null?' · '+a.recipientCount+' pessoa(s)':''}${a.pushSent!=null?' · notificação entregue em '+a.pushSent+' aparelho(s)':''}</div></div>`).join('')
+    : '<div class="empty">Nenhuma mensagem enviada ainda.</div>';
   return h;
 }
 A.sendAlert = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { await api('POST','/manager/alerts',{title:f.get('title'), message:f.get('message')}); A.msg='Alerta enviado.'; render(); }
+  const btn=ev.target.querySelector('button[type="submit"]'); if(btn){btn.disabled=true;btn.textContent='Enviando…';}
+  try { const r=await api('POST','/manager/alerts',{target:f.get('target'),title:f.get('title'), message:f.get('message')});
+    A.manager.alerts=[r,...(A.manager.alerts||[])]; A.manager.broadcastCounts=r.counts||A.manager.broadcastCounts;
+    A.msg='Mensagem enviada para '+(r.recipientCount||0)+' pessoa(s). Notificação entregue em '+(r.pushSent||0)+' aparelho(s).'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
 };

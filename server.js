@@ -4276,25 +4276,50 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 200, { ads: publicAds(), config: db.settings.ads });
   }
+  const broadcastTargets = {
+    all: { label: 'Todos os cadastrados', test: x => x.role !== 'manager' },
+    caregiver: { label: 'Cuidadores', test: x => x.role === 'caregiver' },
+    moto: { label: 'Motoqueiros', test: x => vehicleTypesOf(x).includes('moto') },
+    driver: { label: 'Motoristas', test: x => vehicleTypesOf(x).includes('car') },
+    pharmacy: { label: 'Lojas/farmácias', test: x => x.role === 'pharmacy' },
+    family: { label: 'Famílias/clientes', test: x => x.role === 'family' },
+  };
+  const broadcastRecipients = target => db.users.filter(x => !x.deletedAt && !x.disabledAt && broadcastTargets[target].test(x));
+  const broadcastCounts = () => Object.fromEntries(Object.keys(broadcastTargets).map(k => [k, broadcastRecipients(k).length]));
   if (method === 'GET' && pathname === '/api/alerts') {
-    const u = needRole(['caregiver']); if (!u) return;
-    return sendJson(res, 200, db.alerts);
+    const u = needAuth(); if (!u) return;
+    return sendJson(res, 200, (db.alerts || []).filter(a =>
+      Array.isArray(a.recipientIds) ? a.recipientIds.includes(u.id)
+      : (!a.target || a.target === 'caregiver') && u.role === 'caregiver'
+    ).sort((a,b)=>b.createdAt-a.createdAt));
   }
   if (method === 'GET' && pathname === '/api/manager/alerts') {
     const u = needRole(['manager']); if (!u) return;
-    return sendJson(res, 200, db.alerts);
+    return sendJson(res, 200, { alerts: [...(db.alerts || [])].sort((a,b)=>b.createdAt-a.createdAt), counts: broadcastCounts() });
   }
   if (method === 'POST' && pathname === '/api/manager/alerts') {
     const u = needRole(['manager']); if (!u) return;
-    const { title, message } = body || {};
+    const title = String((body && body.title) || '').trim().slice(0, 140);
+    const message = String((body && body.message) || '').trim().slice(0, 2000);
+    const target = String((body && body.target) || 'all');
     if (!title || !message) return sendErr(res, 400, 'título e mensagem são obrigatórios');
-    const alert = { id: nextId('al'), title, message, createdAt: Date.now() };
+    if (!broadcastTargets[target]) return sendErr(res, 400, 'escolha para quem enviar');
+    const recipients = broadcastRecipients(target);
+    const alert = { id: nextId('al'), title, message, target, targetLabel: broadcastTargets[target].label,
+      recipientIds: recipients.map(x => x.id), recipientCount: recipients.length,
+      pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: Date.now() };
     db.alerts.push(alert);
+    for (const recipient of recipients) {
+      db.messages.push({ id: nextId('m'), orderId: null, toUserId: recipient.id, fromUserId: u.id, fromRole: 'manager',
+        title, text: message, kind: 'manager_broadcast', broadcastId: alert.id, createdAt: alert.createdAt });
+    }
     await saveDb();
-    sendPushToUsers(db.users.filter(x => x.role === 'caregiver' && !x.deletedAt).map(x => x.id), {
-      title: title, body: message, tag: 'alerta-' + alert.id, url: '/', kind: 'alert',
+    const push = await sendPushToUsers(alert.recipientIds, {
+      title, body: message, tag: 'alerta-' + alert.id, url: '/', kind: 'alert',
     }, { urgency: 'high', ttl: 86400 });
-    return sendJson(res, 201, alert);
+    alert.pushSent = push.sent; alert.pushFailed = push.failed;
+    await saveDb();
+    return sendJson(res, 201, { ...alert, counts: broadcastCounts() });
   }
 
   // ---- Caregiver status ----------------------------------------------------
