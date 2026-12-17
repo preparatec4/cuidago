@@ -5171,10 +5171,25 @@ function leadMessage(l){
 }
 function leadPhoneDigits(l){ const d=String(l.phone||'').replace(/\D/g,''); return d.length>=10 ? (d.startsWith('55')?d:'55'+d) : ''; }
 A.copyLeadMessage=async function(id){
-  const l=(A.manager.leads||[]).find(x=>x.id===id); if(!l)return;
+  const l=(A.leadResults||[]).find(x=>x.id===id)||(A.manager.leads||[]).find(x=>x.id===id); if(!l)return;
   if(!['aprovado','enviado','respondeu'].includes(l.status)){A.err='Aprove este lead antes de copiar/enviar a mensagem.';render();return;}
-  try{await navigator.clipboard.writeText(leadMessage(l));A.msg='Mensagem pronta copiada. Cole no WhatsApp, Instagram ou Threads da família.';A.err='';}
-  catch(e){A.msg=leadMessage(l);}
+  const text=leadMessage(l); let copied=false;
+  try{await navigator.clipboard.writeText(text);copied=true;}catch(e){}
+  if(!copied){try{const ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.focus();ta.select();copied=document.execCommand('copy');ta.remove();}catch(e){}}
+  if(copied){A.msg='✅ Mensagem pronta copiada. Agora abra o contato do card e cole a mensagem.';A.err='';}
+  else{A.msg='Não consegui copiar sozinho neste aparelho. Abra “Mensagem pronta” no card, segure o texto e copie.';A.err='';}
+  render();
+};
+A.deleteLead=async function(id){
+  const l=(A.leadResults||[]).find(x=>x.id===id)||(A.manager.leads||[]).find(x=>x.id===id);
+  const name=l?l.name:'este lead';
+  if(!confirm('Excluir '+name+' do Radar?\n\nEle sai da lista e não volta. Use quando o WhatsApp não abrir ou você não quiser este contato.'))return;
+  try{const r=await api('DELETE','/manager/leads/'+encodeURIComponent(id));
+    A.manager.leads=r.leads||(A.manager.leads||[]).filter(x=>x.id!==id);
+    if(A.leadResults)A.leadResults=A.leadResults.filter(x=>x.id!==id);
+    const all=A.manager.leads||[];A.manager.leadCounts={total:all.length,aguardando:all.filter(x=>['aguardando_aprovacao','confirmar'].includes(x.status)).length,aprovados:all.filter(x=>x.status==='aprovado').length,enviados:all.filter(x=>x.status==='enviado').length};
+    A.msg='🗑️ '+name+' foi excluído do Radar.';A.err='';}
+  catch(e){A.err=e.message;}
   render();
 };
 A.updateLeadStatus=async function(id,status){
@@ -5226,6 +5241,7 @@ function viewManagerRadar(){
       <label>E-mail público</label><input name="email" type="email" placeholder="email@...">
       <label>Sinal de que precisa de cuidador</label><textarea name="signal" required placeholder="Ex.: comentou que precisa de cuidadora para a mãe"></textarea>
       <label>Fonte</label><input name="source" placeholder="Ex.: comentário público">
+      <label>Link do post (Facebook/Instagram/Threads)</label><input name="sourceUrl" placeholder="https://...">
       <label>Observação</label><input name="notes" placeholder="Confirmar cidade/data">
       <button class="btn btn-green" type="submit">Adicionar ao radar</button>
     </form></details>
@@ -5239,6 +5255,10 @@ function viewManagerRadar(){
     const insta=String(l.instagram||'').replace(/^@/,'');
     const threads=String(l.threads||'').replace(/^@/,'');
     const sent=l.status==='enviado';
+    const fbPost=String(l.sourceUrl||'').includes('facebook.com')?l.sourceUrl:'';
+    const channel=digits?'WhatsApp':insta?'Instagram':threads?'Threads':l.email?'e-mail':fbPost?'post no Facebook (comentar ou chamar no Messenger)':'contato do card';
+    const howTo=sent?'':!approved?`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> 1) toque <b>✅ Aprovar para enviar</b> aqui embaixo; 2) toque <b>📋 Copiar mensagem</b>; 3) abra o <b>${channel}</b> e cole a mensagem. Sem aprovar, o botão de contato não aparece.</p>`
+      :`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> toque <b>📋 Copiar mensagem</b>, abra o <b>${channel}</b> e cole a mensagem.${fbPost&&!digits&&!insta&&!threads&&!l.email?' Este lead não tem telefone público: o caminho é o post dela no Facebook.':''} Se o WhatsApp não abrir, exclua o lead no botão 🗑️.</p>`;
     return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
       <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
       <div class="meta">${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
@@ -5246,6 +5266,7 @@ function viewManagerRadar(){
       ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
       <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,threads?'Threads @'+threads:'',l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
+      ${howTo}
       ${approved&&!sent?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
       ${!approved && l.status!=='nao_chamar'?`<button class="btn btn-green btn-sm" onclick="A.updateLeadStatus('${l.id}','aprovado')">✅ Aprovar para enviar</button>`:''}
@@ -5253,11 +5274,12 @@ function viewManagerRadar(){
       ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}${sent?'':'?text='+encodeURIComponent(leadMessage(l))}">${sent?'Ver conversa no WhatsApp':'Abrir WhatsApp'}</a>`:''}
       ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
       ${approved&&threads?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.threads.com/@${encodeURIComponent(threads)}">${sent?'Ver perfil no Threads':'Abrir perfil no Threads'}</a>`:''}
-      ${approved&&!digits&&!insta&&!threads&&l.sourceUrl?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(l.sourceUrl)}">Abrir post no Facebook</a>`:''}
+      ${approved&&fbPost?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(fbPost)}">Abrir post no Facebook</a>`:''}
       ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
       ${l.status==='aprovado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','enviado')">Marcar enviado</button>`:''}
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}
       ${l.status!=='nao_chamar'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','nao_chamar')">Não chamar</button>`:''}
+      <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteLead('${l.id}')">🗑️ Excluir lead</button>
       </div></div>`;
   }).join('') : '<div class="empty">Nenhuma família com essas características no Radar ainda. Tente outra cidade ou característica, ou adicione uma família encontrada.</div>';
   return h;

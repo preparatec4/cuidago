@@ -4998,7 +4998,7 @@ async function handleApi(req, res, pathname, body) {
     if (lead.instagram === '@') lead.instagram = '';
     if (lead.threads === '@') lead.threads = '';
     if (!lead.name) throw Object.assign(new Error('Informe o nome da família/pessoa.'), { statusCode:400 });
-    if (!lead.phone && !lead.email && !lead.instagram && !lead.threads) throw Object.assign(new Error('Informe um contato público: telefone, e-mail, Instagram ou Threads.'), { statusCode:400 });
+    if (!lead.phone && !lead.email && !lead.instagram && !lead.threads && !lead.sourceUrl) throw Object.assign(new Error('Informe um contato público: telefone, e-mail, Instagram, Threads ou o link do post (Facebook).'), { statusCode:400 });
     if (!lead.signal) throw Object.assign(new Error('Informe o sinal de que a família precisa de cuidador.'), { statusCode:400 });
     return lead;
   };
@@ -5061,6 +5061,14 @@ async function handleApi(req, res, pathname, body) {
     } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
   }
   const leadPatch = pathname.match(/^\/api\/manager\/leads\/([^/]+)$/);
+  if (method === 'DELETE' && leadPatch) {
+    const u = needRole(['manager']); if (!u) return;
+    const idx = (db.managerLeads || []).findIndex(x=>x.id===decodeURIComponent(leadPatch[1]));
+    if (idx < 0) return sendErr(res, 404, 'Lead não encontrado.');
+    const removed = db.managerLeads.splice(idx, 1)[0];
+    await saveDb();
+    return sendJson(res, 200, { ok:true, removedId: removed.id, leads: leadList() });
+  }
   if (method === 'PATCH' && leadPatch) {
     const u = needRole(['manager']); if (!u) return;
     const idx = (db.managerLeads || []).findIndex(x=>x.id===decodeURIComponent(leadPatch[1]));
