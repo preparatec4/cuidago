@@ -5195,7 +5195,7 @@ function viewManagerRadar(){
   const chip=(kind,value,label,selected)=>`<button type="button" class="radar-chip${selected?' sel':''}" aria-pressed="${selected?'true':'false'}" onclick="A.toggleRadarOption('${kind}','${value}')">${selected?'✓ ':''}${label}</button>`;
   const chips=(kind,options,selected)=>`<div class="radar-chips">${options.map(o=>chip(kind,o[0],o[1],(selected||['all']).includes(o[0]))).join('')}</div>`;
   let h=`<h1>◎ Radar de famílias</h1>${banner()}
-  <p class="muted small"><b>Só pessoas precisando de cuidador de idosos</b> em Belo Horizonte, Contagem e Betim. Sem curso, sem cuidadores e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
+  <p class="muted small"><b>Só pessoas precisando de cuidador de idosos</b> em Belo Horizonte, Contagem, Betim e Nova Lima. Sem curso, sem cuidadores e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
   <div class="monitor-stats">
     <div><b>${counts.total!=null?counts.total:all.length}</b><span>famílias no radar</span></div>
     <div><b>${counts.aguardando||0}</b><span>aguardando aprovação</span></div>
@@ -5206,7 +5206,7 @@ function viewManagerRadar(){
   <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias</h3>
     <p class="small"><b>1.</b> Aperte as opções que você quer — ou deixe em <b>Todas</b>.<br><b>2.</b> Aperte <b>Buscar</b>.<br><b>3.</b> As pessoas aparecem aqui no aplicativo.</p>
     <label>Cidade</label>
-    ${chips('city',[['all','Todas as cidades'],['Belo Horizonte','Belo Horizonte'],['Contagem','Contagem'],['Betim','Betim']],A.leadCitiesSel)}
+    ${chips('city',[['all','Todas as cidades'],['Belo Horizonte','Belo Horizonte'],['Contagem','Contagem'],['Betim','Betim'],['Nova Lima','Nova Lima']],A.leadCitiesSel)}
     <label>Precisa de cuidador para</label>
     ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']],A.leadNeedsSel)}
     <label>Contato disponível</label>
@@ -5218,7 +5218,7 @@ function viewManagerRadar(){
     <details style="margin-top:12px"><summary><b>➕ Adicionar família encontrada</b></summary>
     <form onsubmit="return A.addFamilyLead(event)" style="margin-top:10px">
       <label>Nome</label><input name="name" required placeholder="Nome da pessoa/família">
-      <div class="row"><div><label>Cidade</label><select name="city"><option>Contagem</option><option>Belo Horizonte</option><option>Betim</option></select></div>
+      <div class="row"><div><label>Cidade</label><select name="city"><option>Contagem</option><option>Belo Horizonte</option><option>Betim</option><option>Nova Lima</option></select></div>
       <div><label>Bairro</label><input name="neighborhood" placeholder="Bairro"></div></div>
       <label>Telefone/WhatsApp público</label><input name="phone" placeholder="31 9....">
       <label>Instagram público</label><input name="instagram" placeholder="@perfil">
@@ -5250,6 +5250,7 @@ function viewManagerRadar(){
       ${approved&&!sent?`<button class="btn btn-blue btn-sm" onclick="A.copyLeadMessage('${l.id}')">📋 Copiar mensagem</button>`:''}
       ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}${sent?'':'?text='+encodeURIComponent(leadMessage(l))}">${sent?'Ver conversa no WhatsApp':'Abrir WhatsApp'}</a>`:''}
       ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
+      ${approved&&!digits&&!insta&&l.sourceUrl?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(l.sourceUrl)}">Abrir post no Facebook</a>`:''}
       ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
       ${l.status==='aprovado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','enviado')">Marcar enviado</button>`:''}
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}

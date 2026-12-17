@@ -1498,6 +1498,23 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar prospecção 17/12 seed:', e.message); }
     out.managerLeadsProspeccao20261217V1 = true;
   }
+  // Bruno pediu em 17/12/2026 ampliar a busca para bairros ricos de BH
+  // (Pampulha, Barreiro, Sion, Savassi etc.) e Nova Lima. Entram as
+  // famílias verificáveis novas, sem duplicar; nada auto-enviado.
+  if (out.managerLeadsBairrosRicos20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-bairros-ricos-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar bairros ricos 17/12 seed:', e.message); }
+    out.managerLeadsBairrosRicos20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1518,7 +1535,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1548,7 +1565,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -4908,13 +4925,13 @@ async function handleApi(req, res, pathname, body) {
   // ---- Radar da Gestora: SOMENTE famílias precisando de cuidador --------
   // Contatos públicos/divulgados; nada é enviado automaticamente. Bruno
   // aprova cada lead antes de copiar/abrir contato na tela.
-  const leadCities = ['Belo Horizonte','Contagem','Betim'];
+  const leadCities = ['Belo Horizonte','Contagem','Betim','Nova Lima'];
   const cleanLead = (raw, existing) => {
     const b = raw || {}; const old = existing || {};
     const txt = (v,max) => String(v == null ? '' : v).trim().slice(0,max);
     let city = txt(b.city != null ? b.city : old.city, 80);
     if (!leadCities.some(c => city.toLowerCase().startsWith(c.toLowerCase()))) {
-      throw Object.assign(new Error('O radar é só para Belo Horizonte, Contagem e Betim.'), { statusCode:400 });
+      throw Object.assign(new Error('O radar é só para Belo Horizonte, Contagem, Betim e Nova Lima.'), { statusCode:400 });
     }
     const status = txt(b.status != null ? b.status : old.status, 40) || 'aguardando_aprovacao';
     if (!['aguardando_aprovacao','confirmar','aprovado','enviado','respondeu','nao_chamar','sem_interesse'].includes(status)) {
@@ -4966,7 +4983,7 @@ async function handleApi(req, res, pathname, body) {
     const needs = arr(b.needs != null ? b.needs : b.need, 'all').map(x => x === 'qualquer' ? 'all' : x);
     const contacts = arr(b.contacts != null ? b.contacts : b.contact, 'all').map(x => x === 'qualquer' ? 'all' : x);
     const keyword = norm(b.keyword || '').trim();
-    if (cities.some(c => c !== 'all' && !leadCities.includes(c))) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem e Betim.');
+    if (cities.some(c => c !== 'all' && !leadCities.includes(c))) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem, Betim e Nova Lima.');
     const needWords = {
       all: [], qualquer: [], mae: ['mae'], pai: ['pai'], urgente: ['urgente','urgencia'],
       fim_de_semana: ['fim de semana','final de semana','sabado','domingo','weekend'],
@@ -4986,7 +5003,7 @@ async function handleApi(req, res, pathname, body) {
       return true;
     });
     return sendJson(res, 200, { leads, total: leads.length, internal: true,
-      summary: `${leads.length} família(s) em ${cities.includes('all') ? 'BH, Contagem e Betim' : cities.join(' + ')}` });
+      summary: `${leads.length} família(s) em ${cities.includes('all') ? 'BH, Contagem, Betim e Nova Lima' : cities.join(' + ')}` });
   }
   if (method === 'POST' && pathname === '/api/manager/leads') {
     const u = needRole(['manager']); if (!u) return;
