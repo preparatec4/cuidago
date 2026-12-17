@@ -1643,6 +1643,45 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar WhatsApp/Instagram 17/12 seed:', e.message); }
     out.managerLeadsWhatsInsta20261217V1 = true;
   }
+  // Busca gratuita 17/12/2026 (so WhatsApp/Instagram, Facebook):
+  // Adriana/Palmeiras e Joao Silva/BH, WhatsApp publico no post.
+  if (out.managerLeadsGratuito20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-gratuito-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar gratuito 17/12 seed:', e.message); }
+    out.managerLeadsGratuito20261217V1 = true;
+  }
+  // Bruno decidiu em 17/12/2026: Cronoshare tem que pagar, nao serve.
+  // Remover cards de plataforma paga (Cronoshare/Jooble/GetNinjas) e OLX
+  // (ele so quer contato gratuito por WhatsApp ou Instagram). Excluido
+  // nao volta: chaves na lista permanente.
+  if (out.managerLeadsRemovePlataformas20261217V1 !== true) {
+    const platRe = /cronoshare|jooble|getninjas|olx/i;
+    const removed = out.managerLeads.filter(lead =>
+      platRe.test(String(lead.platform || '')) || platRe.test(String(lead.sourceUrl || '')) ||
+      String(lead.id || '').startsWith('lead-plataforma-'));
+    for (const lead of removed) {
+      for (const k of leadIdentityKeys(lead)) {
+        if (!out.managerLeadsDeleted.includes(k)) out.managerLeadsDeleted.push(k);
+      }
+    }
+    // Tambem bloqueia os ids conhecidos mesmo se ja tiverem sido excluidos.
+    for (const id of ['lead-plataforma-cronoshare-bh-20261216','lead-plataforma-cronoshare-contagem-20261216','lead-plataforma-jooble-bh-domicilio-20261215','lead-plataforma-cronoshare-betim-hospitalar-20261213','lead-plataforma-olx-caicaras-noturna']) {
+      const k = 'id:' + id;
+      if (!out.managerLeadsDeleted.includes(k)) out.managerLeadsDeleted.push(k);
+    }
+    out.managerLeads = out.managerLeads.filter(lead => !removed.includes(lead));
+    out.managerLeadsRemovePlataformas20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1663,7 +1702,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1693,7 +1732,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -5122,14 +5161,13 @@ async function handleApi(req, res, pathname, body) {
       noite: ['noite','noturno','pernoite'],
     };
     if (needs.some(n => !(n in needWords))) return sendErr(res, 400, 'Característica de busca inválida.');
-    if (contacts.some(c => !['all','whatsapp','instagram','threads','plataforma'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
+    if (contacts.some(c => !['all','whatsapp','instagram','threads'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
     const leads = leadList().filter(l => {
       if (!cities.includes('all') && !cities.some(c => String(l.city || '').toLowerCase().startsWith(c.toLowerCase()))) return false;
       if (!contacts.includes('all') && !contacts.some(c =>
         (c === 'whatsapp' && String(l.phone || '').replace(/\D/g,'').length) ||
         (c === 'instagram' && String(l.instagram || '').replace(/^@/,'').length) ||
-        (c === 'threads' && String(l.threads || '').replace(/^@/,'').length) ||
-        (c === 'plataforma' && (String(l.platform || '').length || /cronoshare|jooble|olx|getninjas/i.test(String(l.sourceUrl || '')))))) return false;
+        (c === 'threads' && String(l.threads || '').replace(/^@/,'').length))) return false;
       const hay = norm([l.name,l.city,l.neighborhood,l.signal,l.notes,l.source].filter(Boolean).join(' '));
       if (!needs.includes('all') && !needs.some(n => needWords[n].some(w => hay.includes(w)))) return false;
       if (keyword && !keyword.split(/\s+/).every(w => hay.includes(w))) return false;

@@ -5225,7 +5225,7 @@ function viewManagerRadar(){
     <label>Precisa de cuidador para</label>
     ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']],A.leadNeedsSel)}
     <label>Contato disponível</label>
-    ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram'],['threads','Threads'],['plataforma','🔥 Pedidos de plataforma']],A.leadContactsSel)}
+    ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram'],['threads','Threads']],A.leadContactsSel)}
     <label>Bairro ou palavra (opcional)</label>
     <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, hemodiálise">
     <button class="btn btn-blue" type="button" style="font-size:19px;padding:16px" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 BUSCAR'}</button>
@@ -5256,25 +5256,21 @@ function viewManagerRadar(){
     const threads=String(l.threads||'').replace(/^@/,'');
     const sent=l.status==='enviado';
     const fbPost=String(l.sourceUrl||'').includes('facebook.com')?l.sourceUrl:'';
-    const platUrl=/cronoshare|jooble|olx|getninjas/i.test(String(l.sourceUrl||''))?l.sourceUrl:'';
-    const platName=l.platform||(/olx/i.test(platUrl)?'OLX':/getninjas/i.test(platUrl)?'GetNinjas':'Cronoshare');
-    const channel=digits?'WhatsApp':insta?'Instagram':threads?'Threads':l.email?'e-mail':platUrl?'pedido no '+platName:fbPost?'post no Facebook (comentar ou chamar no Messenger)':'contato do card';
+    const channel=digits?'WhatsApp':insta?'Instagram':threads?'Threads':l.email?'e-mail':fbPost?'post no Facebook (comentar ou chamar no Messenger)':'contato do card';
     const howTo=sent?'':!approved?`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> 1) toque <b>✅ Aprovar para enviar</b> aqui embaixo; 2) toque <b>📋 Copiar mensagem</b>; 3) abra o <b>${channel}</b> e cole a mensagem. Sem aprovar, o botão de contato não aparece.</p>`
       :`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> toque <b>📋 Copiar mensagem</b>, abra o <b>${channel}</b> e cole a mensagem.${fbPost&&!digits&&!insta&&!threads&&!l.email?' Este lead não tem telefone público: o caminho é o post dela no Facebook.':''} Se o WhatsApp não abrir, exclua o lead no botão 🗑️.</p>`;
-    const platHowTo=!platUrl||sent?'':`<p class="small" style="background:#fff3e0;border:1px solid #f0b429;border-radius:10px;padding:9px"><b>🔥 Pedido de plataforma (${esc(platName)}):</b> a família é anônima e <b>o contato só libera dentro da plataforma</b>. ${approved?'Toque <b>📋 Copiar mensagem</b>, depois o botão grande <b>🚀 Abrir pedido no '+esc(platName)+'</b> e cole o texto lá dentro.':'Primeiro toque <b>✅ Aprovar para enviar</b>; aí aparecem <b>📋 Copiar mensagem</b> e o botão grande para abrir o pedido.'}</p>`;
     return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
       <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
       <div class="meta">${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
       <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
       ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
-      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,threads?'Threads @'+threads:'',l.email].filter(Boolean).join(' · ')||(platUrl?'anônimo — só dentro do '+platName:'—'))}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
-      ${platHowTo||howTo}
+      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,threads?'Threads @'+threads:'',l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
+      ${howTo}
       ${approved&&!sent?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
       ${!approved && l.status!=='nao_chamar'?`<button class="btn btn-green btn-sm" onclick="A.updateLeadStatus('${l.id}','aprovado')">✅ Aprovar para enviar</button>`:''}
       ${approved&&!sent?`<button class="btn btn-blue btn-sm" onclick="A.copyLeadMessage('${l.id}')">📋 Copiar mensagem</button>`:''}
-      ${approved&&platUrl?`<a class="btn btn-blue" style="flex:1 1 100%;font-size:17px;padding:14px;text-align:center" target="_blank" rel="noopener" href="${esc(platUrl)}">🚀 Abrir pedido no ${esc(platName)}</a>`:''}
       ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}${sent?'':'?text='+encodeURIComponent(leadMessage(l))}">${sent?'Ver conversa no WhatsApp':'Abrir WhatsApp'}</a>`:''}
       ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
       ${approved&&threads?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.threads.com/@${encodeURIComponent(threads)}">${sent?'Ver perfil no Threads':'Abrir perfil no Threads'}</a>`:''}
