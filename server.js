@@ -1515,6 +1515,23 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar bairros ricos 17/12 seed:', e.message); }
     out.managerLeadsBairrosRicos20261217V1 = true;
   }
+  // Família verificável nova em 17/12/2026: Lucia Souza (Threads, BH),
+  // pai em tratamento no Mater Dei. Sem telefone público; contato pelo
+  // perfil no Threads, aguardando aprovação do Bruno, nada auto-enviado.
+  if (out.managerLeadsThreadsLucia20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-threads-lucia-2026-12-17.json'), 'utf8'));
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.threads && x.threads && String(x.threads).toLowerCase() === String(lead.threads).toLowerCase()) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar Threads Lucia 17/12 seed:', e.message); }
+    out.managerLeadsThreadsLucia20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1535,7 +1552,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1565,7 +1582,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -4945,6 +4962,7 @@ async function handleApi(req, res, pathname, body) {
       phone: txt(b.phone != null ? b.phone : old.phone, 40),
       email: txt(b.email != null ? b.email : old.email, 140),
       instagram: txt(b.instagram != null ? b.instagram : old.instagram, 80).replace(/^@?/, '@'),
+      threads: txt(b.threads != null ? b.threads : old.threads, 80).replace(/^@?/, '@'),
       signal: txt(b.signal != null ? b.signal : old.signal, 500),
       source: txt(b.source != null ? b.source : old.source, 200),
       sourceUrl: txt(b.sourceUrl != null ? b.sourceUrl : old.sourceUrl, 500),
@@ -4957,8 +4975,9 @@ async function handleApi(req, res, pathname, body) {
       createdAt: old.createdAt || Date.now(), updatedAt: Date.now(),
     };
     if (lead.instagram === '@') lead.instagram = '';
+    if (lead.threads === '@') lead.threads = '';
     if (!lead.name) throw Object.assign(new Error('Informe o nome da família/pessoa.'), { statusCode:400 });
-    if (!lead.phone && !lead.email && !lead.instagram) throw Object.assign(new Error('Informe um contato público: telefone, e-mail ou Instagram.'), { statusCode:400 });
+    if (!lead.phone && !lead.email && !lead.instagram && !lead.threads) throw Object.assign(new Error('Informe um contato público: telefone, e-mail, Instagram ou Threads.'), { statusCode:400 });
     if (!lead.signal) throw Object.assign(new Error('Informe o sinal de que a família precisa de cuidador.'), { statusCode:400 });
     return lead;
   };
@@ -4991,12 +5010,13 @@ async function handleApi(req, res, pathname, body) {
       noite: ['noite','noturno','pernoite'],
     };
     if (needs.some(n => !(n in needWords))) return sendErr(res, 400, 'Característica de busca inválida.');
-    if (contacts.some(c => !['all','whatsapp','instagram'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
+    if (contacts.some(c => !['all','whatsapp','instagram','threads'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
     const leads = leadList().filter(l => {
       if (!cities.includes('all') && !cities.some(c => String(l.city || '').toLowerCase().startsWith(c.toLowerCase()))) return false;
       if (!contacts.includes('all') && !contacts.some(c =>
         (c === 'whatsapp' && String(l.phone || '').replace(/\D/g,'').length) ||
-        (c === 'instagram' && String(l.instagram || '').replace(/^@/,'').length))) return false;
+        (c === 'instagram' && String(l.instagram || '').replace(/^@/,'').length) ||
+        (c === 'threads' && String(l.threads || '').replace(/^@/,'').length))) return false;
       const hay = norm([l.name,l.city,l.neighborhood,l.signal,l.notes,l.source].filter(Boolean).join(' '));
       if (!needs.includes('all') && !needs.some(n => needWords[n].some(w => hay.includes(w)))) return false;
       if (keyword && !keyword.split(/\s+/).every(w => hay.includes(w))) return false;
@@ -5011,6 +5031,7 @@ async function handleApi(req, res, pathname, body) {
       const lead = cleanLead(body || {});
       const dup = (db.managerLeads || []).some(x =>
         (lead.instagram && x.instagram && lead.instagram.toLowerCase()===x.instagram.toLowerCase()) ||
+        (lead.threads && x.threads && lead.threads.toLowerCase()===String(x.threads).toLowerCase()) ||
         (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
         (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()));
       if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');

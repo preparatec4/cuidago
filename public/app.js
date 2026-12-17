@@ -5173,7 +5173,7 @@ function leadPhoneDigits(l){ const d=String(l.phone||'').replace(/\D/g,''); retu
 A.copyLeadMessage=async function(id){
   const l=(A.manager.leads||[]).find(x=>x.id===id); if(!l)return;
   if(!['aprovado','enviado','respondeu'].includes(l.status)){A.err='Aprove este lead antes de copiar/enviar a mensagem.';render();return;}
-  try{await navigator.clipboard.writeText(leadMessage(l));A.msg='Mensagem pronta copiada. Cole no WhatsApp ou Instagram da família.';A.err='';}
+  try{await navigator.clipboard.writeText(leadMessage(l));A.msg='Mensagem pronta copiada. Cole no WhatsApp, Instagram ou Threads da família.';A.err='';}
   catch(e){A.msg=leadMessage(l);}
   render();
 };
@@ -5185,7 +5185,7 @@ A.updateLeadStatus=async function(id,status){
 };
 A.addFamilyLead=async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
-  const data={name:f.get('name'),city:f.get('city'),neighborhood:f.get('neighborhood'),phone:f.get('phone'),email:f.get('email'),instagram:f.get('instagram'),signal:f.get('signal'),source:f.get('source')||'Busca pública no radar',sourceUrl:f.get('sourceUrl'),priority:f.get('priority')||70,status:'aguardando_aprovacao',notes:f.get('notes')};
+  const data={name:f.get('name'),city:f.get('city'),neighborhood:f.get('neighborhood'),phone:f.get('phone'),email:f.get('email'),instagram:f.get('instagram'),threads:f.get('threads'),signal:f.get('signal'),source:f.get('source')||'Busca pública no radar',sourceUrl:f.get('sourceUrl'),priority:f.get('priority')||70,status:'aguardando_aprovacao',notes:f.get('notes')};
   try{const r=await api('POST','/manager/leads',data);A.manager.leads=r.leads||[];A.msg='Família adicionada ao radar, aguardando sua aprovação.';A.err='';}
   catch(e){A.err=e.message;} render(); return false;
 };
@@ -5210,7 +5210,7 @@ function viewManagerRadar(){
     <label>Precisa de cuidador para</label>
     ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']],A.leadNeedsSel)}
     <label>Contato disponível</label>
-    ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram']],A.leadContactsSel)}
+    ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram'],['threads','Threads']],A.leadContactsSel)}
     <label>Bairro ou palavra (opcional)</label>
     <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, hemodiálise">
     <button class="btn btn-blue" type="button" style="font-size:19px;padding:16px" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 BUSCAR'}</button>
@@ -5222,6 +5222,7 @@ function viewManagerRadar(){
       <div><label>Bairro</label><input name="neighborhood" placeholder="Bairro"></div></div>
       <label>Telefone/WhatsApp público</label><input name="phone" placeholder="31 9....">
       <label>Instagram público</label><input name="instagram" placeholder="@perfil">
+      <label>Threads público</label><input name="threads" placeholder="@perfil">
       <label>E-mail público</label><input name="email" type="email" placeholder="email@...">
       <label>Sinal de que precisa de cuidador</label><textarea name="signal" required placeholder="Ex.: comentou que precisa de cuidadora para a mãe"></textarea>
       <label>Fonte</label><input name="source" placeholder="Ex.: comentário público">
@@ -5236,6 +5237,7 @@ function viewManagerRadar(){
     const approved=['aprovado','enviado','respondeu'].includes(l.status);
     const digits=leadPhoneDigits(l);
     const insta=String(l.instagram||'').replace(/^@/,'');
+    const threads=String(l.threads||'').replace(/^@/,'');
     const sent=l.status==='enviado';
     return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
       <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
@@ -5243,14 +5245,15 @@ function viewManagerRadar(){
       <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
       ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
-      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
+      <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,threads?'Threads @'+threads:'',l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
       ${approved&&!sent?`<details><summary class="small"><b>Mensagem pronta</b></summary><p class="small" style="white-space:pre-line">${esc(leadMessage(l))}</p></details>`:''}
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
       ${!approved && l.status!=='nao_chamar'?`<button class="btn btn-green btn-sm" onclick="A.updateLeadStatus('${l.id}','aprovado')">✅ Aprovar para enviar</button>`:''}
       ${approved&&!sent?`<button class="btn btn-blue btn-sm" onclick="A.copyLeadMessage('${l.id}')">📋 Copiar mensagem</button>`:''}
       ${approved&&digits?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${digits}${sent?'':'?text='+encodeURIComponent(leadMessage(l))}">${sent?'Ver conversa no WhatsApp':'Abrir WhatsApp'}</a>`:''}
       ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
-      ${approved&&!digits&&!insta&&l.sourceUrl?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(l.sourceUrl)}">Abrir post no Facebook</a>`:''}
+      ${approved&&threads?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.threads.com/@${encodeURIComponent(threads)}">${sent?'Ver perfil no Threads':'Abrir perfil no Threads'}</a>`:''}
+      ${approved&&!digits&&!insta&&!threads&&l.sourceUrl?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(l.sourceUrl)}">Abrir post no Facebook</a>`:''}
       ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
       ${l.status==='aprovado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','enviado')">Marcar enviado</button>`:''}
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}
