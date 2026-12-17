@@ -1532,6 +1532,27 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar Threads Lucia 17/12 seed:', e.message); }
     out.managerLeadsThreadsLucia20261217V1 = true;
   }
+  // Prospecção profunda 17/12/2026 (frente 1, Facebook): 3 famílias novas
+  // verificáveis de BH com contato acionável — Rose Santos Godinho
+  // (Independência/Barreiro, MORNO, Messenger), Caroline Fortuna
+  // (Concórdia, FRIO, telefone público, confirmar família/intermediária) e
+  // Isabela Ribeiro (Jardim América, FRIO, contato pelo post). Aguardando
+  // aprovação do Bruno, nada auto-enviado, sem duplicar o Radar atual.
+  if (out.managerLeadsProfunda20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-profunda-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar prospecção profunda 17/12 seed:', e.message); }
+    out.managerLeadsProfunda20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1552,7 +1573,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1582,7 +1603,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
