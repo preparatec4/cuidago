@@ -1624,6 +1624,25 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar plataformas 17/12 seed:', e.message); }
     out.managerLeadsPlataformas20261217V1 = true;
   }
+  // Bruno pediu em 17/12/2026 novas buscas SEM site de pedido, só
+  // WhatsApp/Instagram acionável: 2 contatos novos com WhatsApp
+  // público (Mercia Luana/Saudade e Danielly Ribeiro/Fazenda da
+  // Serra, ambas 'confirmar se é família'). Aguardando aprovação.
+  if (out.managerLeadsWhatsInsta20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-whatsapp-instagram-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar WhatsApp/Instagram 17/12 seed:', e.message); }
+    out.managerLeadsWhatsInsta20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1644,7 +1663,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
