@@ -1478,6 +1478,26 @@ function normalizeDb(parsed) {
     });
     out.managerLeadsRemoveMariaSerrano20261216V1 = true;
   }
+  // Bruno pediu em 17/12/2026 colocar no Radar os leads da prospecção
+  // comercial. Entram só famílias com contato público acionável na
+  // Gestora (WhatsApp/e-mail), sem duplicar quem já está ou já foi
+  // chamado. Parceiros/empresas não entram no Radar de famílias.
+  if (out.managerLeadsProspeccao20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.email && x.email && String(x.email).toLowerCase() === lead.email.toLowerCase()) ||
+          (lead.instagram && x.instagram && String(x.instagram).toLowerCase() === lead.instagram.toLowerCase()) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar prospecção 17/12 seed:', e.message); }
+    out.managerLeadsProspeccao20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1498,7 +1518,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1528,7 +1548,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -4914,6 +4934,7 @@ async function handleApi(req, res, pathname, body) {
       priority: Math.max(0, Math.min(100, Math.round(Number(b.priority != null ? b.priority : old.priority) || 50))),
       status,
       notes: txt(b.notes != null ? b.notes : old.notes, 500),
+      message: txt(b.message != null ? b.message : old.message, 1200),
       approvedAt: status === 'aprovado' ? (old.approvedAt || Date.now()) : (old.approvedAt || null),
       sentAt: status === 'enviado' ? (old.sentAt || Date.now()) : (old.sentAt || null),
       createdAt: old.createdAt || Date.now(), updatedAt: Date.now(),

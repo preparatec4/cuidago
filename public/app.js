@@ -5165,6 +5165,7 @@ A.searchRadar=async function(){
 A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadKeyword='';A.leadCitiesSel=['all'];A.leadNeedsSel=['all'];A.leadContactsSel=['all'];A.msg='';render();};
 function leadStatusLabel(st){ return ({aguardando_aprovacao:'⏳ aguardando sua aprovação',confirmar:'❓ confirmar se é família',aprovado:'✅ aprovado para enviar',enviado:'📨 enviado',respondeu:'💬 respondeu',nao_chamar:'🚫 não chamar',sem_interesse:'sem interesse'})[st]||st; }
 function leadMessage(l){
+  if(l.message) return l.message;
   const first=String(l.name||'').split('(')[0].trim().split(/\s+/)[0]||'';
   return `Olá${first?', '+first:''}! Você ainda está precisando de cuidador para seu familiar?\n\nSou da Prepara Téc e lançamos o CuidaGo, o delivery de cuidadores de idosos: plantão de 12h ou 24h, em casa ou no hospital, com preço justo e acompanhamento pelo aplicativo.\n\nCom o Natal chegando, vale deixar reservado. Baixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade e o dia que precisa que eu te ajudo a montar o pedido.`;
 }
