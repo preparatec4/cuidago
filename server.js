@@ -1607,6 +1607,23 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar prospecção rodada 2 17/12 seed:', e.message); }
     out.managerLeadsRodada2_20261217V1 = true;
   }
+  // Bruno aprovou em 17/12/2026: pedidos quentes de plataforma
+  // (Cronoshare/Jooble/OLX) viram cards próprios no Radar, com botão
+  // grande direto para o pedido e texto pronto para colar lá dentro.
+  // Família anônima: contato só libera dentro da plataforma.
+  if (out.managerLeadsPlataformas20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-plataformas-2026-12-17.json'), 'utf8'));
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar plataformas 17/12 seed:', e.message); }
+    out.managerLeadsPlataformas20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1627,7 +1644,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1657,7 +1674,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -5041,6 +5058,7 @@ async function handleApi(req, res, pathname, body) {
       signal: txt(b.signal != null ? b.signal : old.signal, 500),
       source: txt(b.source != null ? b.source : old.source, 200),
       sourceUrl: txt(b.sourceUrl != null ? b.sourceUrl : old.sourceUrl, 500),
+      platform: txt(b.platform != null ? b.platform : old.platform, 60),
       priority: Math.max(0, Math.min(100, Math.round(Number(b.priority != null ? b.priority : old.priority) || 50))),
       status,
       notes: txt(b.notes != null ? b.notes : old.notes, 500),
@@ -5085,13 +5103,14 @@ async function handleApi(req, res, pathname, body) {
       noite: ['noite','noturno','pernoite'],
     };
     if (needs.some(n => !(n in needWords))) return sendErr(res, 400, 'Característica de busca inválida.');
-    if (contacts.some(c => !['all','whatsapp','instagram','threads'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
+    if (contacts.some(c => !['all','whatsapp','instagram','threads','plataforma'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
     const leads = leadList().filter(l => {
       if (!cities.includes('all') && !cities.some(c => String(l.city || '').toLowerCase().startsWith(c.toLowerCase()))) return false;
       if (!contacts.includes('all') && !contacts.some(c =>
         (c === 'whatsapp' && String(l.phone || '').replace(/\D/g,'').length) ||
         (c === 'instagram' && String(l.instagram || '').replace(/^@/,'').length) ||
-        (c === 'threads' && String(l.threads || '').replace(/^@/,'').length))) return false;
+        (c === 'threads' && String(l.threads || '').replace(/^@/,'').length) ||
+        (c === 'plataforma' && (String(l.platform || '').length || /cronoshare|jooble|olx|getninjas/i.test(String(l.sourceUrl || '')))))) return false;
       const hay = norm([l.name,l.city,l.neighborhood,l.signal,l.notes,l.source].filter(Boolean).join(' '));
       if (!needs.includes('all') && !needs.some(n => needWords[n].some(w => hay.includes(w)))) return false;
       if (keyword && !keyword.split(/\s+/).every(w => hay.includes(w))) return false;
