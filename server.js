@@ -1228,6 +1228,31 @@ function loadFamilyLeadSeed() {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed.json'), 'utf8')); }
   catch (e) { console.error('Radar famílias seed:', e.message); return []; }
 }
+// Bruno 2026-12-17: lead excluído no Radar NÃO volta ao buscar de novo,
+// nem em migração/seed de rodada futura. Exclusão permanente: guardamos
+// as chaves de identidade (id, telefone, e-mail, Instagram, Threads,
+// nome e link do post) em managerLeadsDeleted e toda inserção automática
+// confere essa lista antes de entrar.
+function leadIdentityKeys(lead) {
+  const l = lead || {};
+  const keys = [];
+  const norm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  if (l.id) keys.push('id:' + norm(l.id));
+  let digits = String(l.phone || '').replace(/\D/g, '');
+  if (digits.startsWith('55') && digits.length > 11) digits = digits.slice(2);
+  if (digits) keys.push('phone:' + digits);
+  if (norm(l.email)) keys.push('email:' + norm(l.email));
+  if (norm(l.instagram).replace(/^@/, '')) keys.push('instagram:' + norm(l.instagram).replace(/^@/, ''));
+  if (norm(l.threads).replace(/^@/, '')) keys.push('threads:' + norm(l.threads).replace(/^@/, ''));
+  if (norm(l.name)) keys.push('name:' + norm(l.name));
+  if (norm(l.sourceUrl)) keys.push('source:' + norm(l.sourceUrl));
+  return keys;
+}
+function isDeletedLead(deletedKeys, lead) {
+  if (!Array.isArray(deletedKeys) || !deletedKeys.length) return false;
+  const set = new Set(deletedKeys);
+  return leadIdentityKeys(lead).some(k => set.has(k));
+}
 function seedData() {
   return {
     users: [],
@@ -1287,6 +1312,7 @@ function seedData() {
     managerNotifications: [], // cadastros e avisos internos da Gestora
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
+    managerLeadsDeleted: [],
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -1441,13 +1467,17 @@ function normalizeDb(parsed) {
   // cuidador de idosos em BH/Contagem/Betim. Seed uma vez a partir de
   // contatos públicos já encontrados; depois vale o estado salvo/Gestora.
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
+  if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
+  // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
+  // permanente de excluídos (id/telefone/e-mail/nome etc.).
+  out.managerLeads = out.managerLeads.filter(lead => !isDeletedLead(out.managerLeadsDeleted, lead));
   if (out.managerLeadsSeedV1 !== true) {
     try {
       const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed.json'), 'utf8'));
       const known = new Set(out.managerLeads.map(x => String(x.id || x.instagram || x.phone || x.name).toLowerCase()));
       for (const lead of seedLeads) {
         const key = String(lead.id || lead.instagram || lead.phone || lead.name).toLowerCase();
-        if (!known.has(key)) out.managerLeads.push(lead);
+        if (!known.has(key) && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar famílias seed:', e.message); }
     out.managerLeadsSeedV1 = true;
@@ -1472,6 +1502,9 @@ function normalizeDb(parsed) {
   // aparece apenas para convidar, sem conta ativa. Remover uma vez do
   // estado já salvo e impedir retorno pelo seed.
   if (out.managerLeadsRemoveMariaSerrano20261216V1 !== true) {
+    for (const k of ['id:lead-maria-serrano', 'phone:31995298407']) {
+      if (!out.managerLeadsDeleted.includes(k)) out.managerLeadsDeleted.push(k);
+    }
     out.managerLeads = out.managerLeads.filter(lead => {
       const digits = String(lead.phone || '').replace(/\D/g, '');
       return lead.id !== 'lead-maria-serrano' && digits !== '31995298407' && digits !== '5531995298407';
@@ -1493,7 +1526,7 @@ function normalizeDb(parsed) {
           (lead.email && x.email && String(x.email).toLowerCase() === lead.email.toLowerCase()) ||
           (lead.instagram && x.instagram && String(x.instagram).toLowerCase() === lead.instagram.toLowerCase()) ||
           String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
-        if (!dup) out.managerLeads.push(lead);
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar prospecção 17/12 seed:', e.message); }
     out.managerLeadsProspeccao20261217V1 = true;
@@ -1510,7 +1543,7 @@ function normalizeDb(parsed) {
           x.id === lead.id ||
           (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
           String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
-        if (!dup) out.managerLeads.push(lead);
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar bairros ricos 17/12 seed:', e.message); }
     out.managerLeadsBairrosRicos20261217V1 = true;
@@ -1527,7 +1560,7 @@ function normalizeDb(parsed) {
           (lead.threads && x.threads && String(x.threads).toLowerCase() === String(lead.threads).toLowerCase()) ||
           (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
           String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
-        if (!dup) out.managerLeads.push(lead);
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar Threads Lucia 17/12 seed:', e.message); }
     out.managerLeadsThreadsLucia20261217V1 = true;
@@ -1548,7 +1581,7 @@ function normalizeDb(parsed) {
           (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
           (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
           String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
-        if (!dup) out.managerLeads.push(lead);
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar prospecção profunda 17/12 seed:', e.message); }
     out.managerLeadsProfunda20261217V1 = true;
@@ -1569,7 +1602,7 @@ function normalizeDb(parsed) {
           (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
           (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
           String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
-        if (!dup) out.managerLeads.push(lead);
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
       }
     } catch (e) { console.error('Radar prospecção rodada 2 17/12 seed:', e.message); }
     out.managerLeadsRodada2_20261217V1 = true;
@@ -5077,6 +5110,12 @@ async function handleApi(req, res, pathname, body) {
         (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
         (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()));
       if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');
+      // Cadastro manual é decisão do Bruno: se ele recadastrar de propósito
+      // um lead excluído, limpa a marca de exclusão desse contato.
+      if (Array.isArray(db.managerLeadsDeleted)) {
+        const keys = new Set(leadIdentityKeys(lead));
+        db.managerLeadsDeleted = db.managerLeadsDeleted.filter(k => !keys.has(k));
+      }
       db.managerLeads.unshift(lead); await saveDb();
       return sendJson(res, 201, { lead, leads: leadList() });
     } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
@@ -5087,6 +5126,12 @@ async function handleApi(req, res, pathname, body) {
     const idx = (db.managerLeads || []).findIndex(x=>x.id===decodeURIComponent(leadPatch[1]));
     if (idx < 0) return sendErr(res, 404, 'Lead não encontrado.');
     const removed = db.managerLeads.splice(idx, 1)[0];
+    // Exclusão permanente (Bruno 2026-12-17): guarda id/telefone/e-mail/
+    // nome etc. para o lead não voltar ao buscar nem em seed futuro.
+    if (!Array.isArray(db.managerLeadsDeleted)) db.managerLeadsDeleted = [];
+    for (const k of leadIdentityKeys(removed)) {
+      if (!db.managerLeadsDeleted.includes(k)) db.managerLeadsDeleted.push(k);
+    }
     await saveDb();
     return sendJson(res, 200, { ok:true, removedId: removed.id, leads: leadList() });
   }
