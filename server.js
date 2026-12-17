@@ -1553,6 +1553,27 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar prospecção profunda 17/12 seed:', e.message); }
     out.managerLeadsProfunda20261217V1 = true;
   }
+  // Prospecção rodada 2 em 17/12/2026 (Bruno chamou todos do Radar e
+  // pediu aprofundar): 3 famílias novas verificáveis de BH com contato
+  // pelo post do Facebook — Helcio Jader (MORNO, fins de semana),
+  // Ana Paula Lara (Paquetá, conhecida de busca anterior mas nunca no
+  // Radar por falta de telefone) e Jana Andrade (Palmeiras, FRIO).
+  // Aguardando aprovação do Bruno, nada auto-enviado, sem duplicar.
+  if (out.managerLeadsRodada2_20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-rodada2-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar prospecção rodada 2 17/12 seed:', e.message); }
+    out.managerLeadsRodada2_20261217V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1573,7 +1594,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
