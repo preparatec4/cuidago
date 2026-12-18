@@ -6,7 +6,7 @@
 // Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
 // versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
 // no cache (pedido/pagamento/SOS sempre frescos do servidor).
-const SHELL_CACHE = 'cuidago-shell-20261217-radar-sem-cronoshare-1';
+const SHELL_CACHE = 'cuidago-shell-20261217-radar-noite-1';
 const SHELL_URLS = [
   '/',
   '/index.html',

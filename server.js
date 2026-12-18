@@ -1660,6 +1660,23 @@ function normalizeDb(parsed) {
     } catch (e) { console.error('Radar gratuito 17/12 seed:', e.message); }
     out.managerLeadsGratuito20261217V1 = true;
   }
+  // Busca gratuita noite 17/12/2026: Daniela Fernandes/Ribeiro de
+  // Abreu, post publico no Facebook, contato pelo post.
+  if (out.managerLeadsNoite20261217V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-noite-2026-12-17.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar noite 17/12 seed:', e.message); }
+    out.managerLeadsNoite20261217V1 = true;
+  }
   // Bruno decidiu em 17/12/2026: Cronoshare tem que pagar, nao serve.
   // Remover cards de plataforma paga (Cronoshare/Jooble/GetNinjas) e OLX
   // (ele so quer contato gratuito por WhatsApp ou Instagram). Excluido
