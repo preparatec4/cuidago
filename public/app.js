@@ -4703,8 +4703,8 @@ async function initManagerMap(){
 }
 
 function viewManagerPrices(){
-  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:19.99,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-30','12-31'],extraHolidayDates:[],excludedHolidayDates:[]}};
-  const hp=s.holidayPricing||{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-30','12-31'],extraHolidayDates:[],excludedHolidayDates:[]};
+  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:19.99,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]}};
+  const hp=s.holidayPricing||{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
   ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
@@ -4720,7 +4720,7 @@ function viewManagerPrices(){
   <label style="display:block;margin:8px 0"><input type="checkbox" name="holidayEnabled" ${hp.enabled?'checked':''} style="width:auto;margin-right:8px">${hp.enabled?'✅ Automático ATIVADO — desmarque e salve para desligar':'Automático DESLIGADO — marque e salve para ligar'}</label>
   <div class="row"><div><label>Feriado comum (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="200" value="${hp.holidayPct!=null?hp.holidayPct:30}"></div>
   <div><label>Natal/Ano Novo (%)</label><input name="specialPct" type="number" step="0.01" min="0" max="200" value="${hp.specialPct!=null?hp.specialPct:50}"></div></div>
-  <label>Datas Natal/Ano Novo (mês-dia, separadas por vírgula)</label><input name="specialDates" value="${esc((hp.specialDates||[]).join(', '))}" placeholder="12-24, 12-25, 12-30, 12-31">
+  <label>Datas Natal/Ano Novo (mês-dia, separadas por vírgula)</label><input name="specialDates" value="${esc((hp.specialDates||[]).join(', '))}" placeholder="12-24, 12-25, 12-31, 01-01">
   <label>Feriados locais extras (mês-dia ou ano-mês-dia)</label><input name="extraHolidayDates" value="${esc((hp.extraHolidayDates||[]).join(', '))}" placeholder="Ex.: 08-15, 12-08">
   <label>Datas para NÃO cobrar como feriado</label><input name="excludedHolidayDates" value="${esc((hp.excludedHolidayDates||[]).join(', '))}" placeholder="Ex.: 06-19">
   <p class="small muted">Feriados nacionais, Sexta-feira Santa e Corpus Christi já entram sozinhos. Use os campos acima para feriado local ou exceção.</p></div>

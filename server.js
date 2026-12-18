@@ -1277,9 +1277,9 @@ function seedData() {
       // Preco dinamico DESLIGADO ate a Gestora ativar (Bruno 2026-12-14).
       dynamicPricing: { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30 },
       // Tabela Bruno 2026-12-15: feriado +30% em qualquer plantao;
-      // 24, 25, 30 e 31/12 +50% (substitui, nao soma). Editavel na Gestora.
+      // 24 e 25/12 e 31/12 e 01/01 +50% (substitui, nao soma). Editavel na Gestora.
       holidayPricing: { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
-        specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [] },
+        specialDates: ['12-24','12-25','12-31','01-01'], extraHolidayDates: [], excludedHolidayDates: [] },
       // Juros do parcelamento: cliente paga (Bruno 2026-12-15), taxa editavel.
       cardInstallments: { monthlyRatePct: 2.99, maxInstallments: 12 },
       // 11/14/23/25 (Bruno 2026-12-14): configuracoes da Gestora, seguras.
@@ -1374,8 +1374,16 @@ function normalizeDb(parsed) {
   out.settings.dynamicPricing = { enabled: false, activatedByManager: false, weekendPct: 10, nightPct: 10, holidayPct: 20, demandPct: 15, demandThreshold: 3, maxPct: 30, ...(out.settings.dynamicPricing || {}) };
   if (out.settings.dynamicPricing.activatedByManager !== true) out.settings.dynamicPricing.enabled = false;
   out.settings.holidayPricing = { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
-    specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [],
+    specialDates: ['12-24','12-25','12-31','01-01'], extraHolidayDates: [], excludedHolidayDates: [],
     ...(out.settings.holidayPricing || {}) };
+  // Bruno 2026-12-18: Ano Novo e 31/12 e 01/01 (nao 30/12). Migracao
+  // unica sobre a config ja salva em producao; depois a Gestora edita livre.
+  if (out.settings.holidayPricing.datesVersion !== 'bruno-2026-12-18-ano-novo') {
+    out.settings.holidayPricing = { ...out.settings.holidayPricing,
+      enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
+      specialDates: ['12-24','12-25','12-31','01-01'],
+      datesVersion: 'bruno-2026-12-18-ano-novo' };
+  }
   // Migracao unica da tabela aprovada pelo Bruno em 2026-12-15. Depois
   // disso, preco/percentual que a Gestora salvar continua valendo.
   if (out.settings.priceTableVersion !== 'bruno-2026-12-15-v1') {
@@ -1387,7 +1395,7 @@ function normalizeDb(parsed) {
     out.settings.hospital = { day12: 195, night12: 215, h24: 365 };
     out.settings.caregiverPct = 78;
     out.settings.holidayPricing = { enabled: true, activatedByManager: true, holidayPct: 30, specialPct: 50,
-      specialDates: ['12-24','12-25','12-30','12-31'], extraHolidayDates: [], excludedHolidayDates: [] };
+      specialDates: ['12-24','12-25','12-31','01-01'], extraHolidayDates: [], excludedHolidayDates: [], datesVersion: 'bruno-2026-12-18-ano-novo' };
     out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
   }
   out.settings.cardInstallments = { monthlyRatePct: 2.99, maxInstallments: 12, ...(out.settings.cardInstallments || {}) };
@@ -2306,7 +2314,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro. Cuidador, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24, 25, 30 e 31 de dezembro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Identidade e documentos: no cadastro, a foto do rosto deve ser tirada na hora pela câmera do app (não da galeria) e os documentos pedidos são conferidos automaticamente pelo conteúdo legível (nome e número, quando houver). Documento errado, ilegível ou de outra pessoa bloqueia a conclusão/troca até enviar o documento correto. Essa conferência reduz fraude, mas não é garantia absoluta de autenticidade; a Gestora pode pedir nova foto/documento e bloquear cadastro falso.',
   '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
@@ -4936,7 +4944,8 @@ async function handleApi(req, res, pathname, body) {
         specialPct: clampPct(hp.specialPct != null ? hp.specialPct : 50),
         specialDates: cleanDates(hp.specialDates),
         extraHolidayDates: cleanDates(hp.extraHolidayDates),
-        excludedHolidayDates: cleanDates(hp.excludedHolidayDates) };
+        excludedHolidayDates: cleanDates(hp.excludedHolidayDates),
+        datesVersion: 'bruno-2026-12-18-ano-novo' };
     }
     if (s.cardInstallments && typeof s.cardInstallments === 'object') {
       db.settings.cardInstallments = {
