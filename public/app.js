@@ -1842,35 +1842,105 @@ function viewDeliveryFamily(opts){
   <h3>Entrega</h3>${deliveryAddressFields('errand-drop', saved)}
   <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
   <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  <button class="btn btn-blue" onclick="A.quoteErrand()">Ver valor estimado</button>
+  ${A.errandQuote?`<div class="price-big">${BRL(A.errandQuote.deliveryFee)}</div><p class="small muted">Estimativa pela distância, confirmada antes de pagar.</p>`:''}
   ${creditNoteHtml()}<button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
   return h;
 }
 
+function rideServiceTabs(vehicle){
+  const svc = A.rideService || 'transporte';
+  const btn=(k,label)=>`<button class="${svc===k?'on':''}" onclick="A.rideService='${k}';render()">${label}</button>`;
+  return vehicle==='moto'
+    ? `<label>O que você quer de moto?</label><div class="seg">${btn('transporte','🛵 Transporte — ir de moto')}${btn('entrega','📦 Entrega — encomenda')}</div>
+       <p class="small muted">🛵 <b>Moto:</b> transporte da pessoa ou entrega de encomenda. <b>Idoso nunca vai de moto</b> — para o idoso, escolha 🚗 Carro.</p>`
+    : `<label>O que você quer de carro?</label><div class="seg">${btn('transporte','🚗 Transporte — ir de carro')}${btn('entrega','📦 Entrega — encomenda')}${btn('idoso','👵 Buscar e levar o idoso')}</div>`;
+}
+function errandFormHtml(vehicle, cfg, saved){
+  // Entrega de encomenda: veiculo ja escolhido na aba (moto ou carro), sem misturar com pessoa/idoso.
+  A.errandVehicle = vehicle;
+  return `<div class="card"><h3 style="margin-top:0">📦 Entrega de encomenda ${vehicle==='car'?'de carro 🚗':'de moto 🛵'}</h3>
+  <p class="small muted">Buscar/levar uma coisa: remédio, exame, documento, pacote. <b>É só a encomenda — não vai pessoa nem idoso junto.</b> Você vê o preço antes, <b>paga Pix ou cartão primeiro</b> e só depois o ${vehicle==='car'?'motorista':'motoqueiro'} é chamado.</p>
+  <label>O que vai buscar/levar?</label><input id="errand-desc" placeholder="Ex.: buscar remédio já pago na farmácia X" value="${esc((A.errandForm||{}).description||'')}">
+  <label>Tamanho do pacote</label><div class="seg">
+    <button class="${A.errandPackage!=='grande'?'on':''}" onclick="A.errandPackage='pequeno';A.errandQuote=null;render()">📦 Pequeno/leve</button>
+    <button class="${A.errandPackage==='grande'?'on':''}" onclick="A.errandPackage='grande';A.errandQuote=null;render()">📦 Grande/pesado</button>
+  </div>
+  <label>Peso aproximado (kg, opcional)</label><input id="errand-weight" type="number" min="0" step="0.1" placeholder="Ex.: 12">
+  ${A.errandPackage==='grande'&&vehicle==='moto'?'<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Pacote grande/pesado:</b> pode não caber na moto. Se for grande mesmo, volte e escolha <b>🚗 Carro → Entrega</b>.</div>':''}
+  <h3>Coleta — onde buscar</h3>${deliveryAddressFields('errand-pickup', {})}
+  <h3>Entrega — onde levar</h3>${deliveryAddressFields('errand-drop', saved)}
+  <button class="btn btn-blue" onclick="A.quoteErrand()">Ver valor estimado</button>
+  ${A.errandQuote?`<div class="price-big">${BRL(A.errandQuote.deliveryFee)}</div>
+  <p class="small muted">${vehicle==='car'?'🚗 Carro':'🛵 Moto'}${A.errandQuote.distanceKm!=null?' · cerca de '+String(A.errandQuote.distanceKm).replace('.',',')+' km':''} · estimativa pela distância, confirmada antes de pagar.</p>
+  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
+  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  ${creditSummaryHtml(A.errandQuote.deliveryFee)}${prepaidNote()}
+  <button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa e chamar ${vehicle==='car'?'carro':'moto'} para a entrega por ${BRL(creditBreakdown(A.errandQuote.deliveryFee).charge)}</button>`:''}
+  </div>`;
+}
+function elderlyFormHtml(cfg, saved){
+  return `<div class="card"><h3 style="margin-top:0">👵🚗 Buscar e levar o idoso</h3>
+  <p class="small muted">Consulta, exame ou hospital. <b>Idoso só de carro, nunca de moto.</b> Você vê o valor antes, <b>paga Pix ou cartão primeiro</b> e só depois o motorista é chamado.</p>
+  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista">
+  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
+  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
+  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', {})}
+  <label>Como quer a corrida?</label>
+  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="one_way" checked onchange="document.getElementById('elderly-wait-wrap').style.display='none'" style="width:auto;margin-right:8px"><b>Só ida</b> — paga uma corrida; na volta, chama outro carro quando quiser</label>
+  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="round_wait" onchange="document.getElementById('elderly-wait-wrap').style.display='block'" style="width:auto;margin-right:8px"><b>Ida + espera + volta</b> — o mesmo motorista espera lá (consulta/exame) e traz o idoso de volta</label>
+  <div id="elderly-wait-wrap" style="display:none">
+  <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
+  <select id="elderly-wait"><option value="30">Até 30 min</option><option value="60" selected>Até 1 hora</option><option value="90">Até 1h30</option><option value="120">Até 2 horas</option><option value="180">Até 3 horas</option></select>
+  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza e paga +1h pelo app antes de ele continuar esperando; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
+  </div>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
+  <button class="btn btn-blue" onclick="A.quoteElderly()">Ver valor estimado</button>
+  ${A.elderlyQuote?`<div class="price-big">${BRL(A.elderlyQuote.deliveryFee)}</div>
+  ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}
+  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
+  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  ${creditSummaryHtml(A.elderlyQuote.deliveryFee)}${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(creditBreakdown(A.elderlyQuote.deliveryFee).charge)}</button>`:''}
+  </div>`;
+}
 function viewPersonRide(){
   const d = A.delivery || { myOrders:[], config:{} };
   const cfg = d.config || {};
   const vehicle = A.personVehicle || 'moto';
+  if (vehicle==='moto' && A.rideService==='idoso') A.rideService='transporte';
+  const svc = A.rideService || 'transporte';
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   let h = `<h1>🛵🚗 Pedir carro ou moto</h1>${banner()}
-  <p class="small muted">Corrida <b>para você</b>, sem entrega e sem transporte de idoso. Você vê o preço antes, <b>paga Pix ou cartão primeiro</b> e só depois o ${vehicle==='car'?'motorista':'motoqueiro'} é chamado. Acompanhe no mapa e converse pelo app.</p>
-  <label>Você quer ir de quê?</label><div class="seg">
-    <button class="${vehicle==='moto'?'on':''}" onclick="A.personVehicle='moto';A.personQuote=null;render()">🛵 Moto</button>
-    <button class="${vehicle==='car'?'on':''}" onclick="A.personVehicle='car';A.personQuote=null;render()">🚗 Carro</button>
+  <p class="small muted">Escolha primeiro <b>moto ou carro</b>, depois o serviço. Em todos: preço na tela antes, <b>paga Pix ou cartão primeiro</b> e só depois o motorista/motoqueiro certo é chamado. Acompanhe no mapa e converse pelo app.</p>
+  <label>Você quer moto ou carro?</label><div class="seg">
+    <button class="${vehicle==='moto'?'on':''}" onclick="A.personVehicle='moto';A.personQuote=null;A.errandQuote=null;if(A.rideService==='idoso')A.rideService='transporte';render()">🛵 Moto</button>
+    <button class="${vehicle==='car'?'on':''}" onclick="A.personVehicle='car';A.personQuote=null;A.errandQuote=null;render()">🚗 Carro</button>
   </div>
-  <h3>Onde você está (embarque)</h3>${deliveryAddressFields('person-pickup', saved)}
-  <h3>Para onde você vai (destino)</h3>${deliveryAddressFields('person-drop', {})}
-  <label>Observação (opcional)</label><input id="person-note" placeholder="Ex.: estou na portaria, de camisa azul">
-  <button class="btn btn-blue" onclick="A.quotePersonRide()">Ver valor estimado</button>`;
-  if (A.personQuote) {
-    h += `<div class="price-big">${BRL(A.personQuote.deliveryFee)}</div>
-    <p class="small muted">${vehicle==='car'?'🚗 Carro':'🛵 Moto'}${A.personQuote.distanceKm!=null?' · cerca de '+String(A.personQuote.distanceKm).replace('.',',')+' km':''} · estimativa pela distância, confirmada antes de pagar.</p>
-    <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
-    <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
-    ${creditSummaryHtml(A.personQuote.deliveryFee)}${prepaidNote()}
-    <button class="btn btn-green" onclick="A.callPersonRide()">Pagar estimativa e chamar ${vehicle==='car'?'carro':'moto'} por ${BRL(creditBreakdown(A.personQuote.deliveryFee).charge)}</button>`;
+  ${rideServiceTabs(vehicle)}`;
+  if (svc==='entrega') {
+    h += errandFormHtml(vehicle, cfg, saved);
+  } else if (svc==='idoso' && vehicle==='car') {
+    h += elderlyFormHtml(cfg, saved);
+  } else {
+    h += `<div class="card"><h3 style="margin-top:0">${vehicle==='car'?'🚗':'🛵'} Transporte — corrida para você</h3>
+    <p class="small muted">Você vai de ${vehicle==='car'?'carro':'moto'} do embarque ao destino. <b>Não é entrega</b> (encomenda é na aba 📦 Entrega)${vehicle==='moto'?' e <b>não é transporte de idoso</b> (idoso só de carro)':''}.</p>
+    <h3>Onde você está (embarque)</h3>${deliveryAddressFields('person-pickup', saved)}
+    <h3>Para onde você vai (destino)</h3>${deliveryAddressFields('person-drop', {})}
+    <label>Observação (opcional)</label><input id="person-note" placeholder="Ex.: estou na portaria, de camisa azul">
+    <button class="btn btn-blue" onclick="A.quotePersonRide()">Ver valor estimado</button>`;
+    if (A.personQuote) {
+      h += `<div class="price-big">${BRL(A.personQuote.deliveryFee)}</div>
+      <p class="small muted">${vehicle==='car'?'🚗 Carro':'🛵 Moto'}${A.personQuote.distanceKm!=null?' · cerca de '+String(A.personQuote.distanceKm).replace('.',',')+' km':''} · estimativa pela distância, confirmada antes de pagar.</p>
+      <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
+      <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+      ${creditSummaryHtml(A.personQuote.deliveryFee)}${prepaidNote()}
+      <button class="btn btn-green" onclick="A.callPersonRide()">Pagar estimativa e chamar ${vehicle==='car'?'carro':'moto'} por ${BRL(creditBreakdown(A.personQuote.deliveryFee).charge)}</button>`;
+    }
+    h += `</div>`;
   }
-  const mine = (d.myOrders||[]).filter(o=>o.kind==='person_ride');
-  if (mine.length) h += `<h2>Minhas corridas</h2>` + mine.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
+  const mine = (d.myOrders||[]).filter(o=>['person_ride','errand','elderly_ride'].includes(o.kind));
+  if (mine.length) h += `<h2>Minhas corridas e entregas</h2>` + mine.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   return h;
 }
 A.quotePersonRide = async function(){
@@ -1929,15 +1999,30 @@ A.pharmacyCheckout = async function(){
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
 };
-A.errandCheckout = async function(){
+A.quoteErrand = async function(){
   const description = ((document.getElementById('errand-desc')||{}).value||'').trim();
   const pickupAddress = readAddressFields('errand-pickup');
   const dropoffAddress = readAddressFields('errand-drop');
-  if (!description) { A.err='Descreva o que o motoqueiro vai buscar/levar.'; render(); return; }
+  if (!description) { A.err='Descreva o que vai buscar/levar na entrega.'; render(); return; }
+  if (!pickupAddress.street || !pickupAddress.city || !dropoffAddress.street || !dropoffAddress.city) { A.err='Informe coleta e entrega, com rua e cidade.'; render(); return; }
   try {
-    const weightKg = Number((document.getElementById('errand-weight')||{}).value||0);
+    A.errandQuote = await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:A.errandVehicle||'moto'});
+    A.errandForm = { description, pickupAddress, dropoffAddress, vehicleType:A.errandVehicle||'moto',
+      packageSize:A.errandPackage||'pequeno', weightKg:Number((document.getElementById('errand-weight')||{}).value||0) };
+    A.err=''; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.errandCheckout = async function(){
+  const f = A.errandForm || {};
+  const description = f.description || ((document.getElementById('errand-desc')||{}).value||'').trim();
+  const pickupAddress = f.pickupAddress || readAddressFields('errand-pickup');
+  const dropoffAddress = f.dropoffAddress || readAddressFields('errand-drop');
+  if (!description) { A.err='Descreva o que vai buscar/levar na entrega.'; render(); return; }
+  try {
+    const weightKg = f.weightKg!=null ? f.weightKg : Number((document.getElementById('errand-weight')||{}).value||0);
     const r = await api('POST','/delivery/checkout',{kind:'errand', description, pickupAddress, dropoffAddress,
-      vehicleType:A.errandVehicle||'moto', packageSize:A.errandPackage||'pequeno', weightKg, paymentMethod:A.deliveryMethod});
+      vehicleType:f.vehicleType||A.errandVehicle||'moto', packageSize:f.packageSize||A.errandPackage||'pequeno', weightKg, paymentMethod:A.deliveryMethod});
+    A.errandQuote=null; A.errandForm=null;
     await reloadDelivery(); A.msg=r.note; if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
@@ -2680,7 +2765,7 @@ function viewFamilyHome(){
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
   <button class="btn btn-red btn-hero btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
   <button class="btn btn-blue btn-glow btn-glow-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
-  <button class="btn btn-green btn-glow btn-glow-green" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Corrida para você — preço na tela antes de pagar</span></button>
+  <button class="btn btn-green btn-glow btn-glow-green" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Transporte, entrega ou buscar o idoso — preço antes de pagar</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
