@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="style.css?v=20261219-prime-990-1">
+<link rel="stylesheet" href="style.css?v=20261219-betim-1">
 </head>
 <body>
 <div id="phone">
@@ -20,11 +20,13 @@
     <div>
       <div class="logo">Cuida<span class="go">Go</span></div>
       <div class="slogan">Pediu, chegou</div>
+      <div class="slogan" style="font-size:12px">Contagem · Belo Horizonte · Betim · Nova Lima</div>
     </div>
     <div class="spacer"></div>
     <span id="top-role" class="pill blue hidden"></span>
     <button id="btn-logout" class="hidden" onclick="A.logout()">Sair</button>
   </header>
+  <datalist id="cuidago-cidades"><option value="Contagem"></option><option value="Belo Horizonte"></option><option value="Betim"></option><option value="Nova Lima"></option><option value="Ibirité"></option></datalist>
   <main id="app"><p class="muted" style="padding:24px 4px">Abrindo o CuidaGo…</p></main>
   <footer class="app-footer">CuidaGo é um serviço da <strong>Prepara Téc</strong><br>CNPJ 64.998.640/0001-15</footer>
   <nav id="tabbar" class="tabbar hidden"></nav>
@@ -34,6 +36,6 @@ window.__cuidagoInstallPrompt=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__cuidagoInstallPrompt=e;window.dispatchEvent(new Event('cuidago-install-ready'));});
 window.addEventListener('appinstalled',function(){window.__cuidagoInstallPrompt=null;window.dispatchEvent(new Event('cuidago-installed'));});
 </script>
-<script src="app.js?v=20261219-prime-990-1"></script>
+<script src="app.js?v=20261219-betim-1"></script>
 </body>
 </html>

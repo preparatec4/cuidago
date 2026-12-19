@@ -843,7 +843,7 @@ function viewAuth(){
       <label>Foto da CNH <span class="pill red">obrigatória</span></label>
       <input name="cnhPhoto" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">Foto inteira e legível da sua CNH. O app confere na hora se é CNH e se nome/CPF/número conferem; foto errada bloqueia o cadastro.</p>
-      <label>Cidade onde você atende</label><input name="city" required placeholder="Sua cidade">
+      <label>Cidade onde você atende</label><input name="city" required placeholder="Ex.: Betim" list="cuidago-cidades">
       <label>Placa da moto (se selecionou moto)</label><input name="motoPlate" placeholder="ABC1D23">
       <label>Foto da moto (se selecionou moto)</label><input name="motoPhoto" type="file" accept="image/*">
       <label>Veículo do carro — modelo/cor (se selecionou carro)</label><input name="vehicle" placeholder="Ex.: Onix prata">
@@ -858,7 +858,7 @@ function viewAuth(){
       <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
       <label>Rua da loja / farmácia</label><input name="phStreet" required placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="phNumber"></div><div><label>Bairro</label><input name="phNeighborhood"></div></div>
-      <label>Cidade</label><input name="phCity" required placeholder="Cidade">
+      <label>Cidade</label><input name="phCity" required placeholder="Cidade" list="cuidago-cidades">
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua loja/farmácia ainda passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
@@ -1480,7 +1480,7 @@ function viewShop(){
       h += `<label>Rua</label><input id="shop-street" oninput="A.shopAddressChanged()" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
       <div class="row"><div><label>Número</label><input id="shop-number" oninput="A.shopAddressChanged()" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
       <div><label>Bairro</label><input id="shop-neighborhood" oninput="A.shopAddressChanged()" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
-      <div class="row"><div><label>Cidade</label><input id="shop-city" oninput="A.shopAddressChanged()" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||''))}"></div>
+      <div class="row"><div><label>Cidade</label><input id="shop-city" oninput="A.shopAddressChanged()" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||''))}" list="cuidago-cidades"></div>
       <div><label>Complemento</label><input id="shop-complement" oninput="A.shopAddressChanged()" value="${esc(f['shop-complement']||'')}"></div></div>`;
     }
     h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
@@ -1733,7 +1733,7 @@ function deliveryAddressFields(prefix, saved){
   return `<label>Rua</label><input id="${prefix}-street" value="${esc(saved.street||'')}" placeholder="Rua">
   <div class="row"><div><label>Número</label><input id="${prefix}-number" value="${esc(saved.number||'')}"></div>
   <div><label>Bairro</label><input id="${prefix}-neighborhood" value="${esc(saved.neighborhood||'')}"></div></div>
-  <div class="row"><div><label>Cidade</label><input id="${prefix}-city" value="${esc(saved.city||'')}" placeholder="Cidade"></div>
+  <div class="row"><div><label>Cidade</label><input id="${prefix}-city" value="${esc(saved.city||'')}" placeholder="Cidade" list="cuidago-cidades"></div>
   <div><label>Complemento</label><input id="${prefix}-complement" value="${esc(saved.complement||'')}"></div></div>`;
 }
 function readAddressFields(prefix){
@@ -3007,7 +3007,7 @@ function viewCleaningForm(){
   <label>Digite seu endereço</label>
   <input id="of-address-search" placeholder="Ex.: Avenida João César de Oliveira" value="${ofVal('of-address-search')}" oninput="A.addressSearchInput(this.value)" autocomplete="off">
   <div id="addr-results"></div>
-  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Contagem" value="${ofVal('of-city')}"></div></div>
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Betim" value="${ofVal('of-city')}" list="cuidago-cidades"></div></div>
   <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
   <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>`;
   h+=`<label>4️⃣ Observação para o(a) faxineiro(a) (opcional)</label>
@@ -3108,7 +3108,7 @@ function viewOrderForm(){
   <label>Digite seu endereço</label>
   <input id="of-address-search" placeholder="Ex.: Avenida João César de Oliveira" value="${ofVal('of-address-search')}" oninput="A.addressSearchInput(this.value)" autocomplete="off">
   <div id="addr-results"></div>
-  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Contagem" value="${ofVal('of-city')}"></div></div>
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Betim" value="${ofVal('of-city')}" list="cuidago-cidades"></div></div>
   <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
   <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>
   <div id="gps-note" class="small muted">${A.lastGps ? '✅ GPS do local capturado. Confira o endereço digitado acima.' : ''}</div>`;
@@ -5745,7 +5745,7 @@ function managerPersonFormHtml(role){
     <label style="display:block"><input type="checkbox" name="vehicleMoto" style="width:auto"> 🛵 Moto</label>
     <label style="display:block"><input type="checkbox" name="vehicleCar" style="width:auto"> 🚗 Carro</label>
     <div class="row"><div><label>CNH</label><input name="cnh" placeholder="Número da CNH"></div>
-    <div><label>Cidade onde atende</label><input name="city" placeholder="Qualquer cidade"></div></div>
+    <div><label>Cidade onde atende</label><input name="city" placeholder="Qualquer cidade" list="cuidago-cidades"></div></div>
     <div class="row"><div><label>Placa da moto</label><input name="motoPlate" placeholder="ABC1D23"></div>
     <div><label>Placa do carro</label><input name="carPlate" placeholder="ABC1D23"></div></div>
     <label>Veículo do carro (modelo/cor)</label><input name="vehicle" placeholder="Ex.: Onix prata">
@@ -5757,7 +5757,7 @@ function managerPersonFormHtml(role){
     <label>Rua</label><input name="phStreet" required placeholder="Rua da empresa">
     <div class="row"><div><label>Número</label><input name="phNumber"></div>
     <div><label>Bairro</label><input name="phNeighborhood"></div>
-    <div><label>Cidade</label><input name="phCity" required placeholder="Cidade"></div></div>
+    <div><label>Cidade</label><input name="phCity" required placeholder="Cidade" list="cuidago-cidades"></div></div>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="ownDelivery" checked style="width:auto;margin-right:8px">Empresa também entrega por conta própria</label>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" checked style="width:auto;margin-right:8px">Aceita entrega CuidaGo (moto/carro acionado ao pagar)</label>`;
   return `<form class="card" onsubmit="return A.addManagerPerson(event,'${role}')">
@@ -5782,7 +5782,7 @@ function managerEditPersonHtml(u){
   <label>CPF</label><input name="cpf" value="${esc(u.cpf||'')}">
   ${['courier','driver'].includes(u.role)?`<div class="row"><div><label>CNH</label><input name="cnh" value="${esc(u.cnh||'')}"></div>
   <div><label>Placa</label><input name="plate" value="${esc(u.plate||'')}"></div>
-  <div><label>Cidade</label><input name="city" value="${esc(u.city||'')}"></div></div>
+  <div><label>Cidade</label><input name="city" value="${esc(u.city||'')}" list="cuidago-cidades"></div></div>
   ${u.role==='driver'?`<label>Veículo</label><input name="vehicle" value="${esc(u.vehicle||'')}">`:''}`:''}
   ${u.role==='pharmacy'?`<label>Nome da empresa</label><input name="pharmacyName" value="${esc(ph.name||u.name||'')}">
   <div class="row"><div><label>CNPJ</label><input name="cnpj" value="${esc(ph.cnpj||u.cnpj||'')}"></div>
@@ -5790,7 +5790,7 @@ function managerEditPersonHtml(u){
   <label>Rua</label><input name="phStreet" value="${esc(addr.street||'')}">
   <div class="row"><div><label>Número</label><input name="phNumber" value="${esc(addr.number||'')}"></div>
   <div><label>Bairro</label><input name="phNeighborhood" value="${esc(addr.neighborhood||'')}"></div>
-  <div><label>Cidade</label><input name="phCity" value="${esc(addr.city||'')}"></div></div>
+  <div><label>Cidade</label><input name="phCity" value="${esc(addr.city||'')}" list="cuidago-cidades"></div></div>
   <label style="display:block;margin:8px 0"><input type="checkbox" name="ownDelivery" ${ph.ownDelivery!==false?'checked':''} style="width:auto;margin-right:8px">Entrega própria da empresa</label>
   <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" ${ph.motoDelivery!==false?'checked':''} style="width:auto;margin-right:8px">Entrega CuidaGo (moto/carro)</label>`:''}
   <label>Nova senha provisória (opcional)</label><input name="password" minlength="6" placeholder="Deixe vazio para manter">
