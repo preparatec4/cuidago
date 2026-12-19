@@ -581,26 +581,26 @@ function markPaymentDeclined(payment, event, pay) {
   payment.checkError = null;
   return was !== 'declined';
 }
-function syncAsaasPayment(payment, pay, event) {
+function syncAsaasPayment(payment, pay, event, trustedEvent) {
   if (!payment || !pay) return null;
   payment.asaasStatus = pay.status || payment.asaasStatus || null;
   payment.asaasBillingType = pay.billingType || payment.asaasBillingType || null;
   if (event) { payment.lastWebhookEvent = event; payment.lastWebhookAt = Date.now(); }
   payment.checkError = null;
-  if (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status)
-      || ['PAYMENT_CONFIRMED','PAYMENT_RECEIVED','PAYMENT_APPROVED_BY_RISK_ANALYSIS'].includes(event)) {
+  // Confirmacao SO pelo status oficial reconsultado no Asaas: evento do
+  // corpo do webhook e forjavel sem token e nunca libera pedido sozinho.
+  if (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status)) {
     if (payment.status === 'declined') { payment.status = 'pending'; payment.declinedAt = null; payment.declineReason = null; }
     return 'confirmed';
   }
-  if (ASAAS_DECLINED_EVENTS.includes(event)) { markPaymentDeclined(payment, event, pay); return 'declined'; }
-  if (event === 'PAYMENT_AWAITING_RISK_ANALYSIS' || pay.status === 'AWAITING_RISK_ANALYSIS') {
+  if (trustedEvent && ASAAS_DECLINED_EVENTS.includes(event)) { markPaymentDeclined(payment, event, pay); return 'declined'; }
+  if ((trustedEvent && event === 'PAYMENT_AWAITING_RISK_ANALYSIS') || pay.status === 'AWAITING_RISK_ANALYSIS') {
     payment.asaasStatus = 'AWAITING_RISK_ANALYSIS';
     if (payment.status !== 'paid') payment.status = 'pending';
     return 'risk_analysis';
   }
-  if (['REFUNDED','CHARGEBACK_REQUESTED'].includes(pay.status)
-      || ['PAYMENT_REFUNDED','PAYMENT_CHARGEBACK_REQUESTED'].includes(event)) { payment.status = 'refunded'; return 'refunded'; }
-  if (pay.status === 'OVERDUE' || event === 'PAYMENT_OVERDUE') {
+  if (['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { payment.status = 'refunded'; return 'refunded'; }
+  if (pay.status === 'OVERDUE') {
     if (payment.status === 'pending') payment.status = 'overdue';
     return 'overdue';
   }
@@ -758,6 +758,9 @@ function primeStatusView(u) {
 }
 function activatePrimePaid(u) {
   const p = u.prime || (u.prime = {});
+  const chargeId = p.payment && p.payment.chargeId;
+  if (chargeId && p.lastPaidChargeId === chargeId) { p.payment.status = 'paid'; return p.paidUntil; }
+  if (chargeId) p.lastPaidChargeId = chargeId;
   const now = Date.now();
   const base = Math.max(now, p.paidUntil || 0, (!p.cancelledAt && p.trialEndsAt) || 0);
   p.paidUntil = base + 30 * 86400000;
@@ -905,7 +908,7 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
       if (ctx.method === 'card' && ctx.payment.cardAttemptAt && !['declined','overdue','refunded'].includes(state)) {
         throw Object.assign(new Error('Este cartão já foi enviado e ainda está em processamento/análise. Toque em “Já paguei — conferir” antes de tentar de novo para não cobrar duas vezes.'), { statusCode: 409 });
       }
-    } catch { /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
+    } catch (e) { if (e && e.statusCode === 409) throw e; /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
   }
   if (!pagamentoReal()) {
     if (!pagamentoSimuladoPermitido()) throw Object.assign(new Error('Pagamento indisponível no momento. Fale com a Prepara Téc.'), { statusCode: 503 });
@@ -1218,7 +1221,9 @@ function expireOrders() {
 // dele (transferencia interna Asaas por walletId). Falha nao some: fica
 // registrado e a entrada da carteira fica pendente p/ Gestora resolver.
 async function payoutCaregiver(order, amount, kind, paymentOverride) {
-  if (order.payment && order.payment.status === 'refunded') amount = 0;
+  if (order.paymentRefundedAt) amount = 0; // chargeback/estorno total: sem repasse
+  else if (order.payment && order.payment.status === 'refunded' && order.refundChoice === 'refund'
+      && order.refundableAmount != null && order.total != null && order.refundableAmount >= order.total - 0.01) amount = 0;
   const now = Date.now();
   let status = 'available', transferId = null, error = null;
   const payObj = paymentOverride || order.payment;
@@ -1948,15 +1953,19 @@ const authAttempts = new Map();
 const withdrawLocks = new Set();
 const paymentLocks = new Set(); // trava anti clique simultaneo (cartao/estorno)
 function authRateLimited(req, key, max = 10, windowMs = 15 * 60000) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(x=>x.trim()).filter(Boolean).pop() || '';
   const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
   const k = ip + '|' + key;
   const now = Date.now();
   let rec = authAttempts.get(k);
   if (!rec || now - rec.firstAt > windowMs) { rec = { count: 0, firstAt: now }; authAttempts.set(k, rec); }
   rec.count++;
+  const gk = 'global|' + key;
+  let grec = authAttempts.get(gk);
+  if (!grec || now - grec.firstAt > windowMs) { grec = { count: 0, firstAt: now }; authAttempts.set(gk, grec); }
+  grec.count++;
   if (authAttempts.size > 5000) for (const [kk, vv] of authAttempts) if (now - vv.firstAt > windowMs) authAttempts.delete(kk);
-  return rec.count > max;
+  return rec.count > max || grec.count > max * 5;
 }
 function newToken() { return crypto.randomBytes(32).toString('hex'); }
 function timingSafeEqualText(a, b) {
@@ -1981,7 +1990,7 @@ function recoverySecretWasUsed(secret) {
 // Freio simples contra tentativa repetida de adivinhar o código da Gestora.
 const managerRecoveryAttempts = new Map(); // chave -> {count, firstAt, lockedUntil}
 function managerRecoveryAttemptKey(req, email) {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(x=>x.trim()).filter(Boolean).pop() || '';
   const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
   return ip + '|' + String(email || '').trim().toLowerCase();
 }
@@ -2317,7 +2326,7 @@ function authUser(req) {
   if (!s) return null;
   if (s.createdAt && Date.now() - s.createdAt > 30 * 86400000) return null;
   const u = findUserById(s.userId);
-  return u && !u.deletedAt ? u : null;
+  return u && !u.deletedAt && !u.disabledAt ? u : null;
 }
 
 // --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
@@ -4659,11 +4668,12 @@ async function handleApi(req, res, pathname, body) {
     let pay = body && body.payment;
     // Nunca confiar só no corpo do webhook: com pagamento real, reconsulta
     // a cobrança no Asaas e usa a resposta oficial para liberar pedido.
-    if (pagamentoReal() && pay && pay.id && !(event && event.startsWith('RECEIVABLE_ANTICIPATION_'))) {
+    if (pagamentoReal() && !(event && event.startsWith('RECEIVABLE_ANTICIPATION_'))) {
+      if (!pay || !pay.id) return sendJson(res, 200, { ok: true, ignored: 'sem-id-da-cobranca' });
       try { pay = await asaasRequest('GET', '/payments/' + encodeURIComponent(pay.id)); }
       catch (e) { return sendJson(res, 200, { ok: true, ignored: 'cobranca-nao-confirmada-no-asaas' }); }
     }
-    if (pagamentoReal() && event && event.startsWith('RECEIVABLE_ANTICIPATION_') && !ASAAS_WEBHOOK_TOKEN) {
+    if (pagamentoReal() && event && event.startsWith('RECEIVABLE_ANTICIPATION_')) {
       const antId = body.anticipation && body.anticipation.id;
       if (!antId) return sendJson(res, 200, { ok: true, ignored: 'antecipacao-sem-token' });
       try { body.anticipation = await asaasRequest('GET', '/anticipations/' + encodeURIComponent(antId)); }
@@ -4671,26 +4681,32 @@ async function handleApi(req, res, pathname, body) {
     }
     if (event && event.startsWith('RECEIVABLE_ANTICIPATION_')) {
       const ant = body.anticipation || {};
+      const antStatus = String(ant.status || '').toUpperCase();
+      const antEvent = antStatus === 'CREDITED' ? 'RECEIVABLE_ANTICIPATION_CREDITED'
+        : antStatus === 'DENIED' ? 'RECEIVABLE_ANTICIPATION_DENIED'
+        : ['CANCELLED','CANCELED'].includes(antStatus) ? 'RECEIVABLE_ANTICIPATION_CANCELLED'
+        : (ASAAS_WEBHOOK_TOKEN ? event : null);
+      if (!antEvent) return sendJson(res, 200, { ok: true, ignored: 'antecipacao-sem-status-oficial' });
       const chargeId = ant.payment || (pay && pay.id) || null;
       const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || [])];
       for (const o of all) {
         if (o.payment && chargeId && o.payment.chargeId === chargeId) {
           o.payment.anticipation = { ...(o.payment.anticipation || {}),
-            status: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited'
-              : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
+            status: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited'
+              : antEvent === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
             id: ant.id || (o.payment.anticipation && o.payment.anticipation.id) || null,
             fee: anticipationFeeOf(ant, o.payment.amount) != null ? anticipationFeeOf(ant, o.payment.amount) : (o.payment.anticipation && o.payment.anticipation.fee) || null,
             feePayer: (o.payment.installments > 1 && o.payment.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora',
-            creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : (o.payment.anticipation && o.payment.anticipation.creditedAt) || null,
-            error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas ' + (event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'negada na análise' : 'cancelada') + ' — cartão libera no prazo normal (até 32 dias) ou Gestora adianta do caixa.' };
+            creditedAt: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : (o.payment.anticipation && o.payment.anticipation.creditedAt) || null,
+            error: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas ' + (antEvent === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'negada na análise' : 'cancelada') + ' — cartão libera no prazo normal (até 32 dias) ou Gestora adianta do caixa.' };
         }
       }
       for (const t of (db.tips || [])) {
         if (chargeId && t.chargeId === chargeId) {
           t.anticipation = { ...(t.anticipation || {}),
-            status: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited' : event === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
-            feePayer: (t.installments > 1 && t.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora', creditedAt: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : null,
-            error: event === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas negada/cancelada.' };
+            status: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? 'credited' : antEvent === 'RECEIVABLE_ANTICIPATION_DENIED' ? 'denied' : 'cancelled',
+            feePayer: (t.installments > 1 && t.installmentInterest > 0) ? 'cliente (juros do parcelamento)' : 'gestora', creditedAt: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? Date.now() : null,
+            error: antEvent === 'RECEIVABLE_ANTICIPATION_CREDITED' ? null : 'Antecipação Asaas negada/cancelada.' };
         }
       }
       await retryPendingCardPayouts();
@@ -4701,7 +4717,7 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('shop:')
         ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
     if (shopOrder) {
-      const state = shopOrder.payment ? syncAsaasPayment(shopOrder.payment, pay, event) : null;
+      const state = shopOrder.payment ? syncAsaasPayment(shopOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') markShopOrderPaid(shopOrder, 'webhook');
       else if (state === 'declined') { shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([shopOrder.userId], shopOrder); }
       else if (state === 'risk_analysis') shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
@@ -4713,14 +4729,14 @@ async function handleApi(req, res, pathname, body) {
         ? (db.deliveryOrders || []).find(o => o.id === String(pay.externalReference).slice(9)) : null));
     const extraOrder = pay && (db.deliveryOrders || []).find(o => o.extraPayment && o.extraPayment.chargeId === pay.id);
     if (extraOrder) {
-      const state = syncAsaasPayment(extraOrder.extraPayment, pay, event);
+      const state = syncAsaasPayment(extraOrder.extraPayment, pay, event, !!ASAAS_WEBHOOK_TOKEN);
       if (state === 'confirmed') applyDeliveryExtra(extraOrder, extraOrder.extraPayment);
       else if (state === 'declined') notifyCardDeclined([extraOrder.familyId], extraOrder);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
     if (deliveryOrder) {
-      const state = deliveryOrder.payment ? syncAsaasPayment(deliveryOrder.payment, pay, event) : null;
+      const state = deliveryOrder.payment ? syncAsaasPayment(deliveryOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') markDeliveryOrderPaid(deliveryOrder, 'webhook');
       else if (state === 'declined') { deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([deliveryOrder.familyId], deliveryOrder); }
       else if (state === 'risk_analysis') deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
@@ -4731,7 +4747,7 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('tip:')
         ? (db.tips || []).find(t => t.id === String(pay.externalReference).slice(4)) : null));
     if (tip) {
-      const state = syncAsaasPayment(tip, pay, event);
+      const state = syncAsaasPayment(tip, pay, event, !!ASAAS_WEBHOOK_TOKEN);
       if (state === 'confirmed') {
         tip.status = 'paid'; tip.paidAt = Date.now();
         await creditTipIfPaid(tip);
@@ -4743,7 +4759,7 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('prime:')
         ? db.users.find(x => x.id === String(pay.externalReference).slice(6)) : null));
     if (primeUser && primeUser.prime && primeUser.prime.payment) {
-      const state = syncAsaasPayment(primeUser.prime.payment, pay, event);
+      const state = syncAsaasPayment(primeUser.prime.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN);
       if (state === 'confirmed') activatePrimePaid(primeUser);
       else if (state === 'refunded') { primeUser.prime.paidUntil = Math.min(primeUser.prime.paidUntil || Date.now(), Date.now()); primeUser.prime.active = primeIsActive(primeUser); }
       await saveDb();
@@ -4752,7 +4768,7 @@ async function handleApi(req, res, pathname, body) {
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
-      const state = order.payment ? syncAsaasPayment(order.payment, pay, event) : null;
+      const state = order.payment ? syncAsaasPayment(order.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') {
         const dispatch = markOrderPaid(order, 'webhook');
         await saveDb();
@@ -4787,9 +4803,11 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, { setupNeeded: !manager, managerEmailHint: manager ? maskEmailHint(manager.email) : null, managerRecoveryConfigured: managerRecoveryConfigured() });
   }
   if (method === 'POST' && pathname === '/api/manager/setup') {
+    if (authRateLimited(req, 'manager-setup', 5)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
     if (db.users.some(u => u.role === 'manager')) return sendErr(res, 409, 'gestora já configurada');
     const { email, password, name } = body || {};
     if (!email || !password) return sendErr(res, 400, 'e-mail e senha são obrigatórios');
+    if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
@@ -4889,7 +4907,7 @@ async function handleApi(req, res, pathname, body) {
       adoptSavedCardFromSameEmail(u);
       const ctx = cardContext(body && body.kind, body && body.id, body && body.tipId, u);
       if (!ctx) return sendErr(res, 404, 'Pagamento não encontrado para esta conta.');
-      const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(x=>x.trim()).filter(Boolean).pop() || '';
       const remoteIp = forwarded || (req.socket && req.socket.remoteAddress) || '';
       try {
         const r = await processCardCheckout(ctx, u, body || {}, remoteIp.replace(/^::ffff:/, ''));
@@ -4904,7 +4922,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/me/card') {
     const u = needAuth(); if (!u) return;
     if (!(body && body.consent)) return sendErr(res, 400, 'Confirme que você autoriza salvar o cartão para pagar com um toque.');
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(x=>x.trim()).filter(Boolean).pop() || '';
     const remoteIp = (forwarded || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
     try {
       const parsed = parseCardCheckout(body || {}, u, 100);
@@ -7390,10 +7408,10 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/orders/mine') {
     const u = needAuth(); if (!u) return;
     if (u.role === 'family') await materializeRecurrences(u.id);
-    if (expireOrders()) await saveDb();
     if (u.role === 'family') {
       await refreshLatePayments(db.orders.filter(x => x.familyId === u.id));
     }
+    if (expireOrders()) await saveDb();
     let list;
     if (u.role === 'family') list = db.orders.filter(o => o.familyId === u.id);
     else if (u.role === 'caregiver') list = db.orders.filter(o => o.caregiverId === u.id);
@@ -7407,8 +7425,8 @@ async function handleApi(req, res, pathname, body) {
     if (caregiverDocumentError(u)) { u.online = false; await saveDb(); return sendErr(res, 403, caregiverDocumentError(u)); }
     if (!u.online) return sendErr(res, 403, 'fique online para ver os pedidos');
     if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
-    if (expireOrders()) await saveDb();
     for (const o of db.orders.filter(x => x.status === 'awaiting_payment')) await refreshPaymentStatus(o);
+    if (expireOrders()) await saveDb();
     processSexFallbacks();
     const list = db.orders.filter(o => o.status === 'pending' && matchesService(u, o) && !(o.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, o)

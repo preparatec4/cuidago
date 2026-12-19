@@ -757,7 +757,7 @@ function viewAuth(){
       <label>Nome ${A.managerSetupNeeded?'(primeiro acesso)':''}</label>
       ${A.managerSetupNeeded?'<input name="name" required placeholder="Seu nome">':''}
       <label>E-mail</label><input name="email" type="email" required value="${esc(A.managerEmail||'')}" placeholder="voce@email.com" autocomplete="username">
-      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="••••••••" autocomplete="current-password">
+      <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="••••••••" autocomplete="current-password">
       <button class="btn btn-blue" type="submit">${A.managerSetupNeeded?'Criar conta da Gestora':'Entrar'}</button>
     </form>`;
     if (!A.managerSetupNeeded) h += `<button class="btn btn-ghost" onclick="A.setAuthMode('managerForgot')">Esqueci a senha da Gestora</button>`;
@@ -772,7 +772,7 @@ function viewAuth(){
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
     <button class="btn btn-ghost" onclick="A.setAuthMode('forgot')">Esqueci minha senha</button>`;
   } else if (mode === 'forgot') {
-    h += `<p class="muted">Informe seu e-mail. O código de recuperação aparece na tela (demonstração — nenhum e-mail é enviado).</p>
+    h += `<p class="muted">Informe seu e-mail. O pedido vai para a Gestora da Prepara Téc, que confere sua identidade e passa o código para você redefinir a senha aqui.</p>
     <form onsubmit="return A.submitForgot(event)">
       <label>E-mail</label><input name="email" type="email" required>
       <button class="btn btn-blue" type="submit">Enviar código</button>
@@ -780,7 +780,7 @@ function viewAuth(){
     <div id="forgot-code"></div>
     <form onsubmit="return A.submitReset(event)" class="hidden" id="reset-form">
       <label>Código</label><input name="code" required placeholder="Código recebido">
-      <label>Nova senha</label><input name="newPassword" type="password" required minlength="4">
+      <label>Nova senha</label><input name="newPassword" type="password" required minlength="6">
       <button class="btn btn-green" type="submit">Redefinir senha</button>
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login</button>`;
@@ -790,7 +790,7 @@ function viewAuth(){
       <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
-      <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
+      <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres">
       ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='cleaner' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
@@ -1103,10 +1103,10 @@ function stopPolling(){ if (A.pollTimer) clearInterval(A.pollTimer); if (A.tickT
 /* Enquanto a pessoa digita (motivo de cancelamento, chat, relatorio...),
    o polling NAO remonta a tela: remontar fechava o teclado, escondia a
    caixa do motivo e apagava o texto a cada 4 segundos. */
-document.addEventListener('input',e=>{ const el=e.target; if(el&&el.id){ el.dataset.dirty='1'; A.lastEditAt=Date.now();
-  if(/^(errand|person|elderly)-/.test(el.id)){ A.errandQuote=null; A.personQuote=null; if(el.id.startsWith('elderly-')){A.elderlyQuote=null;A.elderlyForm=null;} }
+document.addEventListener('input',e=>{ const el=e.target; if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'||el.tagName==='SELECT')){ el.dataset.dirty='1'; A.lastEditAt=Date.now();
+  if(el.id&&/^(errand|person|elderly)-/.test(el.id)){ A.errandQuote=null; A.personQuote=null; if(el.id.startsWith('elderly-')){A.elderlyQuote=null;A.elderlyForm=null;} }
 }});
-document.addEventListener('change',e=>{ const el=e.target; if(el&&el.id){ el.dataset.dirty='1'; A.lastEditAt=Date.now(); }});
+document.addEventListener('change',e=>{ const el=e.target; if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'||el.tagName==='SELECT')){ el.dataset.dirty='1'; A.lastEditAt=Date.now(); }});
 function isEditing(){
   if (A.lastEditAt && Date.now()-A.lastEditAt < 60000 && document.querySelector('[data-dirty]')) return true;
   const el = document.activeElement;
@@ -1178,7 +1178,7 @@ async function pollOnce(){
             try { if (navigator.vibrate) navigator.vibrate([500,150,500,150,900]); } catch(e){}
             if (A.audioUnlocked) playBeep();
             A.msg = '🛒 Compra paga na lojinha: ' + (o.items||[]).map(i=>i.quantity+'x '+i.name).join(', ') + ' — ' + BRL(o.total) + '. Abra Finanças → Pedidos da lojinha.';
-            if (A.tab === 'finances') { await reloadFinances(); render(); } else render();
+            if (!isEditing()) { if (A.tab === 'finances') { await reloadFinances(); render(); } else render(); }
           }
         }
       } catch(e){}
@@ -1512,6 +1512,7 @@ async function reloadShop(){
   if (A.user && ['family','caregiver'].includes(A.user.role)) { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
 }
 A.shopCheckout = async function(){
+  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   captureShopFields();
   const items = shopCartItems().map(it=>({productId:it.product.id, quantity:it.quantity}));
   if (!items.length) { A.err='Seu carrinho está vazio.'; render(); return; }
@@ -1994,6 +1995,7 @@ A.quotePersonRide = async function(){
   } catch(e){ A.err=e.message; render(); }
 };
 A.callPersonRide = async function(){
+  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   try {
     const r = await api('POST','/delivery/checkout',{kind:'person_ride', ...(A.personForm||{}), paymentMethod:A.deliveryMethod});
     A.personQuote = null; await reloadDelivery(); A.msg = r.note;
@@ -2027,6 +2029,7 @@ A.pharmQty = function(pharmacyId, productId, delta){
   render();
 };
 A.pharmacyCheckout = async function(){
+  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   const items = Object.keys(A.pharmCart||{}).map(id=>({productId:id, quantity:Math.round(Number(A.pharmCart[id])||0)})).filter(x=>x.quantity>0);
   const dropoffAddress = readAddressFields('pharm-drop');
   if (!dropoffAddress.street || !dropoffAddress.city) { A.err='Informe rua e cidade de entrega.'; render(); return; }
@@ -2053,6 +2056,7 @@ A.quoteErrand = async function(){
   } catch(e){ A.err=e.message; render(); }
 };
 A.errandCheckout = async function(){
+  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   const f = A.errandForm || {};
   const description = f.description || ((document.getElementById('errand-desc')||{}).value||'').trim();
   const pickupAddress = f.pickupAddress || readAddressFields('errand-pickup');
@@ -2080,6 +2084,7 @@ A.quoteElderly = async function(){
     A.err=''; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.callElderlyCar = async function(){
+  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   try { const r=await api('POST','/delivery/checkout',{kind:'elderly_ride',vehicleType:'car',
       ...(A.elderlyForm||{}),paymentMethod:A.deliveryMethod});
     A.elderlyQuote=null; await reloadDelivery(); A.msg=r.note;
@@ -4346,8 +4351,8 @@ function viewOrderDetail(){
       <button class="btn btn-blue" onclick="A.sendReport('${o.id}')">Enviar relatório</button></div>`;
     }
     h += `<div class="card red" id="sos-box"><h3>🚨 SOS Família — liberado a qualquer momento</h3><p class="muted small">Emergência com o idoso? Avise a família agora pelo app, sem mostrar telefone. O SOS fica liberado desde que você aceita o plantão e durante todo o plantão, mesmo se precisar sair da casa para comprar alguma coisa.</p>
-    <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosType='${t}';render()">${l}</button>`).join('')}</div>
-    <label>O que ocorreu? Descreva para a família${(A.sosType==='outro')?' (obrigatório)':''}</label><input id="sos-desc" placeholder="Ex.: caiu no banheiro, está consciente, sem sangramento">
+    <div class="seg" style="flex-wrap:wrap">${[['queda','Queda'],['falta_de_ar','Falta de ar'],['mal_estar','Mal-estar'],['sangramento','Sangramento'],['outro','Outro']].map(([t,l])=>`<button class="${(A.sosType||'queda')===t?'on':''}" onclick="A.sosDesc=(document.getElementById('sos-desc')||{}).value||'';A.sosType='${t}';render()">${l}</button>`).join('')}</div>
+    <label>O que ocorreu? Descreva para a família${(A.sosType==='outro')?' (obrigatório)':''}</label><input id="sos-desc" value="${esc(A.sosDesc||'')}" placeholder="Ex.: caiu no banheiro, está consciente, sem sangramento">
     <button class="btn btn-red" onclick="A.sendSos('${o.id}')">🚨 Enviar SOS para a família</button>
     <p class="small muted">Risco de vida? Ligue <a href="tel:192">192 (SAMU)</a>.</p></div>`;
     h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com a família</button>`;
@@ -5459,8 +5464,10 @@ A.managerWithdraw = async function(){
   const pixKey = (($('#mg-wd-pix')||{}).value || '').trim();
   if (!amount || amount<=0) { A.err='Informe o valor.'; render(); return; }
   if (!pixKey) { A.err='Informe a chave Pix.'; render(); return; }
-  try { await api('POST','/manager/withdraw',{amount, pixKey}); A.manager.finances = await api('GET','/manager/finances'); A.msg='Saque solicitado (demonstração — sem movimentação real).'; render(); }
+  if (A.managerWithdrawBusy) return; A.managerWithdrawBusy = true;
+  try { const r = await api('POST','/manager/withdraw',{amount, pixKey}); A.manager.finances = await api('GET','/manager/finances'); A.msg = (r && r.note) || 'Saque Pix enviado.'; render(); }
   catch(e){ A.err=e.message; render(); }
+  finally { A.managerWithdrawBusy = false; }
 };
 function viewManagerAds(){
   const cfg = A.managerAdsConfig || { schoolEnabled:true, schoolTitle:'Cursos Prepara Téc', schoolDescription:'' };
