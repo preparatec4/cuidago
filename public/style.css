@@ -300,3 +300,9 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .live-selfie-frame video{transform:scaleX(-1)}
 .live-selfie-oval{position:absolute;left:18%;right:18%;top:8%;bottom:18%;border:3px dashed rgba(30,80,200,.75);border-radius:50%;pointer-events:none}
 .live-selfie .hidden{display:none!important}
+.elderly-choices{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0 12px}
+.elderly-choice{display:flex;gap:8px;align-items:flex-start;text-align:left;background:#fff;border:2px solid var(--line);border-radius:12px;padding:12px;font-size:15px;font-family:inherit;cursor:pointer;color:inherit;min-height:64px}
+.elderly-choice.on{border-color:var(--blue);background:var(--blue-soft);box-shadow:0 0 0 2px var(--blue) inset}
+.elderly-check{flex:0 0 auto;width:24px;height:24px;border-radius:50%;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:800;background:#fff}
+.elderly-choice.on .elderly-check{background:var(--blue);border-color:var(--blue);color:#fff}
+@media(max-width:420px){.elderly-choices{grid-template-columns:1fr}}

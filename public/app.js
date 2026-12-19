@@ -1804,25 +1804,16 @@ function viewDeliveryFamily(opts){
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🚗 Carro para o idoso</h3>
   <p class="small muted">Consulta, exame ou hospital — durante o plantão ou agendado. <b>Idoso só de carro, nunca de moto.</b> Preço a partir de ${BRL(cfg.carMinFee||8)}; você vê o valor antes de confirmar e paga Pix/cartão.</p>
-  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista">
-  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
-  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
-  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', {})}
-  <label>Como quer a corrida?</label>
-  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="one_way" checked onchange="document.getElementById('elderly-wait-wrap').style.display='none'" style="width:auto;margin-right:8px"><b>Só ida</b> — paga uma corrida; na volta, chama outro carro quando quiser</label>
-  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="round_wait" onchange="document.getElementById('elderly-wait-wrap').style.display='block'" style="width:auto;margin-right:8px"><b>Ida + espera + volta</b> — mesmo motorista espera lá (consulta/exame)</label>
-  <div id="elderly-wait-wrap" style="display:none">
-  <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
-  <select id="elderly-wait"><option value="30">Até 30 min</option><option value="60" selected>Até 1 hora</option><option value="90">Até 1h30</option><option value="120">Até 2 horas</option><option value="180">Até 3 horas</option></select>
-  <p class="small muted">🕐 Tolerância de espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b> — motorista esperando perde outras corridas. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você precisa autorizar e pagar +1h pelo app antes de o motorista continuar esperando além do tempo pago; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
-  </div>
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
+  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista" value="${esc(elderlyDraft().description||'')}">
+  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local" value="${esc(elderlyDraft().scheduledAt||'')}">
+  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', elderlyDraft().pickupAddress||saved)}
+  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', elderlyDraft().dropoffAddress||{})}
+  ${elderlyOptionsHtml(cfg)}
   <button class="btn btn-blue" onclick="A.quoteElderly()">Ver valor estimado</button>
   ${A.elderlyQuote?`<div class="price-big">${BRL(A.elderlyQuote.deliveryFee)}</div>
-  ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min de tolerância grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}
-  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
-  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min de tolerância grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}<p class="small">${A.elderlyForm&&A.elderlyForm.companion?'👥 Com acompanhante':'👤 Idoso sozinho'} · ${A.elderlyForm&&A.elderlyForm.wheelchair?'♿ Cadeira de rodas':'Sem cadeira de rodas'}.</p>
+  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.captureElderlyDraft();A.deliveryMethod='pix';render()">Pix</button>
+  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.captureElderlyDraft();A.deliveryMethod='card';render()">Cartão</button></div>
   ${creditSummaryHtml(A.elderlyQuote.deliveryFee)}${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(creditBreakdown(A.elderlyQuote.deliveryFee).charge)}</button>`:''}
   </div>`;
   h += `<div class="card"><h3 style="margin-top:0">📦 Buscar / levar encomenda</h3>
@@ -1846,6 +1837,59 @@ function viewDeliveryFamily(opts){
   ${A.errandQuote?`<div class="price-big">${BRL(A.errandQuote.deliveryFee)}</div><p class="small muted">Estimativa pela distância, confirmada antes de pagar.</p>`:''}
   ${creditNoteHtml()}<button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
   return h;
+}
+
+
+// Opcoes do carro do idoso: estado guardado em A (nao so no DOM), para a
+// marcacao nao sumir quando a tela redesenha (cotacao, Pix/cartao, etc.).
+function elderlyOpts(){
+  if(!A.elderlyOpts) A.elderlyOpts={tripType:'one_way',companion:false,wheelchair:false,waitMinutes:60};
+  return A.elderlyOpts;
+}
+function elderlyDraft(){ if(!A.elderlyDraft) A.elderlyDraft={}; return A.elderlyDraft; }
+A.captureElderlyDraft=function(){
+  const d=elderlyDraft(); const g=id=>document.getElementById(id);
+  if(g('elderly-desc')) d.description=g('elderly-desc').value;
+  if(g('elderly-when')) d.scheduledAt=g('elderly-when').value;
+  if(g('elderly-pickup-street')) d.pickupAddress=readAddressFields('elderly-pickup');
+  if(g('elderly-drop-street')) d.dropoffAddress=readAddressFields('elderly-drop');
+  if(g('elderly-wait')) elderlyOpts().waitMinutes=Number(g('elderly-wait').value||60);
+};
+A.setElderlyOpt=function(key,value){
+  A.captureElderlyDraft();
+  elderlyOpts()[key]=value;
+  // Mudou a escolha depois de cotar: preco antigo nao vale, cota de novo.
+  A.elderlyQuote=null; A.elderlyForm=null;
+  render();
+};
+function elderlyChoiceBtn(key,value,label,sub){
+  const on=elderlyOpts()[key]===value;
+  return `<button type="button" class="elderly-choice${on?' on':''}" aria-pressed="${on}" onclick="A.setElderlyOpt('${key}',${typeof value==='string'?`'${value}'`:value})"><span class="elderly-check">${on?'✓':'○'}</span><span><b>${label}</b>${sub?`<br><span class="small muted">${sub}</span>`:''}</span></button>`;
+}
+function elderlyOptionsHtml(cfg){
+  const o=elderlyOpts(); const round=o.tripType==='round_wait';
+  const waitOpts=[30,60,90,120,180].map(m=>`<option value="${m}"${Number(o.waitMinutes)===m?' selected':''}>${m<60?'Até '+m+' min':m===60?'Até 1 hora':m===90?'Até 1h30':'Até '+(m/60)+' horas'}</option>`).join('');
+  return `<label>Como quer a corrida?</label>
+  <div class="elderly-choices">
+  ${elderlyChoiceBtn('tripType','one_way','Só ida','Paga uma corrida; na volta, chama outro carro quando quiser')}
+  ${elderlyChoiceBtn('tripType','round_wait','Ida + espera + volta','O mesmo motorista espera lá (consulta/exame) e traz o idoso de volta')}
+  </div>
+  ${round?`<div id="elderly-wait-wrap">
+  <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
+  <select id="elderly-wait" onchange="A.setElderlyOpt('waitMinutes',Number(this.value))">${waitOpts}</select>
+  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza e paga +1h pelo app antes de ele continuar esperando; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
+  </div>`:''}
+  <label>Quem vai com o idoso?</label>
+  <div class="elderly-choices">
+  ${elderlyChoiceBtn('companion',false,'Idoso vai sozinho','Só o motorista busca e leva')}
+  ${elderlyChoiceBtn('companion',true,'Vai com acompanhante','Acompanhante/cuidador vai junto no carro')}
+  </div>
+  <label>Cadeira de rodas?</label>
+  <div class="elderly-choices">
+  ${elderlyChoiceBtn('wheelchair',false,'Sem cadeira de rodas','Idoso entra e sai do carro sem cadeira')}
+  ${elderlyChoiceBtn('wheelchair',true,'Com cadeira de rodas','Motorista já sabe e ajuda no embarque')}
+  </div>
+  <p class="small"><b>Escolhido:</b> ${round?'Ida + espera + volta':'Só ida'} · ${o.companion?'com acompanhante':'idoso sozinho'} · ${o.wheelchair?'cadeira de rodas':'sem cadeira de rodas'}.</p>`;
 }
 
 function rideServiceTabs(vehicle){
@@ -1882,25 +1926,16 @@ function errandFormHtml(vehicle, cfg, saved){
 function elderlyFormHtml(cfg, saved){
   return `<div class="card"><h3 style="margin-top:0">👵🚗 Buscar e levar o idoso</h3>
   <p class="small muted">Consulta, exame ou hospital. <b>Idoso só de carro, nunca de moto.</b> Você vê o valor antes, <b>paga Pix ou cartão primeiro</b> e só depois o motorista é chamado.</p>
-  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista">
-  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local">
-  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', saved)}
-  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', {})}
-  <label>Como quer a corrida?</label>
-  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="one_way" checked onchange="document.getElementById('elderly-wait-wrap').style.display='none'" style="width:auto;margin-right:8px"><b>Só ida</b> — paga uma corrida; na volta, chama outro carro quando quiser</label>
-  <label style="display:block;margin:8px 0"><input type="radio" name="elderly-trip" value="round_wait" onchange="document.getElementById('elderly-wait-wrap').style.display='block'" style="width:auto;margin-right:8px"><b>Ida + espera + volta</b> — o mesmo motorista espera lá (consulta/exame) e traz o idoso de volta</label>
-  <div id="elderly-wait-wrap" style="display:none">
-  <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
-  <select id="elderly-wait"><option value="30">Até 30 min</option><option value="60" selected>Até 1 hora</option><option value="90">Até 1h30</option><option value="120">Até 2 horas</option><option value="180">Até 3 horas</option></select>
-  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza e paga +1h pelo app antes de ele continuar esperando; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
-  </div>
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-companion" style="width:auto;margin-right:8px">Acompanhante/cuidador vai junto</label>
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="elderly-wheel" style="width:auto;margin-right:8px">Cadeira de rodas</label>
+  <label>Destino (consulta/exame/hospital)</label><input id="elderly-desc" placeholder="Ex.: consulta cardiologista" value="${esc(elderlyDraft().description||'')}">
+  <label>Data/hora (se agendado)</label><input id="elderly-when" type="datetime-local" value="${esc(elderlyDraft().scheduledAt||'')}">
+  <h3>Buscar o idoso em</h3>${deliveryAddressFields('elderly-pickup', elderlyDraft().pickupAddress||saved)}
+  <h3>Levar para</h3>${deliveryAddressFields('elderly-drop', elderlyDraft().dropoffAddress||{})}
+  ${elderlyOptionsHtml(cfg)}
   <button class="btn btn-blue" onclick="A.quoteElderly()">Ver valor estimado</button>
   ${A.elderlyQuote?`<div class="price-big">${BRL(A.elderlyQuote.deliveryFee)}</div>
-  ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}
-  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
-  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+  ${A.elderlyForm&&A.elderlyForm.roundTrip?`<p class="small">Ida ${BRL(A.elderlyQuote.oneWayFee)} + volta ${BRL(A.elderlyQuote.oneWayFee)} + espera estimada de ${A.elderlyQuote.waiting.estimatedMinutes} min (${A.elderlyQuote.waiting.freeMinutes} min grátis) ${BRL(A.elderlyQuote.waiting.fee)}.</p>`:`<p class="small"><b>Só ida:</b> uma corrida de ${BRL(A.elderlyQuote.oneWayFee)}. Na volta, chame outro carro quando quiser.</p>`}<p class="small">${A.elderlyForm&&A.elderlyForm.companion?'👥 Com acompanhante':'👤 Idoso sozinho'} · ${A.elderlyForm&&A.elderlyForm.wheelchair?'♿ Cadeira de rodas':'Sem cadeira de rodas'}.</p>
+  <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.captureElderlyDraft();A.deliveryMethod='pix';render()">Pix</button>
+  <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.captureElderlyDraft();A.deliveryMethod='card';render()">Cartão</button></div>
   ${creditSummaryHtml(A.elderlyQuote.deliveryFee)}${prepaidNote()}<button class="btn btn-green" onclick="A.callElderlyCar()">Pagar estimativa e chamar carro por ${BRL(creditBreakdown(A.elderlyQuote.deliveryFee).charge)}</button>`:''}
   </div>`;
 }
@@ -2028,16 +2063,16 @@ A.errandCheckout = async function(){
   } catch(e){ A.err=e.message; render(); }
 };
 A.quoteElderly = async function(){
-  const pickupAddress=readAddressFields('elderly-pickup'), dropoffAddress=readAddressFields('elderly-drop');
-  const tripType=(document.querySelector('input[name="elderly-trip"]:checked')||{}).value||'one_way'; const roundTrip=tripType==='round_wait';
-  const waitMinutes=Number((document.getElementById('elderly-wait')||{}).value||60);
+  A.captureElderlyDraft();
+  const o=elderlyOpts(), d=elderlyDraft();
+  const pickupAddress=d.pickupAddress||readAddressFields('elderly-pickup'), dropoffAddress=d.dropoffAddress||readAddressFields('elderly-drop');
+  const tripType=o.tripType||'one_way'; const roundTrip=tripType==='round_wait';
+  const waitMinutes=Number(o.waitMinutes||60);
   try { A.elderlyQuote=await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:'car',tripType,roundTrip,waitMinutes:roundTrip?waitMinutes:0});
     A.elderlyForm={pickupAddress,dropoffAddress,tripType,roundTrip,waitMinutes:roundTrip?waitMinutes:0,
-      companion:document.getElementById('elderly-companion').checked,
-      wheelchair:document.getElementById('elderly-wheel').checked,
-      description:document.getElementById('elderly-desc').value,
-      scheduledAt:document.getElementById('elderly-when').value||null};
-    render(); } catch(e){ A.err=e.message; render(); }
+      companion:!!o.companion, wheelchair:!!o.wheelchair,
+      description:d.description||'', scheduledAt:d.scheduledAt||null};
+    A.err=''; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.callElderlyCar = async function(){
   try { const r=await api('POST','/delivery/checkout',{kind:'elderly_ride',vehicleType:'car',
