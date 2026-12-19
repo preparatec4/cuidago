@@ -720,7 +720,7 @@ function viewRole(){
     ${card('family','👵','Sou cliente / família','Peça cuidador ou faxina, compre na loja e chame carro.')}
     ${card('caregiver','💙','Sou cuidador(a)','Receba pedidos de plantão e ganhe por plantão.')}
     ${card('cleaner','🧹','Sou faxineiro(a)','Receba pedidos de faxina e ganhe por serviço.')}
-    ${card('transport','🛵','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
+    ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
   </div>`;
 }
