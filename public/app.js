@@ -25,7 +25,7 @@ const A = {
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
-  orderForm: { place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true },
+  orderForm: { service: 'caregiver', cleaningSize: 'small', cleaningArrival: '08:00', place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true },
   orderFields: {}, hospitalResults: [], addrSuggestions: [], hospitalGeo: null, hospitalNote: '', addressConfirmed: '', addressNote: '', confirmedGeo: null, confirmingAddress: false, submittingOrder: false, cardDrafts: {},
   sosAlerts: [], sosTimer: null, primeEntries: [], primeTool: null,
   currentOrder: null,
@@ -370,9 +370,9 @@ function setTabbar(){
   if (!A.user) { bar.classList.add('hidden'); bar.innerHTML=''; $('#btn-logout').classList.add('hidden'); $('#top-role').classList.add('hidden'); return; }
   $('#btn-logout').classList.remove('hidden');
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
-  roleEl.textContent = ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[A.user.role] || 'Gestora';
+  roleEl.textContent = isCleanerUser(A.user) ? 'Faxineiro(a)' : ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[A.user.role] || 'Gestora';
   const tabs = A.user.role === 'family'
-    ? [['home','Início','⌂'],['order','Pedir cuidador','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['order','Pedir','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
     ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
@@ -698,31 +698,37 @@ A.voiceListen = function(){
   }
 };
 function statusPill(st){
-  const map = { awaiting_payment:['red','Aguardando pagamento'], pending:['grey','Pago · buscando cuidador'], no_caregiver:['red','Sem cuidador — escolha estorno ou crédito'], expired_unpaid:['red','Expirado — conferir pagamento'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
+  const map = { awaiting_payment:['red','Aguardando pagamento'], pending:['grey','Pago · buscando profissional'], no_caregiver:['red','Sem profissional — escolha estorno ou crédito'], expired_unpaid:['red','Expirado — conferir pagamento'], accepted:['blue','Confirmado'], arrived:['blue','Chegou'], in_progress:['green','Em andamento'], completed:['green','Concluído'], cancelled:['red','Cancelado'] };
   const m = map[st] || ['grey', st];
   return `<span class="pill ${m[0]}">${m[1]}</span>`;
 }
 const levelLabel = l => ({independente:'Independente', semi:'Semi-dependente', dependente:'Dependente'})[l] || l || '—';
 const placeLabel = p => p === 'hospital' ? 'Hospital' : 'Em casa';
+const isCleanerUser = u => !!(u && u.role === 'caregiver' && u.professionalType === 'cleaner');
+const isCleaning = o => !!(o && o.serviceType === 'cleaning');
+const cleaningSizeLabel = k => ({small:'Casa pequena',medium:'Casa média',large:'Casa grande'})[k] || 'Casa';
+const cleaningPrices = () => (A.settings && A.settings.cleaning) || {small:200,medium:250,large:320};
 
 /* ---------- role chooser ---------- */
 function viewRole(){
-  return `<h1>Bem-vindo(a) ao CuidaGo</h1>
-  <p class="muted">Cuidador de idosos quando você precisa. Escolha como você vai entrar:</p>
+  const card = (role, icon, title, desc) => `<button class="role-card" onclick="A.goRole('${role}')"><span class="role-icon" aria-hidden="true">${icon}</span><span class="role-title">${title}</span><span class="role-desc">${desc}</span></button>`;
+  return `<div class="role-head"><div><h1>Bem-vindo(a) ao CuidaGo</h1>
+  <p class="muted">Cuidador de idosos e faxina quando você precisa. Escolha como você vai entrar:</p></div>
+  <button class="gear-btn" onclick="A.goRole('manager')" aria-label="Configurações" title="Configurações">⚙️</button></div>
   ${installButtonHtml()}
   <div class="role-grid">
-    <button class="role-card" onclick="A.goRole('family')"><h2>👵 Sou cliente / família</h2><p>Peça cuidador para casa ou hospital, compre na loja/farmácia e chame carro para o idoso.</p></button>
-    <button class="role-card" onclick="A.goRole('caregiver')"><h2>💙 Sou cuidador(a)</h2><p>Receba pedidos de plantão e ganhe por plantão.</p></button>
-    <button class="role-card" onclick="A.goRole('transport')"><h2>🛵🚗 Sou motorista / motoqueiro</h2><p>Um cadastro só: selecione carro, moto ou os dois. Entregas e transporte em qualquer cidade.</p></button>
-    <button class="role-card" onclick="A.goRole('pharmacy')"><h2>💊 Sou loja / farmácia</h2><p>Venda pelo app com entrega própria ou motoqueiro/motorista CuidaGo.</p></button>
-    <button class="role-card" onclick="A.goRole('manager')"><h2>⚙️ Área da Gestora</h2><p>Monitoramento no mapa, preços, finanças, anúncios, alertas e pessoas.</p></button>
+    ${card('family','👵','Sou cliente / família','Peça cuidador ou faxina, compre na loja e chame carro.')}
+    ${card('caregiver','💙','Sou cuidador(a)','Receba pedidos de plantão e ganhe por plantão.')}
+    ${card('cleaner','🧹','Sou faxineiro(a)','Receba pedidos de faxina e ganhe por serviço.')}
+    ${card('transport','🛵','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
+    ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
   </div>`;
 }
 
 /* ---------- auth ---------- */
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
-  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
+  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
@@ -786,7 +792,27 @@ function viewAuth(){
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
       <label>Senha</label><input name="password" type="password" required minlength="4" placeholder="Mínimo 4 caracteres">
       ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
-      ${role==='caregiver' ? `
+      ${role==='cleaner' ? `
+      <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
+      <select name="sex" required>
+        <option value="">Selecione…</option>
+        <option value="female">👩 Mulher — sou faxineira</option>
+        <option value="male">👨 Homem — sou faxineiro</option>
+      </select>
+      <label>Há quanto tempo você faz faxina?</label>
+      <select name="experienceYears" required>
+        <option value="">Selecione…</option>
+        <option value="0">Menos de 1 ano</option><option value="1">1 ano</option><option value="2">2 anos</option>
+        <option value="3">3 anos</option><option value="5">5 anos</option><option value="8">8 anos</option>
+        <option value="10">10 anos ou mais</option>
+      </select>
+      <p class="small muted">✅ <b>Sem certificado:</b> para faxina não pedimos certificado. Só foto do rosto ao vivo e atestado de bons antecedentes conferido.</p>
+      <label>Atestado de bons antecedentes <span class="pill red">obrigatório</span></label>
+      <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. O app confere na hora se é atestado de antecedentes e se está no seu nome/CPF; documento errado bloqueia o cadastro. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>.</p>
+      <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e atestado conferido, você já fica online e recebe faxinas, sem esperar aprovação. Transporte de moto/carro até o local é opcional, pelo app.</p>
+      <span></span>`
+      : role==='caregiver' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
       <select name="sex" required>
         <option value="">Selecione…</option>
@@ -854,6 +880,7 @@ function termsSummary(role){
   const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
+  if(role==='cleaner') return base+'Sei que Pix cai imediato no fim da faxina e cartão cai em até 2 dias úteis. Respondo pela faxina que eu prestar. Transporte até o local é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
 }
@@ -890,7 +917,15 @@ A.submitRegister = async function(ev){
     body.identityCapture = A.registrationSelfie.identityCapture;
     const submitBtn = ev.target.querySelector('button[type="submit"]');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '🔎 Conferindo rosto e documentos…'; }
-    if (A.authRole === 'caregiver') {
+    if (A.authRole === 'cleaner') {
+      const backgroundCheck = f.get('backgroundCheck');
+      if (!backgroundCheck || !backgroundCheck.size) throw new Error('Envie a foto ou o PDF do atestado de bons antecedentes para concluir o cadastro.');
+      body.backgroundCheck = await documentFileToDataURL(backgroundCheck,'atestado de bons antecedentes');
+      body.backgroundCheckName = backgroundCheck.name || 'atestado-bons-antecedentes';
+      body.sex = f.get('sex');
+      if (!body.sex) throw new Error('Informe se você é mulher ou homem para concluir o cadastro.');
+      body.experienceYears = Number(f.get('experienceYears'));
+    } else if (A.authRole === 'caregiver') {
       const cert = f.get('certPhoto');
       if (!cert || !cert.size) throw new Error('Envie a foto do seu certificado para concluir o cadastro.');
       body.certPhoto = await documentFileToDataURL(cert,'certificado de cuidador(a)');
@@ -933,6 +968,7 @@ A.submitRegister = async function(ev){
     A.registrationSelfie = null;
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
+    if (A.authRole==='cleaner') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber faxinas.';
     if (A.authRole==='transport') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber corridas.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
   } catch(e){
@@ -2561,7 +2597,8 @@ A.replySupport = async function(id){
 function viewFamilyHome(){
   const act = activeOrders();
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
-  <button class="btn btn-red btn-hero" onclick="A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
+  <button class="btn btn-red btn-hero" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
+  <button class="btn btn-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
@@ -2578,8 +2615,8 @@ function orderCard(o, clickable){
   const click = clickable ? `onclick="A.openOrder('${o.id}')"` : '';
   const style = clickable ? 'style="cursor:pointer"' : '';
   return `<div class="order-card" ${click} ${style}>
-    <h3>${placeLabel(o.place)} ${o.level? '· '+levelLabel(o.level):''} · ${o.duration}h ${statusPill(o.status)}</h3>
-    <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')} · ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
+    <h3>${isCleaning(o) ? '🧹 Faxina · '+cleaningSizeLabel(o.cleaningSize) : placeLabel(o.place)+' '+(o.level? '· '+levelLabel(o.level):'')+' · '+o.duration+'h'} ${statusPill(o.status)}</h3>
+    <div class="meta">${isCleaning(o) ? '🧹 '+(o.observation?esc(o.observation)+' · ':'') : '👵 '+esc(o.elder && o.elder.name || 'Idoso(a)')+' · '}${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
     <div class="meta">📅 ${o.date?esc(o.date.split('-').reverse().join('/')):dt(o.createdAt)} · ${esc(o.windowLabel||(o.duration+'h'))}${o.arrivalTime?' · chegada '+esc(o.arrivalTime.replace(':00','h')):''} · 💳 ${o.paymentMethod==='pix'?'Pix':'Cartão'}</div>
     <div class="price-big">${BRL(o.total)}</div>
     ${o.creditApplied>0?`<div class="meta">💰 Crédito no app − ${BRL(o.creditApplied)} = <b>${BRL(o.chargeAmount!=null?o.chargeAmount:o.total-o.creditApplied)} no Pix/cartão</b></div>`:''}
@@ -2720,7 +2757,7 @@ function shiftAvailability(dateStr){
   }
   return av;
 }
-const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes','of-coupon','of-address-search','of-med-name','of-med-dose','of-med-time','of-med-instructions'];
+const OF_IDS = ['of-date','of-hosp-name','of-hosp-sector','of-hosp-floor','of-hosp-bed','of-street','of-number','of-neighborhood','of-city','of-elder-name','of-elder-age','of-elder-notes','of-coupon','of-address-search','of-med-name','of-med-dose','of-med-time','of-med-instructions','of-cleaning-obs'];
 function captureOrderFields(){
   OF_IDS.forEach(id=>{ const el=document.getElementById(id); if (el) A.orderFields[id]=el.value; });
   if (A.orderFields['of-date']) A.orderForm.date=A.orderFields['of-date'];
@@ -2741,8 +2778,43 @@ function orderError(msg){
   if (!box) { box = document.createElement('div'); box.id='of-err'; box.className='err'; const h=document.querySelector('#app h1'); if (h) h.after(box); }
   if (box) { box.textContent = msg; box.scrollIntoView({behavior:'smooth', block:'center'}); }
 }
+function serviceToggleHtml(){
+  const f=A.orderForm;
+  return `<label>O que você precisa?</label><div class="seg seg-shift">
+    <button type="button" class="${f.service!=='cleaning'?'on':''}" onclick="captureOrderFields();A.orderForm.service='caregiver';render()"><span>💙 Cuidador de idosos</span></button>
+    <button type="button" class="${f.service==='cleaning'?'on':''}" onclick="captureOrderFields();A.orderForm.service='cleaning';render()"><span>🧹 Faxina</span></button>
+  </div>`;
+}
+function viewCleaningForm(){
+  const f=A.orderForm; const prices=cleaningPrices();
+  const spNow=saoPauloNow(); const effDate=f.date||A.orderFields['of-date']||spNow.date;
+  const price=Number(prices[f.cleaningSize]||0);
+  const sizes=[['small','🏠 Casa pequena','Até 2 quartos'],['medium','🏡 Casa média','3 quartos'],['large','🏘️ Casa grande','4 quartos ou mais']];
+  let h=`<h1>Pedir faxina</h1>${banner()}${serviceToggleHtml()}`;
+  h+=`<label>1️⃣ Tamanho da casa</label><div class="levels">`+sizes.map(([k,t,d])=>`<button type="button" class="level-card ${f.cleaningSize===k?'sel':''}" onclick="captureOrderFields();A.orderForm.cleaningSize='${k}';render()"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${BRL(prices[k])}</span></button>`).join('')+`</div>`;
+  h+=`<label>2️⃣ Data da faxina</label><input type="date" id="of-date" required min="${spNow.date}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
+  <label>Horário de chegada</label><select id="of-cleaning-arrival" onchange="captureOrderFields();A.orderForm.cleaningArrival=this.value;render()">
+  ${[6,7,8,9,10,11,12,13,14,15,16,17,18].map(hr=>{const v=String(hr).padStart(2,'0')+':00';return `<option value="${v}" ${f.cleaningArrival===v?'selected':''}>${hr}h</option>`;}).join('')}</select>`;
+  h+=`<h2>3️⃣ Endereço da faxina</h2>
+  <label>Digite seu endereço</label>
+  <input id="of-address-search" placeholder="Ex.: Avenida João César de Oliveira" value="${ofVal('of-address-search')}" oninput="A.addressSearchInput(this.value)" autocomplete="off">
+  <div id="addr-results"></div>
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div></div>
+  <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
+  <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>`;
+  h+=`<label>4️⃣ Observação para o(a) faxineiro(a) (opcional)</label>
+  <textarea id="of-cleaning-obs" placeholder="Ex.: tem cachorro, trazer produtos, focar na cozinha e banheiros…">${ofVal('of-cleaning-obs')}</textarea>
+  <h2>Pagamento</h2>
+  <div class="seg"><button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button><button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button></div>
+  <div class="shift-info">💳 <b>Primeiro você paga, depois o chamado libera</b> para os faxineiros. Se não conseguir faxineiro, você escolhe: <b>estorno</b> ou <b>crédito no app</b>.${A.wallet&&A.wallet.creditBalance>0?` Seu crédito de <b>${BRL(A.wallet.creditBalance)}</b> abate automaticamente.`:''}</div>
+  ${price?creditSummaryHtml(price):''}
+  <div class="order-summary"><span>🧹 ${cleaningSizeLabel(f.cleaningSize)} · ${esc(effDate.split('-').reverse().join('/'))} · chegada ${esc((f.cleaningArrival||'08:00').replace(':00','h'))}</span><b>${BRL(creditBreakdown(price).charge)}</b></div>
+  <button class="btn btn-red" id="of-submit" ${A.submittingOrder?'disabled':''} onclick="A.submitOrder()">${A.submittingOrder?'⏳ Enviando pedido… não toque de novo':'Pagar e pedir faxina · '+BRL(creditBreakdown(price).charge)}</button>`;
+  return h;
+}
 function viewOrderForm(){
   const f = A.orderForm;
+  if (f.service==='cleaning') return viewCleaningForm();
   const spNow = saoPauloNow();
   const defaultDate = spNow.minutes < 7*60
     ? new Date(Date.parse(spNow.date + 'T12:00:00Z') - 86400000).toISOString().slice(0,10)
@@ -2760,7 +2832,7 @@ function viewOrderForm(){
   const shiftLabel = f.duration===24
     ? (f.h24Mode==='proportional' ? '24h proporcional · agora ('+q24.startTxt+') até 07h · '+q24.hoursTxt : f.h24Mode==='full_now' ? '24h cheias · agora ('+q24.startTxt+') até '+q24.startTxt+' de amanhã' : '24h agendado · 07h–07h')
     : (f.shift==='night' ? 'Noite · 19h–07h' : 'Dia · 07h–19h');
-  let h = `<h1>Pedir cuidador</h1>${banner()}`;
+  let h = `<h1>Pedir cuidador</h1>${banner()}${serviceToggleHtml()}`;
   // 2) Local
   h += `<label>1️⃣ Onde vai ser o cuidado?</label><div class="seg" role="tablist">
     <button class="${f.place==='home'?'on':''}" onclick="A.setPlace('home')">🏠 Em casa</button>
@@ -3021,6 +3093,26 @@ A.submitOrder = async function(){
   if(A.submittingOrder) return;
   captureOrderFields(); clearOrderError();
   const f = A.orderForm;
+  if (f.service==='cleaning') {
+    const v=id=>String(A.orderFields[id]||'').trim();
+    const date=v('of-date')||f.date;
+    if (!date) return orderError('Escolha a data da faxina.');
+    if (!v('of-street')||!v('of-number')||!v('of-neighborhood')||!v('of-city')) return orderError('Digite seu endereço, o número e o bairro.');
+    if (!A.addressConfirmed || A.addressConfirmed!==A.addressSnapshot()) A.autoConfirmManual();
+    const body={serviceType:'cleaning',cleaningSize:f.cleaningSize,observation:v('of-cleaning-obs'),date,arrivalTime:f.cleaningArrival||'08:00',
+      address:{street:v('of-street'),number:v('of-number'),neighborhood:v('of-neighborhood'),city:v('of-city')},paymentMethod:f.paymentMethod};
+    const geo=A.confirmedGeo||A.lastGps; if(geo){body.lat=geo.lat;body.lng=geo.lng;}
+    A.submittingOrder=true;
+    const btn=document.getElementById('of-submit'); if(btn){btn.disabled=true;btn.textContent='⏳ Enviando pedido… não toque de novo';}
+    try{
+      const o=await api('POST','/orders',body);
+      A.msg=o.status==='awaiting_payment'?'Falta pagar: assim que o pagamento confirmar, o chamado libera para os faxineiros.':'Pagamento confirmado! Chamado liberado para os faxineiros.';
+      A.submittingOrder=false; A.orderFields={}; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null;
+      A.mine=await api('GET','/orders/mine'); try{A.extras=await api('GET','/family/extras');}catch(e){}
+      A.currentOrder=o; A.screen='order'; A.tab='home'; render();
+    }catch(e){ A.submittingOrder=false; const b=document.getElementById('of-submit'); if(b){b.disabled=false;b.textContent='Pagar e pedir faxina';} orderError(e.message||'Não foi possível enviar o pedido.'); }
+    return;
+  }
   const val = id => String(A.orderFields[id] || '').trim();
   let street=val('of-street'), number=val('of-number'), neighborhood=val('of-neighborhood'), city=val('of-city');
   const elderName=val('of-elder-name');
@@ -3257,6 +3349,16 @@ function activeShiftPanelHtml(){
   const act = A.mine.filter(o=>['accepted','arrived','in_progress'].includes(o.status));
   if (!act.length) return '';
   return act.map(o=>{
+    if (isCleaning(o)) {
+      const st=o.status==='accepted'?'Faxina aceita — a caminho':o.status==='arrived'?'Você chegou — inicie a faxina':'Faxina em andamento';
+      return `<div class="card active-shift"><h2 style="margin:0">🧹 ${st}</h2>
+      <div class="meta">${cleaningSizeLabel(o.cleaningSize)} · 📅 ${esc((o.date||'').split('-').reverse().join('/'))} · chegada ${esc((o.arrivalTime||'').replace(':00','h'))}</div>
+      <div class="meta">📍 ${esc(o.address?[o.address.street,o.address.number,o.address.neighborhood,o.address.city].filter(Boolean).join(', '):'')}</div>
+      ${o.observation?`<div class="meta">📝 ${esc(o.observation)}</div>`:''}${payMethodBanner(o.paymentMethod,'plantao')}
+      ${o.status==='accepted'?caregiverRideHtml(o):''}
+      <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o cliente</button>
+      <button class="btn btn-green" onclick="A.openOrder('${o.id}')">${o.status==='accepted'?'🚗 Abrir faxina — cheguei no local':o.status==='arrived'?'▶️ Abrir faxina — iniciar':'Abrir faxina'}</button></div>`;
+    }
     const arrived = ['arrived','in_progress'].includes(o.status);
     const started = o.status==='in_progress';
     const statusTxt = o.status==='accepted' ? 'Plantão aceito — a caminho' : o.status==='arrived' ? 'Você chegou — inicie o plantão' : 'Plantão em andamento';
@@ -3319,8 +3421,9 @@ function viewCaregiverHome(){
   else if (!A.orders.length) h += `<div class="empty">Nenhum pedido disponível no momento.<br>Deixe o som ativado — avisamos quando chegar um.</div>`;
   else A.orders.forEach(o=>{
     const isNew = A.alertedOrderIds.has(o.id);
-    h += `<div class="order-card alert"><h3>${isNew?'<span class="blink" style="color:var(--red)">🔔 NOVO PEDIDO</span><br>':''}${placeLabel(o.place)} ${o.level?'· '+levelLabel(o.level):''} · ${o.duration}h</h3>
-    <div class="meta">👵 ${esc(o.elder && o.elder.name || 'Idoso(a)')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''}</div>
+    h += `<div class="order-card alert"><h3>${isNew?'<span class="blink" style="color:var(--red)">🔔 NOVO PEDIDO</span><br>':''}${isCleaning(o)?'🧹 Faxina · '+cleaningSizeLabel(o.cleaningSize):placeLabel(o.place)+' '+(o.level?'· '+levelLabel(o.level):'')+' · '+o.duration+'h'}</h3>
+    <div class="meta">${isCleaning(o)?'📅 '+esc((o.date||'').split('-').reverse().join('/'))+' · chegada '+esc((o.arrivalTime||'').replace(':00','h')):'👵 '+esc(o.elder && o.elder.name || 'Idoso(a)')+(o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : '')}</div>
+    ${isCleaning(o)&&o.observation?`<div class="meta">📝 ${esc(o.observation)}</div>`:''}
     <div class="meta">📍 ${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '')}</div>
     ${o.hospital ? `<div class="meta">🏥 ${esc(o.hospital.name||'')} ${esc(o.hospital.sector||'')} ${esc(o.hospital.bed||'')}</div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
@@ -3328,7 +3431,7 @@ function viewCaregiverHome(){
     <div class="price-big">${BRL(o.total)}</div>
     <div class="small muted">Você recebe ${BRL(o.caregiverShare != null ? o.caregiverShare : o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:78)||78)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
     ${moneyNote()}
-    <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">Aceitar plantão</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
+    <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">${isCleaning(o)?'Aceitar faxina':'Aceitar plantão'}</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
   });
   h += adsStrip();
   return h;
@@ -3384,11 +3487,11 @@ function viewCaregiverAgenda(){
   const upcoming = A.mine.filter(o=>['accepted','arrived','in_progress'].includes(o.status));
   const done = A.mine.filter(o=>o.status==='completed');
   let h = `<h1>Agenda</h1>${banner()}`;
-  h += `<h2>Plantões ativos</h2>`;
-  if (!upcoming.length) h += `<div class="empty">Nenhum plantão ativo.</div>`;
+  h += `<h2>${isCleanerUser(A.user)?'Faxinas ativas':'Plantões ativos'}</h2>`;
+  if (!upcoming.length) h += `<div class="empty">${isCleanerUser(A.user)?'Nenhuma faxina ativa.':'Nenhum plantão ativo.'}</div>`;
   upcoming.forEach(o=>{ h += orderCard(o, true); });
   h += `<h2>Concluídos</h2>`;
-  if (!done.length) h += `<div class="empty">Nenhum plantão concluído ainda.</div>`;
+  if (!done.length) h += `<div class="empty">${isCleanerUser(A.user)?'Nenhuma faxina concluída ainda.':'Nenhum plantão concluído ainda.'}</div>`;
   done.slice(0,10).forEach(o=>{ h += orderCard(o, true); });
   return h;
 }
@@ -3436,7 +3539,7 @@ function viewCaregiverAccount(){
   ${(w.entries||[]).slice(0,15).map(e=>`<div class="kv"><span>${esc(e.type==='withdraw'?'Saque':e.kind==='tip'?'💝 Gorjeta (100% sua)':'Recebimento')} · ${dt(e.createdAt)}${e.note?'<br><span class="small muted">'+esc(e.note)+'</span>':''}</span><b>${e.type==='withdraw'?'-':'+'} ${BRL(e.amount)} <span class="pill grey">${e.status==='pending'?'⏳ a receber':e.status==='available'?'✅ disponível':esc(e.status||'')}</span>${payMethodEntryLabel(e)}</b></div>`).join('') || '<p class="muted small">Sem movimentações.</p>'}
   </div>`;
   h += savedCardAccountHtml();
-  h += `<div class="card"><h3>📄 Certificado</h3>
+  if (!isCleanerUser(A.user)) h += `<div class="card"><h3>📄 Certificado</h3>
   <div class="kv"><span>Status</span><b>${esc(c.certReview || A.user.certReview || '—')}</b></div>
   ${c.renewalDeadline ? `<div class="kv"><span>Prazo de renovação</span><b>${dt(c.renewalDeadline)}</b></div><div class="kv"><span>Dias restantes</span><b>${c.daysLeft!=null?c.daysLeft:'—'}</b></div>` : ''}
   ${A.user.certPhoto ? `<img class="preview" src="${esc(A.user.certPhoto)}" alt="Certificado">` : ''}
@@ -3452,7 +3555,7 @@ function viewCaregiverAccount(){
   <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
   h += accountPhotoCardHtml();
   h += `<div class="card"><h3>👩👨 Você é mulher ou homem?</h3>
-  ${A.user.sex ? `<div class="kv"><span>Cadastrado</span><b>${A.user.sex==='female'?'👩 Mulher — cuidadora':'👨 Homem — cuidador'}</b></div>` : '<div class="cert-banner renewal"><b>Falta informar.</b> A família pode escolher cuidadora mulher ou cuidador homem e o app chama primeiro quem ela escolheu. Sem informar, você só recebe quando o pedido abrir para todos.</div>'}
+  ${A.user.sex ? `<div class="kv"><span>Cadastrado</span><b>${A.user.sex==='female'?(isCleanerUser(A.user)?'👩 Mulher — faxineira':'👩 Mulher — cuidadora'):(isCleanerUser(A.user)?'👨 Homem — faxineiro':'👨 Homem — cuidador')}</b></div>` : '<div class="cert-banner renewal"><b>Falta informar.</b> A família pode escolher cuidadora mulher ou cuidador homem e o app chama primeiro quem ela escolheu. Sem informar, você só recebe quando o pedido abrir para todos.</div>'}
   <div class="seg seg-shift">
     <button type="button" class="${A.user.sex==='female'?'on':''}" onclick="A.saveSex('female')"><span>👩 Sou mulher</span></button>
     <button type="button" class="${A.user.sex==='male'?'on':''}" onclick="A.saveSex('male')"><span>👨 Sou homem</span></button>
@@ -3460,7 +3563,7 @@ function viewCaregiverAccount(){
   h += `<div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
-  <div class="kv"><span>Tempo de cuidador(a)</span><b>${A.user.experienceYears!=null ? A.user.experienceYears + ' ano(s)' : '—'}</b></div></div>`;
+  <div class="kv"><span>${isCleanerUser(A.user)?'Tempo de faxina':'Tempo de cuidador(a)'}</span><b>${A.user.experienceYears!=null ? A.user.experienceYears + ' ano(s)' : '—'}</b></div></div>`;
   if ((c.certReview||A.user.certReview)==='blocked') {
     h += `<div class="cert-banner blocked"><b>⛔ Conta bloqueada.</b> Envie um certificado válido acima para solicitar nova conferência.</div>`;
   }
@@ -3888,31 +3991,34 @@ function viewOrderDetail(){
   const isCaregiver = me.role === 'caregiver';
   const isFamily = me.role === 'family';
   const active = ['accepted','arrived','in_progress'].includes(o.status);
-  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToApp()">← Voltar</button><h1>Plantão ${placeLabel(o.place)} · ${o.duration}h</h1>${banner()}${isFamily?paymentResultBanner(o.payment,'Pagamento liberado — chamado liberado'):''}${statusPill(o.status)}${isCaregiver?payMethodBanner(o.paymentMethod,'plantao'):''}`;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToApp()">← Voltar</button><h1>${isCleaning(o)?'🧹 Faxina · '+cleaningSizeLabel(o.cleaningSize):'Plantão '+placeLabel(o.place)+' · '+o.duration+'h'}</h1>${banner()}${isFamily?paymentResultBanner(o.payment,'Pagamento liberado — chamado liberado'):''}${statusPill(o.status)}${isCaregiver?payMethodBanner(o.paymentMethod,'plantao'):''}`;
   // 4-step tracking
   const steps = ['Confirmado','A caminho','Chegou','Em andamento'];
   const idx = o.status==='pending' ? 0 : stepIndex(o.status);
   h += `<div class="steps">` + steps.map((s,i)=>`<div class="step ${i<=idx && o.status!=='pending' || (o.status==='pending'&&i===0) ? 'done':''}">${s}</div>`).join('') + `</div>`;
   h += `<div class="card">
-    <div class="kv"><span>Idoso(a)</span><b>${esc(o.elder && o.elder.name || '—')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''}</b></div>
-    <div class="kv"><span>Nível</span><b>${o.level ? levelLabel(o.level) : '— (hospital)'}</b></div>
+    ${isCleaning(o)?`<div class="kv"><span>Serviço</span><b>🧹 Faxina · ${cleaningSizeLabel(o.cleaningSize)}</b></div>
+    <div class="kv"><span>Data / chegada</span><b>${esc((o.date||'').split('-').reverse().join('/'))} · ${esc((o.arrivalTime||'').replace(':00','h'))}</b></div>
+    ${o.observation?`<div class="kv"><span>Observação</span><b>${esc(o.observation)}</b></div>`:''}`
+    :`<div class="kv"><span>Idoso(a)</span><b>${esc(o.elder && o.elder.name || '—')}${o.elder && o.elder.age ? ' · ' + o.elder.age + ' anos' : ''}</b></div>
+    <div class="kv"><span>Nível</span><b>${o.level ? levelLabel(o.level) : '— (hospital)'}</b></div>`}
     <div class="kv"><span>Endereço</span><b>${esc(o.address ? [o.address.street, o.address.number, o.address.neighborhood, o.address.city].filter(Boolean).join(', ') : '—')}</b></div>
     ${o.hospital ? `<div class="kv"><span>Hospital</span><b>${esc([o.hospital.name,o.hospital.sector,o.hospital.floor,o.hospital.bed].filter(Boolean).join(' · ')||'—')}</b></div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
     ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 ${esc((o.dynamicApplied||[]).map(x=>x.label).join(', ')||'Acréscimo')} (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
     ${o.listTotal!=null && o.discountAmount>0 ? `<div class="kv"><span>Valor do plantão</span><b>${BRL(o.listTotal)}</b></div><div class="kv"><span>${esc(o.discountLabel||'Desconto')}</span><b>− ${BRL(o.discountAmount)}</b></div>` : ''}
-    <div class="kv"><span>Total do plantão ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
+    <div class="kv"><span>Total ${isCleaning(o)?'da faxina':'do plantão'} ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
     ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
-    ${o.caregiverName ? `<div class="kv"><span>Cuidador(a)</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
+    ${o.caregiverName ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'}</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId ? `<div class="kv"><span>Pedido direto</span><b>⭐ ${esc(o.preferredCaregiverName||'favorito')}</b></div>` : ''}
     ${o.caregiverSexPreference&&o.caregiverSexPreference!=='any' ? `<div class="kv"><span>Preferência</span><b>${o.caregiverSexPreference==='female'?'👩 Cuidadora mulher':'👨 Cuidador homem'}${o.sexPreferenceStatus==='waiting'?' · chamando primeiro':o.sexPreferenceStatus==='released'?' · aberto também para o outro sexo':''}</b></div>` : ''}
-    ${o.split && !isFamily ? `<div class="kv"><span>Cuidador(a) recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.split && !isFamily ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'} recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
   if (isFamily && active) {
-    h += `<div class="card"><h3>✅ ${esc(o.caregiverName||'Cuidador(a)')} confirmou o plantão</h3>
-    <p class="muted small">${o.status==='accepted'?'Está a caminho. Acompanhe no mapa — a posição atualiza enquanto ele(a) estiver com o app aberto.':o.status==='arrived'?'Chegou ao endereço.':'Plantão em andamento no endereço.'}</p>`;
+    h += `<div class="card"><h3>✅ ${esc(o.caregiverName||(isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'))} confirmou ${isCleaning(o)?'a faxina':'o plantão'}</h3>
+    <p class="muted small">${o.status==='accepted'?'Está a caminho. Acompanhe no mapa — a posição atualiza enquanto ele(a) estiver com o app aberto.':o.status==='arrived'?'Chegou ao endereço.':isCleaning(o)?'Faxina em andamento no endereço.':'Plantão em andamento no endereço.'}</p>`;
     if (o.caregiverLat!=null && o.caregiverLng!=null) {
       const bb=[o.caregiverLng-0.01,o.caregiverLat-0.01,o.caregiverLng+0.01,o.caregiverLat+0.01].join(',');
       h += `<iframe title="Mapa do cuidador chegando" style="width:100%;height:260px;border:0;border-radius:12px" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox=${bb}&layer=mapnik&marker=${o.caregiverLat},${o.caregiverLng}"></iframe>
@@ -3923,7 +4029,7 @@ function viewOrderDetail(){
   if (isFamily && o.status === 'awaiting_payment') {
     const amt = o.chargeAmount != null ? o.chargeAmount : o.total;
     h += `<div class="card"><h3>💳 Pague para liberar o chamado — ${BRL(amt)}</h3>
-    <p class="muted small">O pedido <b>só é enviado aos cuidadores depois do pagamento confirmado</b>. Se não conseguir cuidador, você escolhe estorno ou crédito no app.</p>`;
+    <p class="muted small">O pedido <b>só é enviado aos profissionais depois do pagamento confirmado</b>. Se não conseguir profissional, você escolhe estorno ou crédito no app.</p>`;
     h += paymentDeclinedHtml(o, `A.retryPayment('${o.id}',`);
     if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> O Pix só libera com a conta aprovada, prova de vida feita e chave Pix cadastrada no Asaas. Seu pedido <b>não foi cancelado</b>: pague com cartão agora para liberar o chamado, ou tente o Pix de novo mais tarde.</div>`;
     else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
@@ -3946,8 +4052,8 @@ function viewOrderDetail(){
     <button class="btn btn-blue" onclick="A.goTab('order')">Fazer novo pedido</button></div>`;
   } else if (isFamily && ['pending','no_caregiver'].includes(o.status) && !o.caregiverId) {
     const refundable = o.refundableAmount != null ? o.refundableAmount : o.total;
-    h += `<div class="card"><h3>${o.status==='pending' ? '✅ Pago — buscando cuidador' : '😔 Não conseguimos cuidador para este plantão'}</h3>
-    <p class="muted small">${o.status==='pending' ? 'Seu chamado está liberado para os cuidadores. Se ninguém aceitar até o fim do plantão, ou se você cancelar agora, escolha o que fazer com os '+BRL(refundable)+' pagos:' : 'Escolha o que fazer com os '+BRL(refundable)+' pagos:'}</p>
+    h += `<div class="card"><h3>${o.status==='pending' ? isCleaning(o)?'✅ Pago — buscando faxineiro':'✅ Pago — buscando cuidador' : isCleaning(o)?'😔 Não conseguimos faxineiro para esta faxina':'😔 Não conseguimos cuidador para este plantão'}</h3>
+    <p class="muted small">${o.status==='pending' ? 'Seu chamado está liberado. Se ninguém aceitar até o horário, ou se você cancelar agora, escolha o que fazer com os '+BRL(refundable)+' pagos:' : 'Escolha o que fazer com os '+BRL(refundable)+' pagos:'}</p>
     ${payCheckHtml(o)}<button class="btn btn-blue" onclick="A.refundChoice('${o.id}','credit')">💰 Ficar com crédito no app (${BRL(refundable)})</button>
     <button class="btn btn-ghost" onclick="A.refundChoice('${o.id}','refund')">↩️ Quero o estorno (${BRL(refundable)})</button></div>`;
   } else if (o.payment && o.payment.status === 'paid') {
@@ -3955,18 +4061,23 @@ function viewOrderDetail(){
   } else if (o.payment && ['refunded','credited'].includes(o.payment.status)) {
     h += `<div class="cert-banner ok">${o.payment.status==='credited' ? '💰 Valor ficou como crédito no app para o próximo plantão.' : '↩️ Estorno solicitado — volta pelo mesmo meio de pagamento.'}</div>`;
   }
-  h += preferredStatusHtml(o);
-  h += medicationRemindersHtml(o);
+  if (!isCleaning(o)) { h += preferredStatusHtml(o); h += medicationRemindersHtml(o); }
   // live timer
   if (o.status === 'in_progress' && o.startedAtReal && o.endsAt) {
     const endMs = new Date(o.endsAt).getTime();
-    h += `<div class="timer-box"><div class="lbl">Plantão em andamento</div><div class="big" data-countdown="${endMs}">--:--:--</div>
+    h += `<div class="timer-box"><div class="lbl">${isCleaning(o)?'Faxina em andamento':'Plantão em andamento'}</div><div class="big" data-countdown="${endMs}">--:--:--</div>
     <div class="lbl">Início: ${hm(o.startedAtReal)} · Término exato: ${hm(o.endsAt)} (${dt(o.endsAt)})</div></div>`;
   } else if (o.status === 'completed') {
-    h += `<div class="cert-banner ok">✅ Plantão concluído em ${dt(o.completedAt || o.endsAt)}.</div>`;
+    h += `<div class="cert-banner ok">✅ ${isCleaning(o)?'Faxina concluída':'Plantão concluído'} em ${dt(o.completedAt || o.endsAt)}.</div>`;
   }
   // caregiver actions
-  if (isCaregiver && active) {
+  if (isCaregiver && active && isCleaning(o)) {
+    if (o.status==='accepted') h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço — sua posição é compartilhada com o cliente no mapa. Chegada e início só no local ou a até 300 m (GPS).</p>${caregiverRideHtml(o)}<button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button></div>`;
+    if (o.status==='arrived') h += `<div class="card"><h3>▶️ Iniciar faxina</h3><p class="muted small">A faxina só inicia no local ou a até 300 m (GPS).</p><button class="btn btn-blue" onclick="A.startShift('${o.id}')">Iniciar faxina</button><button class="btn btn-ghost" onclick="A.recheckGps('${o.id}')">📍 Reverificar GPS</button></div>`;
+    if (o.status==='in_progress') h += `<div class="card"><h3>⏹️ Encerrar faxina</h3><p class="muted small">Terminou a limpeza? Encerre aqui — o pagamento cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p><button type="button" class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar faxina</button></div>`;
+    h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o cliente</button>`;
+  }
+  if (isCaregiver && active && !isCleaning(o)) {
     h += `<div class="emergency-row">
       <a class="btn-emergency btn-samu" href="tel:192">🚨 SAMU<br><b>192</b><span>risco de vida</span></a>
       <button type="button" class="btn-emergency btn-sos" onclick="document.getElementById('sos-box').scrollIntoView({behavior:'smooth',block:'center'})">🚨 SOS Família<span>liberado a qualquer momento</span></button>
@@ -4016,7 +4127,7 @@ function viewOrderDetail(){
   }
   if (isFamily && active && o.cancelPreview) {
     const cp = o.cancelPreview;
-    h += `<div class="card"><h3>❌ Cancelar plantão</h3>
+    h += `<div class="card"><h3>❌ Cancelar ${isCleaning(o)?'faxina':'plantão'}</h3>
     ${cp.phase==='antes_chegada'
       ? `<p class="muted small">Cancelando <b>antes do cuidador chegar</b>, você paga só a <b>taxa de atendimento de ${BRL(cp.fee)}</b> (${cp.feePct}% de ${BRL(cp.total)}). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>`
       : `<p class="muted small">Cancelando <b>durante o plantão</b>, você paga o <b>proporcional ao tempo que o cuidador ficou: ${BRL(cp.proportional)}</b> (${cp.elapsedMin} min de ${esc(o.durationLabel||o.duration+'h')}). Os outros <b>${BRL(cp.refundable)}</b> voltam para você:</p>
@@ -4026,11 +4137,11 @@ function viewOrderDetail(){
   }
   if (isFamily && active) {
     h += `<div class="card"><h3>📍 Acompanhamento</h3><p class="muted small">O(a) cuidador(a) registra os sinais vitais e o relatório aqui e na aba Mensagens.</p>
-    <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o(a) cuidador(a)</button></div>`;
+    <button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com ${isCleaning(o)?'o(a) faxineiro(a)':'o(a) cuidador(a)'}</button></div>`;
     if (o.vitals && o.vitals.length) h += `<div class="card"><h3>Sinais vitais (ao vivo)</h3>` + o.vitals.map(v=>`<div class="kv"><span>${dt(v.at)}</span><span>PA ${esc(v.pressao||'—')} · FC ${esc(v.freqCardiaca||'—')} · T ${esc(v.temperatura||'—')}°C · Sat ${esc(v.saturacao||'—')}%</span></div>`).join('') + `</div>`;
     if (o.report) h += `<div class="card"><h3>Relatório</h3><p>${esc(o.report.descricao||'')}</p><p class="small muted">Medicação: ${esc(o.report.medicacao||'—')} · Alimentação: ${esc(o.report.alimentacao||'—')} · Higiene: ${esc(o.report.higiene||'—')} · Humor/sono: ${esc(o.report.humorSono||'—')} · Ocorrências: ${esc(o.report.ocorrencias||'—')}</p></div>`;
   }
-  if (isFamily && !o.readOnlyShare) {
+  if (isFamily && !o.readOnlyShare && !isCleaning(o)) {
     const shares = o.shares || [];
     const sr = (A.shareResult && A.shareResult.orderId===o.id) ? A.shareResult : null;
     h += `<div class="card"><h3>👀 Acompanhamento da família</h3>
@@ -4090,7 +4201,7 @@ function viewOrderDetail(){
     const mine = isFamily, theirs = isCaregiver;
     const rated = isFamily ? (o.ratings && o.ratings.familyToCaregiver) : (o.ratings && o.ratings.caregiverToFamily);
     if (!rated) {
-      h += `<div class="card"><h3>⭐ Avalie ${isFamily?'o(a) cuidador(a)':'a família'}</h3>
+      h += `<div class="card"><h3>⭐ Avalie ${isFamily?(isCleaning(o)?'o(a) faxineiro(a)':'o(a) cuidador(a)'):'a família'}</h3>
       <div class="stars" id="rate-stars">${[1,2,3,4,5].map(n=>`<button type="button" onclick="A.setStars(${n})">${'★'}</button>`).join('')}</div>
       ${isFamily ? `<label>O que foi bom?</label><div id="rate-tags">${['Pontual','Carinhoso(a)','Atencioso(a)','Profissional','Comunicativo(a)'].map(t=>`<span class="tagchip" onclick="this.classList.toggle('on')">${t}</span>`).join('')}</div>` : ''}
       <label>Comentário (opcional)</label><textarea id="rate-comment" placeholder="Conte como foi…"></textarea>
@@ -4385,7 +4496,7 @@ A.markManagerNotificationsRead = async function(){
 A.managerQuickPeople = function(role,status){ A.peopleRoleFilter=role||'all'; A.peopleStatusFilter=status||'all'; A.peopleSearch=''; A.goTab('people'); };
 function managerRoleLabel(u){
   const vt=(u&&u.vehicleTypes)||[];
-  if(u.role==='family')return'👨‍👩‍👧 Familiar'; if(u.role==='caregiver')return'🧑‍⚕️ Cuidador(a)';
+  if(u.role==='family')return'👨‍👩‍👧 Familiar'; if(u.role==='caregiver'&&u.professionalType==='cleaner')return'🧹 Faxineiro(a)'; if(u.role==='caregiver')return'🧑‍⚕️ Cuidador(a)';
   if(u.role==='pharmacy')return'🏪 Loja/farmácia';
   if(vt.includes('moto')&&vt.includes('car'))return'🚗🛵 Motorista/motoqueiro';
   if(vt.includes('car')||u.role==='driver')return'🚗 Motorista'; return'🛵 Motoqueiro';
@@ -4406,7 +4517,7 @@ function viewManagerDashboard(){
     <div class="${at.openSos?'danger':''}"><b>${at.openSos||0}</b><span>SOS abertos</span></div>
   </div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
-    ${[['caregiver','🧑‍⚕️ cuidadores'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
+    ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
   </div>${by.transportBoth?`<p class="small muted">${by.transportBoth} pessoa(s) com moto e carro contam nos dois: motoqueiros e motoristas.</p>`:''}`;
   h+=`<div class="card"><h3 style="margin-top:0">💰 Dinheiro</h3>
@@ -4709,6 +4820,11 @@ function viewManagerPrices(){
   <form onsubmit="return A.saveSettings(event)">
   ${[['Independente','ind',s.home.independente],['Semi-dependente','semi',s.home.semi],['Dependente','dep',s.home.dependente]].map(([t,k,v])=>`<div class="card"><h3>Em casa — ${t}</h3><div class="row"><div><label>Diurno 12h 07–19 (R$)</label><input name="${k}Day" type="number" step="0.01" value="${v.day12}"></div><div><label>Noturno 12h 19–07 (R$)</label><input name="${k}Night" type="number" step="0.01" value="${v.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="${k}24" type="number" step="0.01" value="${v.h24}"></div></div></div>`).join('')}
   <div class="card"><h3>Hospital (valor fixo)</h3><div class="row"><div><label>Diurno 12h (R$)</label><input name="hospDay" type="number" step="0.01" value="${s.hospital.day12}"></div><div><label>Noturno 12h (R$)</label><input name="hospNight" type="number" step="0.01" value="${s.hospital.night12}"></div><div><label>24h tabela (R$) — agendado inteiro; proporcional cobra a fração</label><input name="hosp24" type="number" step="0.01" value="${s.hospital.h24}"></div></div></div>
+  <div class="card"><h3>🧹 Faxina</h3><div class="row">
+  <div><label>Casa pequena (R$)</label><input name="cleanSmall" type="number" step="0.01" value="${(s.cleaning||{}).small!=null?s.cleaning.small:200}"></div>
+  <div><label>Casa média (R$)</label><input name="cleanMedium" type="number" step="0.01" value="${(s.cleaning||{}).medium!=null?s.cleaning.medium:250}"></div>
+  <div><label>Casa grande (R$)</label><input name="cleanLarge" type="number" step="0.01" value="${(s.cleaning||{}).large!=null?s.cleaning.large:320}"></div></div>
+  <p class="small muted">Cliente vê o preço do tamanho da casa antes de pagar. Divisão igual ao plantão: ${s.caregiverPct}% faxineiro(a) / ${100-s.caregiverPct}% Prepara Téc.</p></div>
   <div class="card"><h3>Repartição e Prime</h3>
   <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
@@ -4731,7 +4847,7 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
+  const body = { cleaning:{small:n('cleanSmall'),medium:n('cleanMedium'),large:n('cleanLarge')}, home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
     holidayPricing:{enabled:!!f.get('holidayEnabled'),holidayPct:n('holidayPct'),specialPct:n('specialPct'),
       specialDates:String(f.get('specialDates')||'').split(/[\s,;]+/).filter(Boolean),
       extraHolidayDates:String(f.get('extraHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
@@ -5352,10 +5468,13 @@ A.sendAlert = async function(ev){
   return false;
 };
 function managerPersonFormHtml(role){
-  const labels={caregiver:'cuidador(a)',family:'cliente / família',transport:'motorista / motoqueiro',pharmacy:'loja / farmácia'};
+  const labels={caregiver:'cuidador(a)',cleaner:'faxineiro(a)',family:'cliente / família',transport:'motorista / motoqueiro',pharmacy:'loja / farmácia'};
   const label=labels[role]||role;
   let extra='';
   if (role==='caregiver') extra='<label>Anos de experiência (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">';
+  if (role==='cleaner') extra=`<label>Anos de experiência com faxina (opcional)</label><input name="experienceYears" type="number" min="0" step="1" placeholder="Ex.: 3">
+    <label>Atestado de bons antecedentes (foto ou PDF)</label><input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf">
+    <p class="small muted">Faxina <b>não pede certificado</b>. Sem atestado ainda, entra pendente de documento e só fica online depois de enviar na aba Conta.</p>`;
   if (role==='transport') extra=`<label>Veículo: selecione moto, carro ou os dois</label>
     <label style="display:block"><input type="checkbox" name="vehicleMoto" style="width:auto"> 🛵 Moto</label>
     <label style="display:block"><input type="checkbox" name="vehicleCar" style="width:auto"> 🚗 Carro</label>
@@ -5377,7 +5496,7 @@ function managerPersonFormHtml(role){
     <label style="display:block;margin:8px 0"><input type="checkbox" name="motoDelivery" checked style="width:auto;margin-right:8px">Aceita entrega CuidaGo (moto/carro acionado ao pagar)</label>`;
   return `<form class="card" onsubmit="return A.addManagerPerson(event,'${role}')">
   <h3 style="margin-top:0">➕ Adicionar ${label} manualmente</h3>
-  <p class="small muted">Você cadastra e já fica <b>aprovado(a)</b> por você. Defina uma senha provisória e passe para a pessoa/empresa entrar com o e-mail dela.${role==='caregiver'?' Sem certificado/atestado ainda, entra marcada como pendente de documento.':role==='transport'?' Sem atestado ainda, entra pendente de documento e não fica online.':''}</p>
+  <p class="small muted">Você cadastra e já fica <b>aprovado(a)</b> por você. Defina uma senha provisória e passe para a pessoa/empresa entrar com o e-mail dela.${role==='caregiver'?' Sem certificado/atestado ainda, entra marcada como pendente de documento.':role==='cleaner'?' Sem atestado ainda, entra marcada como pendente de documento.':role==='transport'?' Sem atestado ainda, entra pendente de documento e não fica online.':''}</p>
   <label>${role==='pharmacy'?'Nome do responsável / contato':'Nome completo'}</label><input name="name" required placeholder="Nome">
   <label>E-mail (login no app)</label><input name="email" type="email" required placeholder="pessoa@email.com">
   <label>Telefone / WhatsApp</label><input name="phone" required placeholder="(31) 99999-9999">
@@ -5426,12 +5545,14 @@ A.blockManagerPerson=async function(userId,blocked){
 function managerPersonMatches(u){
   const q=String(A.peopleSearch||'').trim().toLowerCase();
   if(q && ![u.name,u.email,u.phone,u.city,u.plate,u.cnpj,u.id,u.pharmacyName,u.cpf,u.cnh,u.motoPlate,u.carPlate,(u.plates&&u.plates.moto),(u.plates&&u.plates.car)].filter(Boolean).join(' ').toLowerCase().includes(q))return false;
+  if(A.peopleRoleFilter==='cleaner'&&!(u.role==='caregiver'&&u.professionalType==='cleaner'))return false;
+  if(A.peopleRoleFilter==='caregiver'&&!(u.role==='caregiver'&&u.professionalType!=='cleaner'))return false;
   if(A.peopleRoleFilter==='courier'&&!((u.vehicleTypes||[]).includes('moto')||u.role==='courier'))return false;
   if(A.peopleRoleFilter==='driver'&&!((u.vehicleTypes||[]).includes('car')||u.role==='driver'))return false;
-  if(!['all','courier','driver'].includes(A.peopleRoleFilter)&&u.role!==A.peopleRoleFilter)return false;
+  if(!['all','courier','driver','cleaner','caregiver'].includes(A.peopleRoleFilter)&&u.role!==A.peopleRoleFilter)return false;
   const st=A.peopleStatusFilter;
-  if(st==='online'&&!(u.online&&!(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))))return false;
-  if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&(!u.certPhoto||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
+  if(st==='online'&&!(u.online&&!(u.role==='caregiver'&&((u.professionalType!=='cleaner'&&!u.certPhoto)||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))))return false;
+  if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&((u.professionalType!=='cleaner'&&!u.certPhoto)||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
   if(st==='blocked'&&!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked'))return false;
   if(st==='recent'&&Date.now()-(u.createdAt||0)>7*86400000)return false;
   return true;
@@ -5468,13 +5589,14 @@ function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type
 function viewManagerPeople(){
   const allPeople = A.manager.people || [];
   const people = allPeople.filter(managerPersonMatches);
-  const caregivers = people.filter(u=>u.role==='caregiver');
+  const caregivers = people.filter(u=>u.role==='caregiver'&&u.professionalType!=='cleaner');
+  const cleaners = people.filter(u=>u.role==='caregiver'&&u.professionalType==='cleaner');
   const families = people.filter(u=>u.role==='family');
   let h = `<h1>Pessoas</h1>${banner()}`;
   h += `<div class="card"><h3 style="margin-top:0">🔎 Buscar e filtrar (${people.length} de ${allPeople.length})</h3>
   <label>Nome, e-mail, telefone, cidade ou placa</label><input id="people-search" value="${esc(A.peopleSearch||'')}" oninput="A.setPeopleSearch(this.value)" placeholder="Digite para achar na hora">
   <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
-    ${[['all','Todos'],['caregiver','Cuidadores'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
+    ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
   <div><label>Situação</label><select onchange="A.setPeopleFilter('status',this.value)">
     ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;
@@ -5508,6 +5630,23 @@ function viewManagerPeople(){
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${managerEditPersonHtml(u)}</div>`;
+  });
+  h += managerPersonFormHtml('cleaner');
+  h += `<h2>🧹 Faxineiros(as) (${cleaners.length})</h2>`;
+  if (!cleaners.length) h += `<div class="empty">Nenhum(a) faxineiro(a) cadastrado(a) ainda.</div>`;
+  cleaners.forEach(u=>{
+    const hasBg=!!(u.backgroundCheck&&u.backgroundCheck.dataUrl);
+    const blocked=!!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked');
+    const status=blocked?'<span class="pill red">🚫 Bloqueado(a) — não fica online</span>'
+      :!hasBg?'<span class="pill amber">⏳ Pendente: falta atestado de bons antecedentes — não fica online nem aceita faxina</span>'
+      :`<span class="pill green">✅ Liberado(a)${u.online?' e online':' (offline)'}</span>`;
+    h+=`<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
+    <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} ${u.experienceYears!=null?'· '+u.experienceYears+' ano(s) de experiência':''}</div></div></div>
+    <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}</div>
+    ${verificationPillsHtml(u)}
+    <div class="doc-thumbs">${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}</div>
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -5576,7 +5715,7 @@ A.addManagerPerson = async function(ev, role){
   ev.preventDefault();
   const f = new FormData(ev.target);
   const body = { role, name:f.get('name'), email:f.get('email'), phone:f.get('phone'), cpf:f.get('cpf')||'', password:f.get('password') };
-  if (role==='caregiver' && f.get('experienceYears')!=='') body.experienceYears = Number(f.get('experienceYears'));
+  if ((role==='caregiver'||role==='cleaner') && f.get('experienceYears')!=='') body.experienceYears = Number(f.get('experienceYears'));
   if (role==='transport') { body.vehicleTypes=[...(f.get('vehicleMoto')?['moto']:[]),...(f.get('vehicleCar')?['car']:[])]; body.cnh=f.get('cnh')||''; body.motoPlate=f.get('motoPlate')||''; body.carPlate=f.get('carPlate')||''; body.city=f.get('city')||''; body.vehicle=f.get('vehicle')||''; }
   if (role==='pharmacy') { body.pharmacyName=f.get('pharmacyName'); body.cnpj=f.get('cnpj')||''; body.responsible=f.get('responsible')||'';
     body.ownDelivery=!!f.get('ownDelivery'); body.motoDelivery=!!f.get('motoDelivery');

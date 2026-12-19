@@ -144,6 +144,7 @@ async function sendPushToUsers(userIds, payload, opts) {
 function registrationLabel(user) {
   if (!user) return ['👤 Novo cadastro', 'cadastro'];
   if (user.role === 'family') return ['👨‍👩‍👧 Familiar cadastrado', 'familiar'];
+  if (user.role === 'caregiver' && user.professionalType === 'cleaner') return ['🧹 Faxineiro(a) cadastrado', 'faxineiro(a)'];
   if (user.role === 'caregiver') return ['🧑‍⚕️ Cuidador cadastrado', 'cuidador(a)'];
   if (user.role === 'pharmacy') return ['🏪 Loja/farmácia cadastrada', 'loja/farmácia'];
   const vt = user.vehicleTypes || [];
@@ -186,8 +187,10 @@ function managerDashboardData() {
   // aparece nos dois contadores (antes caía só em motorista e sumia do motoqueiro).
   const roleList = role => role === 'courier' ? users.filter(x => vehicleTypesOf(x).includes('moto'))
     : role === 'driver' ? users.filter(x => vehicleTypesOf(x).includes('car'))
+    : role === 'cleaner' ? users.filter(x => x.role === 'caregiver' && x.professionalType === 'cleaner')
+    : role === 'caregiver' ? users.filter(x => x.role === 'caregiver' && x.professionalType !== 'cleaner')
     : users.filter(x => x.role === role);
-  for (const role of ['family','caregiver','courier','driver','pharmacy']) {
+  for (const role of ['family','caregiver','cleaner','courier','driver','pharmacy']) {
     const list = roleList(role);
     byRole[role] = { total:list.length, online:list.filter(x=>x.online).length,
       today:list.filter(x=>(x.createdAt||0)>=dayStart).length,
@@ -208,7 +211,7 @@ function managerDashboardData() {
       managerShare:sum(sh,o=>o.split&&o.split.manager)+sum(de,o=>(o.commissionAmount||0)+(o.platformAmount||0))+sum(so,o=>Math.max(0,(o.total||0)-(o.deliveryFee||0))) };
   };
   const recentUsers = [...users].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).slice(0,12).map(x=>({
-    id:x.id, role:x.role, name:x.name, email:x.email, phone:x.phone, city:x.city||null,
+    id:x.id, role:x.role, professionalType:x.professionalType||null, name:x.name, email:x.email, phone:x.phone, city:x.city||null,
     vehicleTypes:x.vehicleTypes||[], online:!!x.online, approvalStatus:x.approvalStatus||null,
     disabledAt:x.disabledAt||null, createdAt:x.createdAt||null, createdManuallyByManager:!!x.createdManuallyByManager,
     hasBackgroundCheck:!!(x.backgroundCheck&&x.backgroundCheck.dataUrl), hasCertificate:!!x.certPhoto }));
@@ -217,7 +220,7 @@ function managerDashboardData() {
   return { generatedAt:now, byRole,
     registrations:{ today:users.filter(x=>(x.createdAt||0)>=dayStart).length,
       week:users.filter(x=>(x.createdAt||0)>=weekStart).length, total:users.length },
-    online:{ caregivers:users.filter(x=>x.role==='caregiver'&&x.online).length,
+    online:{ caregivers:users.filter(x=>x.role==='caregiver'&&x.professionalType!=='cleaner'&&x.online).length, cleaners:users.filter(x=>x.role==='caregiver'&&x.professionalType==='cleaner'&&x.online).length,
       transport:users.filter(x=>['courier','driver'].includes(x.role)&&x.online).length },
     orders:{ waiting:shifts.filter(o=>['awaiting_payment','pending','no_caregiver'].includes(o.status)).length,
       active:shifts.filter(o=>['accepted','arrived','in_progress'].includes(o.status)).length,
@@ -261,8 +264,20 @@ function sexLabel(sex, plural) {
   if (sex === 'male') return plural ? 'cuidadores homens' : 'cuidador homem';
   return plural ? 'cuidadores' : 'cuidador';
 }
+// Faxina (Bruno 2026-12-19): mesmo motor do plantão, serviço separado.
+// Faxineiro(a) é role caregiver com professionalType 'cleaner' (sem
+// certificado); pedido de faxina só chama faxineiro, plantão só cuidador.
+function isCleaner(u) { return !!(u && u.role === 'caregiver' && u.professionalType === 'cleaner'); }
+function isCleaningOrder(order) { return !!(order && order.serviceType === 'cleaning'); }
+function matchesService(u, order) { return isCleaningOrder(order) ? isCleaner(u) : !isCleaner(u); }
+const CLEANING_SIZES = { small: 'Casa pequena', medium: 'Casa média', large: 'Casa grande' };
+function cleaningPrice(settings, size) {
+  const c = (settings && settings.cleaning) || {};
+  const v = Number(c[size]);
+  return Number.isFinite(v) && v > 0 ? round2(v) : null;
+}
 function eligibleCaregiversForOrder(order) {
-  return db.users.filter(u => u.role === 'caregiver' && u.online && caregiverCanWork(u)
+  return db.users.filter(u => u.role === 'caregiver' && matchesService(u, order) && u.online && caregiverCanWork(u)
     && !(order.refusedBy || []).includes(u.id)
     && !caregiverShiftConflict(u.id, order));
 }
@@ -347,7 +362,7 @@ function pushNewOrder(order, onlyUserId) {
     && !(order.refusedBy || []).includes(order.preferredCaregiverId);
   const sexActive = !preferredActive && sexWaveActive(order);
   const targets = db.users
-    .filter(u => u.role === 'caregiver' && u.online && caregiverCanWork(u)
+    .filter(u => u.role === 'caregiver' && matchesService(u, order) && u.online && caregiverCanWork(u)
       && !(order.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, order)
       && (!preferredActive || u.id === order.preferredCaregiverId)
@@ -359,8 +374,8 @@ function pushNewOrder(order, onlyUserId) {
   if (!targets.length) { saveDb(); return; }
   const onde = [order.address && order.address.neighborhood, order.address && order.address.city].filter(Boolean).join(', ');
   sendPushToUsers(targets, {
-    title: 'Preciso de cuidador',
-    body: 'Plantao de ' + durationLabel(order) + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
+    title: isCleaningOrder(order) ? 'Preciso de faxina' : 'Preciso de cuidador',
+    body: (isCleaningOrder(order) ? 'Faxina ' + (CLEANING_SIZES[order.cleaningSize] || '') + ' ' + order.date : 'Plantao de ' + durationLabel(order)) + (order.arrivalTime ? ', chegada as ' + order.arrivalTime.replace(':00','h') : '') + (onde ? ' em ' + onde : '') + '. Toque para ver e aceitar.',
     tag: 'pedido-' + order.id, url: '/?abrir=pedidos', kind: 'order', orderId: order.id,
   }, { urgency: 'high', ttl: 3600 }).then(r => {
     const last = order.dispatchLog[order.dispatchLog.length - 1];
@@ -719,7 +734,7 @@ function cardContext(kind, id, tipId, user) {
     return { kind, order, amount: round2(order.chargeAmount != null ? order.chargeAmount : order.total),
       get payment() { return order.payment; }, set payment(v) { order.payment = v; },
       get method() { return order.paymentMethod; }, set method(v) { order.paymentMethod = v; },
-      description: 'CuidaGo — plantão de cuidador(a) ' + durationLabel(order) + ' (' + order.date + ')', externalReference: order.id,
+      description: isCleaningOrder(order) ? 'CuidaGo — faxina ' + (CLEANING_SIZES[order.cleaningSize] || '') + ' (' + order.date + ')' : 'CuidaGo — plantão de cuidador(a) ' + durationLabel(order) + ' (' + order.date + ')', externalReference: order.id,
       payable: ['awaiting_payment','expired_unpaid'].includes(order.status),
       onPaid: async () => { const dispatch = markOrderPaid(order, 'cartao_app'); if (dispatch) pushNewOrder(order); },
       view: () => orderView(order, user) };
@@ -938,7 +953,7 @@ async function createOrderCharge(order) {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
     value: amount, dueDate: due,
-    description: 'CuidaGo — plantão de cuidador(a) ' + durationLabel(order) + ' (' + order.date + ')',
+    description: isCleaningOrder(order) ? 'CuidaGo — faxina ' + (CLEANING_SIZES[order.cleaningSize] || '') + ' (' + order.date + ')' : 'CuidaGo — plantão de cuidador(a) ' + durationLabel(order) + ' (' + order.date + ')',
     externalReference: order.id,
   };
   const charge = await asaasRequest('POST', '/payments', payload);
@@ -967,7 +982,7 @@ function markOrderPaid(order, via) {
     order.dispatchedAt = Date.now();
     preparePreferredDispatch(order);
     prepareSexPreferenceDispatch(order);
-    db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: 'Pagamento confirmado. Chamado liberado para os cuidadores.', kind: 'system', createdAt: Date.now() });
+    db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: order.familyId, fromRole: 'family', text: isCleaningOrder(order) ? 'Pagamento confirmado. Chamado de faxina liberado para os faxineiros.' : 'Pagamento confirmado. Chamado liberado para os cuidadores.', kind: 'system', createdAt: Date.now() });
     return true;
   }
   // Pagou depois de cancelado/expirado sem cuidador: vira escolha estorno/credito.
@@ -1267,6 +1282,7 @@ function seedData() {
       },
       hospital: { day12: 195, night12: 215, h24: 365 },
       caregiverPct: 78,
+      cleaning: { small: 200, medium: 250, large: 320 }, // faxina Bruno 2026-12-19
       priceTableVersion: 'bruno-2026-12-15-v1',
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
       primePrice: 19.99,
@@ -1398,6 +1414,7 @@ function normalizeDb(parsed) {
       specialDates: ['12-24','12-25','12-31','01-01'], extraHolidayDates: [], excludedHolidayDates: [], datesVersion: 'bruno-2026-12-18-ano-novo' };
     out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
   }
+  out.settings.cleaning = { small: 200, medium: 250, large: 320, ...(out.settings.cleaning || {}) };
   out.settings.cardInstallments = { monthlyRatePct: 2.99, maxInstallments: 12, ...(out.settings.cardInstallments || {}) };
   out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
   out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
@@ -2113,10 +2130,10 @@ function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroun
 function caregiverDocumentError(u) {
   if (!u || u.role !== 'caregiver') return null;
   const missing = [];
-  if (!u.certPhoto) missing.push('certificado');
+  if (!isCleaner(u) && !u.certPhoto) missing.push('certificado');
   if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
   return missing.length
-    ? 'Cadastro pendente de documento: falta ' + missing.join(' e ') + '. Envie na aba Conta para ficar online e aceitar plantões.'
+    ? 'Cadastro pendente de documento: falta ' + missing.join(' e ') + '. Envie na aba Conta para ficar online e aceitar ' + (isCleaner(u) ? 'faxinas.' : 'plantões.')
     : null;
 }
 function caregiverCanWork(u) {
@@ -2303,21 +2320,22 @@ function effectiveMinutes(order) {
   return Number(order && order.effectiveMinutes) > 0 ? Number(order.effectiveMinutes) : Number(order.duration || 12) * 60;
 }
 function durationLabel(order) {
+  if (isCleaningOrder(order)) return 'Faxina · ' + (CLEANING_SIZES[order.cleaningSize] || 'casa');
   if (order && order.h24Mode === 'proportional') return fmtHours(effectiveMinutes(order)) + ' proporcional (até 07h)';
   if (order && order.h24Mode === 'full_now') return '24h cheias (entra agora)';
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-16.4';
+const TERMS_VERSION = '2026-12-19.1';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 16/12/2026 (atualização 4).',
-  '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, motorista ou motoqueiro. Cuidador, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
+  'TERMOS DE USO DO CUIDAGO — versão 19/12/2026 (atualização 1).',
+  '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
-  '3. Transporte é escolha de quem pede: quando cliente/família ou cuidador chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
+  '3. Transporte é escolha de quem pede: quando cliente/família, cuidador ou faxineiro chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, faxina, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão/faxina ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, faxineiro, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/faxina/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado); o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador/faxineiro e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Identidade e documentos: no cadastro, a foto do rosto deve ser tirada na hora pela câmera do app (não da galeria) e os documentos pedidos são conferidos automaticamente pelo conteúdo legível (nome e número, quando houver). Documento errado, ilegível ou de outra pessoa bloqueia a conclusão/troca até enviar o documento correto. Essa conferência reduz fraude, mas não é garantia absoluta de autenticidade; a Gestora pode pedir nova foto/documento e bloquear cadastro falso.',
-  '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
+  '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, faxineiro, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
 ].join('\n');
 const TERMS_BY_ROLE = {
   family: TERMS_COMMON + '\n' + [
@@ -2328,7 +2346,8 @@ const TERMS_BY_ROLE = {
     '10. Cuidador favorito: se você pedir direto para um favorito, ele recebe primeiro depois do pagamento confirmado. Se ele já estiver em outro plantão no mesmo horário, recusar, estiver indisponível ou não responder em 30 minutos, o pedido passa automaticamente para outros cuidadores, sem novo pedido e sem pagar de novo. Isso não garante que o favorito aceitará.',
     '11. Lembrete de remédio é opcional: você pode informar medicamento, dose, instruções e horário para o cuidador ser avisado e marcar como dado. Você responde por conferir nome, dose e horário com a receita/orientação do profissional de saúde. O lembrete ajuda a não esquecer, mas não substitui receita, conferência da embalagem nem atendimento de emergência (192).',
     '12. Lojinha da Prepara Téc: retirar no local não tem taxa e pode ter dia/horário agendados no pedido; a confirmação do horário depende do pagamento confirmado e da separação do pedido. Na entrega, a taxa é calculada pela localidade/distância e mostrada antes do pagamento; confira endereço, produtos, taxa e total antes de pagar.',
-    '13. Ciência sobre o profissional: ao aceitar estes termos, a família/cliente declara saber que o cuidador (e também motorista/motoqueiro) NÃO tem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15). É profissional autônomo, indicado/intermediado pela plataforma CuidaGo, sem subordinação, habitualidade obrigatória ou exclusividade com a empresa, e responde pelos próprios atos e pela sua conduta no plantão/corrida. A plataforma faz a intermediação tecnológica, o registro e o pagamento pelo app; ela não é a empregadora do profissional. Se a família passar a contratar o mesmo profissional de forma contínua e direta, fora do app, essa relação passa a ser dela com o profissional, com as responsabilidades que a lei prevê para esse caso.',
+    '13. Faxina: ao pedir faxina, escolha o tamanho da casa (pequena, média ou grande) e escreva na observação o que precisa. O preço do tamanho escolhido aparece antes de pagar e o chamado só libera para faxineiros depois do pagamento confirmado. A faxina é prestada pelo faxineiro autônomo que aceita; confira identidade na chegada e comunique qualquer problema pelo app. Informe tamanho real da casa: tamanho errado pode gerar ajuste combinado pelo app/suporte antes do início.',
+    '14. Ciência sobre o profissional: ao aceitar estes termos, a família/cliente declara saber que o cuidador (e também faxineiro e motorista/motoqueiro) NÃO tem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15). É profissional autônomo, indicado/intermediado pela plataforma CuidaGo, sem subordinação, habitualidade obrigatória ou exclusividade com a empresa, e responde pelos próprios atos e pela sua conduta no plantão/corrida. A plataforma faz a intermediação tecnológica, o registro e o pagamento pelo app; ela não é a empregadora do profissional. Se a família passar a contratar o mesmo profissional de forma contínua e direta, fora do app, essa relação passa a ser dela com o profissional, com as responsabilidades que a lei prevê para esse caso.',
   ].join('\n'),
   caregiver: TERMS_COMMON + '\n' + [
     'TERMOS DO CUIDADOR:',
@@ -2336,6 +2355,12 @@ const TERMS_BY_ROLE = {
     '8. Transporte até o plantão é opcional e escolhido por você: ao aceitar um plantão, você pode chamar moto ou carro do CuidaGo, com preço mostrado antes, ou ir por conta própria. Se chamar, vale a cláusula 3: quem conduz é o motorista/motoqueiro; acidente de trânsito é responsabilidade do condutor/terceiros/seguro, e a empresa não se responsabiliza por conduzir veículo que ela não conduz — sem excluir direitos previstos em lei.',
     '9. Não compartilhe telefone da família nem combine plantão por fora para burlar a comissão. Em emergência, ligue 192 (SAMU), acione o SOS do app e avise a família.',
     '10. Lembrete de remédio: quando a família cadastrar, o app avisa no horário informado. Confira medicamento, dose e instruções com a embalagem/receita disponível e marque como dado somente depois de administrar. Se houver dúvida, divergência ou reação do idoso, não administre por conta própria: fale com a família pelo app e, em emergência, ligue 192.',
+  ].join('\n'),
+  cleaner: TERMS_COMMON + '\n' + [
+    'TERMOS DO FAXINEIRO:',
+    '7. Você responde pela faxina prestada: conduta, pontualidade, sigilo, respeito à família e aos bens da residência, e pelo seu atestado de bons antecedentes verdadeiro e atualizado. Não é pedido certificado de faxina. Sem vínculo empregatício: você é profissional autônomo, indicado/intermediado pela plataforma, e não é empregado da Prepara Téc (CNPJ 64.998.640/0001-15) nem da família pelo simples uso do app. Não há subordinação, habitualidade obrigatória nem exclusividade: você decide quando ficar online, aceita ou recusa cada faxina e pode prestar serviços por outros meios. Ao aceitar uma faxina, você assume cumprir aquele compromisso (horário, local e tamanho de casa combinados) e responde pelos seus atos, pela sua conduta e pelas suas obrigações fiscais e previdenciárias (como INSS e impostos, quando aplicáveis).',
+    '8. Transporte até o local da faxina é opcional e escolhido por você: ao aceitar, você pode chamar moto ou carro do CuidaGo, com preço mostrado antes e destino automático no endereço da faxina, ou ir por conta própria. Se chamar, vale a cláusula 3: quem conduz é o motorista/motoqueiro; acidente de trânsito é responsabilidade do condutor/terceiros/seguro, sem excluir direitos previstos em lei.',
+    '9. Não compartilhe telefone da família nem combine faxina por fora para burlar a comissão. Avise pelo app qualquer dano, item quebrado ou problema encontrado na casa.',
   ].join('\n'),
   transport: TERMS_COMMON + '\n' + [
     'TERMOS DO MOTORISTA/MOTOQUEIRO:',
@@ -2983,7 +3008,7 @@ function ensureUserExtras(u) {
   return u;
 }
 function caregiverVerified(u) {
-  return !!(u && u.role === 'caregiver' && u.certPhoto && u.backgroundCheck && u.backgroundCheck.dataUrl);
+  return !!(u && u.role === 'caregiver' && (isCleaner(u) || u.certPhoto) && u.backgroundCheck && u.backgroundCheck.dataUrl);
 }
 function publicCaregiver(u) {
   if (!u) return null;
@@ -4332,11 +4357,13 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/auth/register') {
     const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
     let role = rawRole;
+    const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
+    if (role === 'cleaner') role = 'caregiver';
     let vehicleTypes = Array.isArray(rawVehicleTypes) ? [...new Set(rawVehicleTypes.filter(v => ['moto','car'].includes(v)))] : [];
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, motorista/motoqueiro ou loja/farmácia.');
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro ou loja/farmácia.');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
@@ -4345,7 +4372,7 @@ async function handleApi(req, res, pathname, body) {
     if (String(name).trim().split(/\s+/).length < 2) return sendErr(res, 400, 'Informe seu nome completo, igual ao documento.');
     if (role !== 'pharmacy' && !validCpf(cpf)) return sendErr(res, 400, 'CPF inválido. Confira o número do seu CPF e tente de novo.');
     const sex = normalizeSex(rawSex);
-    if (role === 'caregiver' && !sex) return sendErr(res, 400, 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
+    if (role === 'caregiver' && !sex) return sendErr(res, 400, professionalType === 'cleaner' ? 'Informe se você é mulher ou homem.' : 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
     const selfieCheck = validateLiveSelfie(photo, identityCapture, null);
     if (!selfieCheck.ok) return sendErr(res, 422, selfieCheck.error, { field: 'photo' });
@@ -4358,7 +4385,8 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
     const docCtx = { name, cpf, cnh, cnpj };
     const documentVerification = {};
-    const requiredDocs = role === 'caregiver' ? [['certificate',certPhoto,'certPhoto'],['background',backgroundCheck,'backgroundCheck']]
+    const requiredDocs = professionalType === 'cleaner' ? [['background',backgroundCheck,'backgroundCheck']]
+      : role === 'caregiver' ? [['certificate',certPhoto,'certPhoto'],['background',backgroundCheck,'backgroundCheck']]
       : ['courier','driver'].includes(role) ? [['cnh',cnhPhoto,'cnhPhoto'],['background',backgroundCheck,'backgroundCheck']]
       : role === 'pharmacy' ? [['cnpj',cnpjDocument,'cnpjDocument']]
       : [['identity',docPhoto,'docPhoto']];
@@ -4373,12 +4401,12 @@ async function handleApi(req, res, pathname, body) {
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
-      id: nextId('u'), role, name, email, phone, cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
+      id: nextId('u'), role, professionalType, name, email, phone, cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
       passwordHash: hashPassword(password, salt), salt,
       photo: photo || null,
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
-      certPhoto: role === 'caregiver' ? certPhoto : null,
+      certPhoto: role === 'caregiver' && professionalType !== 'cleaner' ? certPhoto : null,
       cnhPhoto: ['courier','driver'].includes(role) ? cnhPhoto : null,
       identityVerification: selfieCheck.meta,
       documentVerification,
@@ -4404,7 +4432,7 @@ async function handleApi(req, res, pathname, body) {
       city: ['courier','driver'].includes(role) ? String(city).slice(0, 100) : null,
       vehicle: vehicleTypes.includes('car') ? String(vehicle).slice(0, 120) : null,
       motoPhoto: vehicleTypes.includes('moto') && validPhotoDataUrl(motoPhoto) ? motoPhoto : null,
-      termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role }],
+      termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role: professionalType || role }],
       cnpj: role === 'pharmacy' ? String(cnpj).slice(0, 30) : null,
     };
     if (role === 'family') user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
@@ -4885,7 +4913,7 @@ async function handleApi(req, res, pathname, body) {
     const viewer = authUser(req);
     if (viewer && viewer.role === 'manager') return sendJson(res, 200, st);
     const pub = {
-      home: st.home, hospital: st.hospital, primePrice: st.primePrice, primeTrialDays: st.primeTrialDays,
+      home: st.home, hospital: st.hospital, cleaning: st.cleaning || { small: 200, medium: 250, large: 320 }, primePrice: st.primePrice, primeTrialDays: st.primeTrialDays,
       holidayPricing: st.holidayPricing ? { enabled: !!st.holidayPricing.enabled, holidayPct: st.holidayPricing.holidayPct, specialPct: st.holidayPricing.specialPct, specialDates: st.holidayPricing.specialDates || [], extraHolidayDates: st.holidayPricing.extraHolidayDates || [], excludedHolidayDates: st.holidayPricing.excludedHolidayDates || [] } : null,
       dynamicPricing: st.dynamicPricing && st.dynamicPricing.enabled ? st.dynamicPricing : { enabled: false },
       dynamicDemandWaiting: st.dynamicPricing && st.dynamicPricing.enabled ? dynamicWaitingCount() : 0,
@@ -4913,6 +4941,13 @@ async function handleApi(req, res, pathname, body) {
       for (const k of ['day12','night12','h24']) if (s.hospital[k] != null && !validPrice(s.hospital[k])) return sendErr(res, 400, 'Preço inválido: informe valores maiores que zero.');
       const clean = {}; for (const k of ['day12','night12','h24']) if (validPrice(s.hospital[k])) clean[k] = round2(s.hospital[k]);
       db.settings.hospital = { ...db.settings.hospital, ...clean };
+    }
+    if (s.cleaning && typeof s.cleaning === 'object') {
+      db.settings.cleaning = db.settings.cleaning || { small: 200, medium: 250, large: 320 };
+      for (const k of ['small','medium','large']) {
+        if (s.cleaning[k] != null && !validPrice(s.cleaning[k])) return sendErr(res, 400, 'Preço de faxina inválido: informe valores maiores que zero.');
+        if (validPrice(s.cleaning[k])) db.settings.cleaning[k] = round2(s.cleaning[k]);
+      }
     }
     if (typeof s.caregiverPct === 'number') {
       if (!(s.caregiverPct >= 1 && s.caregiverPct <= 99)) return sendErr(res, 400, 'Percentual do cuidador deve ficar entre 1% e 99%.');
@@ -6887,10 +6922,15 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
-    const { place, duration, level, address, hospital, elder, paymentMethod, shift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, caregiverSexPreference: rawSexPreference, medicationReminders, saveAddress, saveElder } = body || {};
+    const { place: rawPlace, duration: rawDuration, level, address, hospital, elder, paymentMethod, shift: rawShift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, caregiverSexPreference: rawSexPreference, medicationReminders, saveAddress, saveElder, serviceType: rawServiceType, cleaningSize, observation } = body || {};
+    const isCleaning = rawServiceType === 'cleaning';
+    const place = isCleaning ? 'home' : rawPlace;
+    const duration = isCleaning ? 12 : rawDuration;
+    const shift = isCleaning ? 'day' : rawShift;
+    if (isCleaning && !CLEANING_SIZES[cleaningSize]) return sendErr(res, 400, 'Escolha o tamanho da casa: pequena, média ou grande.');
     if (!['home', 'hospital'].includes(place)) return sendErr(res, 400, 'local inválido (home ou hospital)');
     if (![12, 24].includes(Number(duration))) return sendErr(res, 400, 'duração inválida (12 ou 24)');
-    if (place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
+    if (!isCleaning && place === 'home' && !level) return sendErr(res, 400, 'escolha o nível de dependência');
     let addr = address;
     let hospitalGeo = null;
     if (place === 'hospital' && (!addr || !addr.street || !addr.city)) {
@@ -6903,9 +6943,9 @@ async function handleApi(req, res, pathname, body) {
     }
     if (!addr || !addr.street || !addr.city) return sendErr(res, 400, place === 'hospital' ? 'Informe o nome do hospital ou preencha o endereço do hospital.' : 'Preencha o endereço onde o(a) cuidador(a) deve ir (rua, número, bairro e cidade).');
     if (!['pix', 'card'].includes(paymentMethod)) return sendErr(res, 400, 'pagamento inválido (pix ou card)');
-    const caregiverSexPreference = normalizeSexPreference(rawSexPreference);
+    const caregiverSexPreference = isCleaning ? 'any' : normalizeSexPreference(rawSexPreference);
     if (!caregiverSexPreference) return sendErr(res, 400, 'Escolha: cuidadora mulher, cuidador homem ou tanto faz.');
-    if (!date) return sendErr(res, 400, 'escolha a data do plantão');
+    if (!date) return sendErr(res, 400, isCleaning ? 'escolha a data da faxina' : 'escolha a data do plantão');
     const shiftNorm = Number(duration) === 24 ? 'h24' : shift;
     if (Number(duration) === 12 && !['day','night'].includes(shiftNorm)) return sendErr(res, 400, 'Escolha o plantão do DIA (7 da manhã até 7 da noite) ou o plantão da NOITE (7 da noite até 7 da manhã).');
     let plan24 = null;
@@ -6913,6 +6953,8 @@ async function handleApi(req, res, pathname, body) {
       if (!['full_now','scheduled','proportional'].includes(h24Mode)) return sendErr(res, 400, 'Escolha como quer o 24h: entrar agora com 24h cheias (pedindo até às 22h), entrar agora pagando proporcional até às 7h, ou agendar as 24h inteiras começando às 7h.');
       plan24 = h24Plan(h24Mode, date);
       if (plan24.error) return sendErr(res, 400, plan24.error);
+    } else if (isCleaning) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) return sendErr(res, 400, 'escolha a data da faxina');
     } else {
       const lockErr = shiftTimeLockError(date, Number(duration), shiftNorm);
       if (lockErr) return sendErr(res, 400, lockErr);
@@ -6924,7 +6966,15 @@ async function handleApi(req, res, pathname, body) {
     const startHour = shiftNorm === 'night' ? 19 : 7;
     const endLabel = shiftNorm === 'night' ? '07h' : (Number(duration) === 24 ? '07h do dia seguinte' : '19h');
     let arrival = null;
-    if (plan24) {
+    let cleaningStartsAt = null, cleaningEndsAt = null;
+    if (isCleaning) {
+      arrival = arrivalTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(String(arrivalTime)) ? String(arrivalTime) : '08:00';
+      const ah = Number(arrival.slice(0, 2));
+      if (ah < 6 || ah > 18) return sendErr(res, 400, 'Escolha o horário de chegada da faxina entre 6h e 18h.');
+      cleaningStartsAt = spDateMs(date, ah) + Number(arrival.slice(3, 5)) * 60000;
+      cleaningEndsAt = cleaningStartsAt + 10 * 3600000;
+      if (Date.now() > cleaningEndsAt) return sendErr(res, 400, 'Esse horário de faxina já passou. Escolha outra data ou horário.');
+    } else if (plan24) {
       arrival = plan24.mode === 'scheduled' ? '07:00' : null; // entrar agora: o quanto antes
     } else if (arrivalTime) {
       const mArr = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(arrivalTime));
@@ -6935,14 +6985,14 @@ async function handleApi(req, res, pathname, body) {
       arrival = String(arrivalTime);
     }
     // Server computes the price; any client-sent total is ignored.
-    if (place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
+    if (!isCleaning && place === 'home' && !['independente', 'semi', 'dependente'].includes(level)) {
       return sendErr(res, 400, 'nível inválido');
     }
-    const fullPrice = computePrice(db.settings, place, Number(duration), level, shiftNorm);
+    const fullPrice = isCleaning ? cleaningPrice(db.settings, cleaningSize) : computePrice(db.settings, place, Number(duration), level, shiftNorm);
     if (fullPrice == null) return sendErr(res, 400, 'preço não configurado para este plantão');
     const baseTotal = plan24 && plan24.mode === 'proportional'
       ? round2(fullPrice * plan24.minutes / 1440) : fullPrice;
-    const dynP = applyDynamic(baseTotal, orderDate, shiftNorm, Number(duration));
+    const dynP = isCleaning ? { listTotal: baseTotal, dynamicPct: 0, dynamicAmount: 0, dynamicApplied: [] } : applyDynamic(baseTotal, orderDate, shiftNorm, Number(duration));
     const listTotal = dynP.listTotal; // preco final (dinamico se Gestora ativou)
     ensureUserExtras(u);
     // Cupom da Gestora OU codigo de indicacao (desconto p/ indicado).
@@ -6973,18 +7023,18 @@ async function handleApi(req, res, pathname, body) {
       discountAmount = listTotal; discountLabel = 'Voucher de plantão grátis';
     }
     const total = round2(listTotal - discountAmount);
-    const bonus = bonusForOrder(orderDate, shiftNorm, Number(duration), addr);
+    const bonus = isCleaning ? { amount: 0, applied: [] } : bonusForOrder(orderDate, shiftNorm, Number(duration), addr);
     const pct = db.settings.caregiverPct || 78;
     const caregiverShare = round2(listTotal * pct / 100 + bonus.amount);
     // Favorito recebe primeiro (30 min); depois abre p/ todos.
     let preferred = null;
-    if (preferredCaregiverId) {
+    if (preferredCaregiverId && !isCleaning) {
       const cg = findUserById(preferredCaregiverId);
       if (!cg || cg.role !== 'caregiver' || cg.deletedAt) return sendErr(res, 400, 'Cuidador favorito não encontrado.');
       if (!u.favoriteCaregiverIds.includes(cg.id)) return sendErr(res, 403, 'Favorite este cuidador antes de pedir direto para ele.');
       preferred = cg;
     }
-    const medClean = cleanMedicationTemplates(medicationReminders);
+    const medClean = isCleaning ? { templates: [] } : cleanMedicationTemplates(medicationReminders);
     if (medClean.error) return sendErr(res, 400, medClean.error);
     if (saveAddress && addr && addr.street) {
       const exists = u.savedAddresses.some(a => a.street === addr.street && a.number === addr.number && a.city === addr.city);
@@ -7000,15 +7050,18 @@ async function handleApi(req, res, pathname, body) {
     const chargeAmount = round2(total - creditApplied);
     const order = {
       id: nextId('o'), familyId: u.id, caregiverId: null, place,
+      serviceType: isCleaning ? 'cleaning' : 'caregiver',
+      cleaningSize: isCleaning ? cleaningSize : null,
+      observation: isCleaning ? String(observation || '').slice(0, 1000) : null,
       duration: Number(duration), shift: shiftNorm, date: orderDate, arrivalTime: arrival,
       h24Mode: plan24 ? plan24.mode : null,
-      effectiveMinutes: plan24 ? plan24.minutes : Number(duration) * 60,
-      plannedStartsAt: plan24 ? plan24.startsAt : null,
-      plannedEndsAt: plan24 ? plan24.endsAt : null,
+      effectiveMinutes: isCleaning ? 600 : plan24 ? plan24.minutes : Number(duration) * 60,
+      plannedStartsAt: isCleaning ? cleaningStartsAt : plan24 ? plan24.startsAt : null,
+      plannedEndsAt: isCleaning ? cleaningEndsAt : plan24 ? plan24.endsAt : null,
       full24Price: plan24 ? fullPrice : null,
-      windowLabel: plan24 ? plan24.windowLabel : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: place === 'home' ? level : null,
+      windowLabel: isCleaning ? 'Faxina · ' + CLEANING_SIZES[cleaningSize] + ' · chegada ' + arrival : plan24 ? plan24.windowLabel : shiftNorm==='night' ? 'Noturno · 19:00–07:00' : 'Diurno · 07:00–19:00', level: !isCleaning && place === 'home' ? level : null,
       address: addr, hospital: place === 'hospital' ? (hospital || {}) : null,
-      elder: elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
+      elder: isCleaning ? {} : (elder || {}), baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount, discountLabel, couponId: coupon ? coupon.id : null,
       voucherId: voucher ? voucher.id : null, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
       houseObligation: round2(Math.max(0, caregiverShare - total)),
       preferredCaregiverId: preferred ? preferred.id : null,
@@ -7076,7 +7129,7 @@ async function handleApi(req, res, pathname, body) {
     if (expireOrders()) await saveDb();
     for (const o of db.orders.filter(x => x.status === 'awaiting_payment')) await refreshPaymentStatus(o);
     processSexFallbacks();
-    const list = db.orders.filter(o => o.status === 'pending' && !(o.refusedBy || []).includes(u.id)
+    const list = db.orders.filter(o => o.status === 'pending' && matchesService(u, o) && !(o.refusedBy || []).includes(u.id)
       && !caregiverShiftConflict(u.id, o)
       && !(o.preferredCaregiverId && o.preferredStatus === 'waiting' && o.preferredUntil && Date.now() < o.preferredUntil && o.preferredCaregiverId !== u.id)
       && !(sexWaveActive(o) && normalizeSex(u.sex) !== o.caregiverSexPreference));
@@ -7368,7 +7421,8 @@ async function handleApi(req, res, pathname, body) {
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado. Envie um novo certificado.');
       if (expireOrders()) await saveDb();
       if (order.status !== 'pending') return sendErr(res, 409, 'pedido não está mais disponível');
-      if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já terminou o horário e não pode mais ser aceito.');
+      if (!matchesService(u, order)) return sendErr(res, 403, isCleaningOrder(order) ? 'Esta faxina é só para faxineiro(a) cadastrado.' : 'Este plantão é só para cuidador(a) cadastrado.');
+      if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, isCleaningOrder(order) ? 'Esta faxina já passou do horário e não pode mais ser aceita.' : 'Este plantão já terminou o horário e não pode mais ser aceito.');
       if ((order.refusedBy || []).includes(u.id)) return sendErr(res, 403, 'você recusou este pedido');
       if (!(order.payment && order.payment.status === 'paid')) return sendErr(res, 409, 'Este chamado ainda não foi pago pela família.');
       if (order.preferredCaregiverId && order.preferredStatus === 'waiting' && order.preferredUntil && Date.now() < order.preferredUntil && order.preferredCaregiverId !== u.id) {
@@ -7388,8 +7442,8 @@ async function handleApi(req, res, pathname, body) {
       if (order.preferredCaregiverId === u.id) order.preferredStatus = 'accepted';
       await saveDb();
       sendPushToUsers([order.familyId], {
-        title: 'Cuidador a caminho',
-        body: (u.name || 'Um(a) cuidador(a)') + ' aceitou o plantao. Toque para acompanhar.',
+        title: isCleaningOrder(order) ? 'Faxineiro(a) a caminho' : 'Cuidador a caminho',
+        body: (u.name || (isCleaningOrder(order) ? 'Um(a) faxineiro(a)' : 'Um(a) cuidador(a)')) + (isCleaningOrder(order) ? ' aceitou a faxina. Toque para acompanhar.' : ' aceitou o plantao. Toque para acompanhar.'),
         tag: 'aceite-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'accepted', orderId: order.id,
       }, { urgency: 'high', ttl: 3600 });
       return sendJson(res, 200, orderView(order, u));
@@ -7483,6 +7537,18 @@ async function handleApi(req, res, pathname, body) {
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'in_progress') return sendErr(res, 409, 'plantão não está em andamento');
       const now = Date.now();
+      if (isCleaningOrder(order)) {
+        order.status = 'completed';
+        order.completedAt = now;
+        const mgr = db.users.find(x => x.role === 'manager');
+        await payoutCaregiver(order, order.split.caregiver, 'cleaning');
+        db.walletEntries.push({ id: nextId('w'), userId: mgr ? mgr.id : 'manager', orderId: order.id, type: 'credit', amount: order.split.manager, status: 'available', createdAt: now });
+        db.messages.push({ id: nextId('m'), orderId: order.id, fromUserId: u.id, fromRole: 'caregiver', text: 'Faxina encerrada.', kind: 'system', createdAt: now });
+        afterOrderCompleted(order);
+        await saveDb();
+        sendPushToUsers([order.familyId], { title: 'Faxina concluída', body: 'A faxina foi encerrada. Toque para avaliar.', tag: 'fim-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'completed', orderId: order.id }, { urgency: 'high', ttl: 3600 });
+        return sendJson(res, 200, orderView(order, u));
+      }
       const reason = body && body.reason ? String(body.reason).trim() : '';
       const elderNotAlone = !!(body && (body.elderNotAlone === true || body.notAlone === true || body.confirmElderNotAlone === true));
       const early = now < order.endsAt;
@@ -7836,6 +7902,8 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['manager']); if (!u) return;
     const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate } = body || {};
     let role = rawRole;
+    const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
+    if (role === 'cleaner') role = 'caregiver';
     let vehicleTypes = Array.isArray(rawVT) ? [...new Set(rawVT.filter(v => ['moto','car'].includes(v)))] : [];
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
@@ -7858,7 +7926,7 @@ async function handleApi(req, res, pathname, body) {
     }
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
-      id: nextId('u'), role, name: String(name).trim(), email: cleanEmail,
+      id: nextId('u'), role, professionalType, name: String(name).trim(), email: cleanEmail,
       phone: String(phone).trim(), cpf: cpf ? String(cpf).trim() : '',
       passwordHash: hashPassword(String(password), salt), salt,
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
