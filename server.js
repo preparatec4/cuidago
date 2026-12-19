@@ -727,6 +727,44 @@ function parseCardCheckout(body, user, amount) {
     last4: number.slice(-4),
   };
 }
+// Prime (Bruno 2026-12-19): opcional, R$ 9,90/mes, 5 dias gratis.
+// Ativo = teste gratis vigente OU periodo pago vigente. Teste vencido
+// NUNCA continua ativo. Renovacao paga manual Pix/cartao (+30 dias),
+// sem cobranca surpresa; cancelar no periodo pago mantem ate o fim.
+function primeIsActive(u) {
+  const p = u && u.prime;
+  if (!p || p.active === false && !p.paidUntil && !p.trialEndsAt) return false;
+  const now = Date.now();
+  return !!((p.trialEndsAt && p.trialEndsAt > now && !p.cancelledAt) || (p.paidUntil && p.paidUntil > now));
+}
+function primeStatusView(u) {
+  const p = (u && u.prime) || {};
+  const now = Date.now();
+  const inTrial = !!(p.trialEndsAt && p.trialEndsAt > now && !p.cancelledAt);
+  const inPaid = !!(p.paidUntil && p.paidUntil > now);
+  const active = inTrial || inPaid;
+  return { active, inTrial, inPaid,
+    trialEndsAt: p.trialEndsAt || null, trialUsedAt: p.trialUsedAt || null,
+    trialAvailable: !p.trialUsedAt,
+    paidUntil: p.paidUntil || null, method: p.method || null,
+    cancelledAt: p.cancelledAt || null,
+    price: round2((db && db.settings && db.settings.primePrice) || 9.90),
+    trialDays: (db && db.settings && db.settings.primeTrialDays) || 5,
+    payment: p.payment ? { status: p.payment.status || 'pending', method: p.method || null,
+      amount: p.payment.amount || null, chargeId: p.payment.chargeId || null,
+      pixPayload: p.payment.pixPayload || null, pixQrImage: p.payment.pixQrImage || null,
+      pixQrError: p.payment.pixQrError || null, declineReason: p.payment.declineReason || null,
+      asaasStatus: p.payment.asaasStatus || null } : null };
+}
+function activatePrimePaid(u) {
+  const p = u.prime || (u.prime = {});
+  const now = Date.now();
+  const base = Math.max(now, p.paidUntil || 0, (!p.cancelledAt && p.trialEndsAt) || 0);
+  p.paidUntil = base + 30 * 86400000;
+  p.active = true; p.paid = true; p.lastPaidAt = now; p.cancelledAt = null;
+  if (p.payment) { p.payment.status = 'paid'; p.payment.paidAt = now; }
+  return p.paidUntil;
+}
 function cardContext(kind, id, tipId, user) {
   if (kind === 'order') {
     const order = findOrder(id);
@@ -783,6 +821,18 @@ function cardContext(kind, id, tipId, user) {
       payable: ['pending','declined','overdue'].includes(tip.status),
       onPaid: async () => { tip.status = 'paid'; tip.paidAt = Date.now(); await creditTipIfPaid(tip); },
       view: () => orderView(order, user) };
+  }
+  if (kind === 'prime') {
+    if (id !== user.id) return null;
+    if (!user.prime) user.prime = { active: false, trialEndsAt: null, method: null };
+    const price = round2((db.settings && db.settings.primePrice) || 9.90);
+    return { kind, amount: price,
+      get payment() { return user.prime.payment; }, set payment(v) { user.prime.payment = v; },
+      get method() { return user.prime.method; }, set method(v) { user.prime.method = v; },
+      description: 'CuidaGo — Plantão Prime (30 dias)', externalReference: 'prime:' + user.id,
+      payable: !(user.prime.payment && user.prime.payment.status === 'paid' && user.prime.paidUntil > Date.now() && user.prime.payment.chargeId && user.prime.lastPaidAt && Date.now() - user.prime.lastPaidAt < 60000),
+      onPaid: async () => { activatePrimePaid(user); },
+      view: () => primeStatusView(user) };
   }
   return null;
 }
@@ -1307,8 +1357,9 @@ function seedData() {
       cleaning: { small: 200, medium: 250, large: 320 }, // faxina Bruno 2026-12-19
       priceTableVersion: 'bruno-2026-12-15-v1',
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
-      primePrice: 19.99,
+      primePrice: 9.90, // Bruno 2026-12-19: Prime opcional a R$ 9,90/mes
       primeTrialDays: 5,
+      primePriceVersion: 'bruno-2026-12-19-prime-990',
       loyalty: { enabled: false, activatedByManager: false, everyN: 10, voucherValidityDays: 90 }, // promocao automatica DESLIGADA ate a Gestora ativar
       referral: { enabled: false, activatedByManager: false, discountPct: 10, discountAmount: 0, creditAmount: 30 },
       insurance: { enabled: false, text: '' },
@@ -1437,6 +1488,15 @@ function normalizeDb(parsed) {
     out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
   }
   out.settings.cleaning = { small: 200, medium: 250, large: 320, ...(out.settings.cleaning || {}) };
+  // Bruno 2026-12-19: Prime a R$ 9,90/mes (oportunidade, preco em conta),
+  // 5 dias gratis, opcional. Migra uma vez; depois a Gestora edita livre.
+  if (out.settings.primePriceVersion !== 'bruno-2026-12-19-prime-990') {
+    out.settings.primePrice = 9.90;
+    out.settings.primeTrialDays = 5;
+    out.settings.primePriceVersion = 'bruno-2026-12-19-prime-990';
+  }
+  if (typeof out.settings.primePrice !== 'number' || !(out.settings.primePrice > 0)) out.settings.primePrice = 9.90;
+  if (typeof out.settings.primeTrialDays !== 'number') out.settings.primeTrialDays = 5;
   out.settings.cardInstallments = { monthlyRatePct: 2.99, maxInstallments: 12, ...(out.settings.cardInstallments || {}) };
   out.settings.nearbyCaregivers = { radiusKm: 10, ...(out.settings.nearbyCaregivers || {}) };
   out.settings.geofence = { radiusM: 300, minMinutes: 3, ...(out.settings.geofence || {}) };
@@ -1953,6 +2013,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   if (!includeBackgroundCheck) delete rest.lastLocation;
   if (rest.savedCard) { const { token, customerId, ...cardMeta } = rest.savedCard; rest.savedCard = { hasSavedCard: !!token, ...cardMeta }; if (!token) rest.savedCard = null; }
   delete rest.asaasCustomerId;
+  if (rest.prime !== undefined) rest.prime = primeStatusView(u);
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
@@ -4678,6 +4739,16 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
+    const primeUser = pay && (db.users.find(x => x.prime && x.prime.payment && x.prime.payment.chargeId === pay.id)
+      || (pay.externalReference && String(pay.externalReference).startsWith('prime:')
+        ? db.users.find(x => x.id === String(pay.externalReference).slice(6)) : null));
+    if (primeUser && primeUser.prime && primeUser.prime.payment) {
+      const state = syncAsaasPayment(primeUser.prime.payment, pay, event);
+      if (state === 'confirmed') activatePrimePaid(primeUser);
+      else if (state === 'refunded') { primeUser.prime.paidUntil = Math.min(primeUser.prime.paidUntil || Date.now(), Date.now()); primeUser.prime.active = primeIsActive(primeUser); }
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
@@ -5529,6 +5600,10 @@ async function handleApi(req, res, pathname, body) {
           familyName: (findUserById(o.familyId) || {}).name || '',
           caregiverName: o.caregiverId ? ((findUserById(o.caregiverId) || {}).name || '') : '',
           ...o.managerCancel })).sort((a,b)=>b.at-a.at),
+      prime: { price: round2(db.settings.primePrice || 9.90), trialDays: db.settings.primeTrialDays || 5,
+        activeCount: db.users.filter(x => primeIsActive(x)).length,
+        trialCount: db.users.filter(x => x.prime && x.prime.trialEndsAt > Date.now() && !(x.prime.paidUntil > Date.now())).length,
+        paidCount: db.users.filter(x => x.prime && x.prime.paidUntil > Date.now()).length },
       settings: { loyalty: db.settings.loyalty, referral: db.settings.referral, insurance: db.settings.insurance, dynamicPricing: db.settings.dynamicPricing, holidayPricing: db.settings.holidayPricing, cardInstallments: db.settings.cardInstallments, dynamicDemandWaiting: dynamicWaitingCount(),
         nearbyCaregivers: db.settings.nearbyCaregivers, geofence: db.settings.geofence, shop: shopConfig(), delivery: deliveryConfig() } });
   }
@@ -5567,51 +5642,109 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // ---- Prime ----------------------------------------------------------------
+  // Opcional, R$ 9,90/mes, 5 dias gratis (Bruno 2026-12-19). App gratis
+  // para trabalhar/pedir. Ativo so com teste ou periodo pago vigentes.
   if (method === 'GET' && pathname === '/api/prime/status') {
     const u = needAuth(); if (!u) return;
-    const active = !!(u.prime && u.prime.active);
-    return sendJson(res, 200, { active, trialEndsAt: u.prime ? u.prime.trialEndsAt : null, method: u.prime ? u.prime.method : null });
+    // Conferencia Pix pendente (reserva do webhook), no maximo a cada 10s.
+    const pay = u.prime && u.prime.payment;
+    if (pagamentoReal() && pay && pay.chargeId && pay.status !== 'paid' && (!pay.lastCheckedAt || Date.now() - pay.lastCheckedAt > 10000)) {
+      pay.lastCheckedAt = Date.now();
+      try {
+        const charge = await asaasRequest('GET', '/payments/' + encodeURIComponent(pay.chargeId));
+        const state = syncAsaasPayment(pay, charge);
+        if (state === 'confirmed') activatePrimePaid(u);
+        if (u.prime.method === 'pix' && !pay.pixPayload) await ensurePixQr(pay);
+        await saveDb();
+      } catch (e) { pay.checkError = e.message; }
+    }
+    return sendJson(res, 200, primeStatusView(u));
   }
   if (method === 'POST' && pathname === '/api/prime/subscribe') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver']); if (!u) return;
     const m = body && body.method;
     if (!['pix', 'card'].includes(m)) return sendErr(res, 400, 'método inválido (pix ou card)');
-    const trialDays = db.settings.primeTrialDays || 5;
-    if (u.prime && u.prime.trialUsedAt) return sendErr(res, 409, 'Os dias grátis do Prime já foram usados nesta conta. Para continuar, fale com a Prepara Téc.');
-    u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, trialUsedAt: Date.now(), method: m };
+    if (primeIsActive(u) && u.prime && u.prime.trialEndsAt > Date.now() && !(u.prime.paidUntil > Date.now()))
+      return sendJson(res, 200, { ...primeStatusView(u), message: 'Prime já está no teste grátis.' });
+    if (!u.prime || !u.prime.trialUsedAt) {
+      const trialDays = db.settings.primeTrialDays || 5;
+      u.prime = { active: true, trialEndsAt: Date.now() + trialDays * 86400000, trialUsedAt: Date.now(), method: m, paidUntil: null, cancelledAt: null, payment: null };
+      await saveDb();
+      return sendJson(res, 200, { ...primeStatusView(u), trialDays, message: 'Prime ativado! Aproveite os ' + trialDays + ' dias grátis.' });
+    }
+    return sendErr(res, 409, 'Os dias grátis já foram usados. Renove o Prime pagando ' + 'R$ ' + round2(db.settings.primePrice || 9.90).toFixed(2).replace('.', ',') + ' no Pix ou cartão aqui na tela do Prime.', { prime: primeStatusView(u) });
+  }
+  if (method === 'POST' && pathname === '/api/prime/renew-pix') {
+    const u = needRole(['caregiver']); if (!u) return;
+    const price = round2(db.settings.primePrice || 9.90);
+    if (!u.prime) u.prime = { active: false, trialEndsAt: null, method: null };
+    // Reaproveita cobranca Pix pendente do mesmo valor; nao duplica.
+    let pay = u.prime.payment;
+    if (pay && pay.status === 'pending' && pay.chargeId && round2(pay.amount || 0) === price && u.prime.method === 'pix') {
+      if (pagamentoReal() && !pay.pixPayload) await ensurePixQr(pay);
+      await saveDb();
+      return sendJson(res, 200, { ...primeStatusView(u), message: 'QR Pix do Prime pronto. Pague e toque em Já paguei — conferir.' });
+    }
+    u.prime.method = 'pix';
+    if (!pagamentoReal()) {
+      if (!pagamentoSimuladoPermitido()) return sendErr(res, 503, 'Pagamento indisponível no momento. Fale com a Prepara Téc.');
+      u.prime.payment = { provider: 'simulado', status: 'pending', amount: price, createdAt: Date.now(), paidAt: null };
+      activatePrimePaid(u);
+      await saveDb();
+      return sendJson(res, 200, { ...primeStatusView(u), message: '✅ Prime renovado por 30 dias.' });
+    }
+    const customer = await ensureFamilyCustomer(u);
+    const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const charge = await asaasRequest('POST', '/payments', { customer, billingType: 'PIX', value: price, dueDate: due,
+      description: 'CuidaGo — Plantão Prime (30 dias)', externalReference: 'prime:' + u.id });
+    u.prime.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending', amount: price,
+      invoiceUrl: charge.invoiceUrl || null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+    await ensurePixQr(u.prime.payment);
     await saveDb();
-    return sendJson(res, 200, { active: true, trialEndsAt: u.prime.trialEndsAt, trialDays });
+    return sendJson(res, 200, { ...primeStatusView(u), message: 'QR Pix do Prime pronto. Pague e toque em Já paguei — conferir.' });
   }
   if (method === 'GET' && pathname === '/api/prime/library') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeIsActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
     return sendJson(res, 200, PRIME_LIBRARY);
   }
   if (method === 'POST' && pathname === '/api/prime/ask') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeIsActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
     const q = body && body.question;
     if (!q) return sendErr(res, 400, 'pergunta obrigatória');
-    return sendJson(res, 200, { answer: primeAskAnswer(q), note: 'Resposta baseada em regras da biblioteca do CuidaGo. A IA real precisa de uma chave de API — não está conectada.' });
+    return sendJson(res, 200, { answer: primeAskAnswer(q), note: 'Resposta da biblioteca de cuidados do CuidaGo Prime.' });
   }
   if (method === 'GET' && pathname === '/api/prime/checklist') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeIsActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
     return sendJson(res, 200, db.checklists[u.id] && db.checklists[u.id].length ? db.checklists[u.id] : PRIME_CHECKLIST_DEFAULT);
   }
   if (method === 'POST' && pathname === '/api/prime/checklist') {
-    const u = needAuth(); if (!u) return;
+    const u = needRole(['caregiver']); if (!u) return;
+    if (!primeIsActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');
     const items = Array.isArray(body) ? body : (body && body.items);
     if (!Array.isArray(items)) return sendErr(res, 400, 'lista inválida');
     db.checklists[u.id] = items.slice(0,100).map(it=>({title:String(it.title||it.label||it.text||'Item').slice(0,200),done:!!it.done}));
     await saveDb();
     return sendJson(res, 200, db.checklists[u.id]);
   }
-
   if (method === 'POST' && pathname === '/api/prime/cancel') {
     const u = needAuth(); if (!u) return;
-    u.prime = { active: false, trialEndsAt: null, method: null, trialUsedAt: u.prime && u.prime.trialUsedAt ? u.prime.trialUsedAt : null };
+    const p = u.prime || {};
+    const now = Date.now();
+    if (p.paidUntil && p.paidUntil > now) {
+      // Periodo pago continua ate o fim; sem renovacao automatica.
+      u.prime = { ...p, cancelledAt: now };
+      await saveDb();
+      return sendJson(res, 200, { ...primeStatusView(u), message: 'Prime cancelado. Você continua usando até o fim do período já pago, sem nova cobrança.' });
+    }
+    u.prime = { active: false, trialEndsAt: null, method: null, trialUsedAt: p.trialUsedAt || null,
+      paidUntil: null, cancelledAt: now, payment: null };
     await saveDb();
-    return sendJson(res, 200, { active: false });
+    return sendJson(res, 200, { ...primeStatusView(u), message: 'Prime cancelado. Você continua trabalhando grátis pelo app.' });
   }
-  const primeActive = (u) => !!(u.prime && u.prime.active && (!u.prime.trialEndsAt || u.prime.trialEndsAt > Date.now() || u.prime.paid));
+  const primeActive = primeIsActive;
   if (method === 'GET' && pathname === '/api/prime/entries') {
     const u = needRole(['caregiver']); if (!u) return;
     if (!primeActive(u)) return sendErr(res, 403, 'Prime inativo. O app é gratuito para trabalhar; o Prime é opcional.');

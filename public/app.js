@@ -2594,6 +2594,7 @@ async function afterCardPayment(prefix, kind, r){
   if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
   if (kind==='shop') await reloadShop();
   if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
+  if (kind==='prime') { A.prime=r.order; if(r.result==='paid') A.msg='✅ Prime renovado por 30 dias.'; }
   if (r.result==='declined') A.err=r.message+(r.savedCardError?' '+r.savedCardError:''); else A.msg=r.message+(r.savedCardError?' '+r.savedCardError:'');
   render(); window.scrollTo({top:0,behavior:'smooth'});
 }
@@ -3616,7 +3617,7 @@ function viewCaregiverHome(){
     h += `<h2>Avisos da Gestora</h2>` + A.alerts.map(a=>`<div class="card red"><b>${esc(a.title)}</b><p>${esc(a.message)}</p><div class="small muted">${dt(a.createdAt)}</div></div>`).join('');
   }
   const primeActive = A.prime && A.prime.active;
-  if (!primeActive) h += `<div class="banner-prime blink-slow"><h3>✦ Plantão Prime — R$ ${A.settings ? Number(A.settings.primePrice||19.99).toFixed(2).replace('.',',') : '19,99'}/mês</h3><p>5 dias grátis · Biblioteca de cuidados, IA do Cuidador, checklist e apoio emocional.</p><button class="btn" onclick="A.goTab('prime')">Quero testar grátis</button></div>`;
+  if (!primeActive) h += `<div class="banner-prime blink-slow"><h3>✦ Plantão Prime — R$ ${A.settings ? Number(A.settings.primePrice||9.90).toFixed(2).replace('.',',') : '9,90'}/mês</h3><p><b>Oportunidade: preço em conta!</b> 5 dias grátis · Biblioteca de cuidados, assistente do cuidador, checklist e apoio emocional. Opcional — trabalhar pelo app continua grátis.</p><button class="btn" onclick="A.goTab('prime')">Quero testar grátis</button></div>`;
   const demand = (A.demand && A.demand.demand) || [];
   if (demand.length) h += `<h2>📍 Onde está precisando</h2>` + demand.map(d=>`<div class="card">
     <b>${esc(d.area)}</b> · ${d.count} pedido(s) aguardando · ${d.duration}h ${d.shift==='night'?'noite':d.shift==='day'?'dia':''}
@@ -3889,21 +3890,39 @@ const DICIONARIO = [['Acamado','Pessoa que fica na cama e precisa de ajuda para 
 const LICOES = [['Virar o idoso acamado','Use o lençol para puxar, dobre os joelhos dele, vire em bloco a cada 2 horas e confira a pele.'],['Banho no leito','Água morna, privacidade, comece pelo rosto e termine pela região íntima, secando bem as dobras.'],['Prevenir queda','Calçado fechado, caminho livre, luz acesa à noite e apoio ao levantar devagar.'],['Comunicação com a família','Registre tudo no relatório: remédios, refeições, humor e qualquer mudança.'],['Seu valor profissional','Pontualidade, registro e carinho são o que faz a família chamar você de novo.']];
 function primeSpeak(text){ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='pt-BR'; speechSynthesis.speak(u);}catch(e){} }
 function primeEntryText(e){ const d=e.data||{}; return Object.entries(d).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>k+': '+v).join(' · ') || '(sem texto)'; }
+function primeRenewHtml(){
+  const price=A.settings?A.settings.primePrice:9.90;
+  const pay=(A.prime&&A.prime.payment)||null;
+  let h=`<div class="card" style="border:2px solid #7c3aed"><h3>✦ Renovar Prime — ${BRL(price)} por 30 dias</h3>
+  <p class="small muted"><b>Oportunidade boa, preço em conta.</b> Sem cobrança surpresa: você paga só quando tocar em renovar. Cancelar não cobra nada e trabalhar pelo app continua grátis.</p>
+  <button class="btn btn-green" onclick="A.renewPrimePix()">Pagar ${BRL(price)} no Pix</button>`;
+  if(pay&&pay.pixQrImage) h+=`<img class="preview" alt="QR Code Pix do Prime" src="data:image/png;base64,${pay.pixQrImage}">`;
+  if(pay&&pay.pixPayload) h+=`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>
+  <button class="btn btn-green" onclick="A.checkPrime()">Já paguei — conferir</button>`;
+  if(pay&&pay.pixQrError) h+=`<p class="small" style="color:#b91c1c">QR Pix ainda não gerado: ${esc(pay.pixQrError)} Toque em pagar no Pix de novo ou use cartão.</p>`;
+  if(pay&&pay.declineReason) h+=`<p class="small" style="color:#b91c1c">❌ Cartão negado: ${esc(pay.declineReason)}</p>`;
+  h+=cardFormHtml('prime-card','prime',A.user.id,price)+`</div>`;
+  return h;
+}
 function viewPrime(){
   const p=A.prime||{}; const active=!!p.active;
+  const price=A.settings?A.settings.primePrice:9.90;
   let h=`<h1>✦ Plantão Prime</h1>${banner()}
   <div class="samu"><div style="font-size:14px">🚨 Risco de vida? Não use o site. Ligue já — SAMU</div><a href="tel:192">192</a><div style="font-size:12px">Grátis, sempre — com ou sem Prime. Apoio emocional: CVV <b>188</b>.</div></div>`;
   if(!active){
-    h+=`<div class="banner-prime"><h3>✦ Plantão Prime — ${BRL(A.settings?A.settings.primePrice:19.99)}/mês</h3>
-    <p><b>5 dias grátis.</b> O app para trabalhar é gratuito; o Prime é opcional e traz as ferramentas abaixo.</p>
-    <label style="color:#fff">Pagamento</label><div class="seg">${[['pix','Pix'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
-    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button></div>${moneyNote()}`;
+    const trialAvailable=p.trialAvailable!==false&&!p.trialUsedAt;
+    h+=`<div class="banner-prime"><h3>✦ Plantão Prime — ${BRL(price)}/mês</h3>
+    <p><b>Oportunidade boa: preço em conta!</b> ${trialAvailable?'<b>5 dias grátis.</b> ':''}O app para trabalhar é gratuito; o Prime é opcional e traz as ferramentas abaixo.</p>
+    ${trialAvailable?`<label style="color:#fff">Pagamento depois do teste</label><div class="seg">${[['pix','Pix'],['card','Cartão']].map(([m,l])=>`<button class="${(A.primeMethod||'pix')===m?'on':''}" onclick="A.primeMethod='${m}';render()">${l}</button>`).join('')}</div>
+    <button class="btn" onclick="A.subscribePrime()">Começar teste grátis de 5 dias</button>`:`<p>Seus dias grátis já foram usados. Renove por ${BRL(price)} e use por mais 30 dias.</p>`}</div>${moneyNote()}`;
+    if(!trialAvailable) h+=primeRenewHtml();
     PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool locked-tool" onclick="A.msg='Assine o Prime para usar ${esc(name)}. Trabalhar pelo app continua grátis.';render()"><span class="pt-icon">${icon}</span><b>${name} 🔒</b><small>${desc}</small></button>`).join('')+`</div>`; });
     return h;
   }
   if(A.primeTool && PRIME_TOOLS[A.primeTool]) return h+viewPrimeTool(A.primeTool);
-  h+=`<div class="cert-banner ok">✦ Prime ativo${p.trialEndsAt?' — teste grátis até '+dt(p.trialEndsAt):''}. Toque numa ferramenta:</div>`;
+  h+=`<div class="cert-banner ok">✦ Prime ativo${p.inPaid&&p.paidUntil?' — pago até '+dt(p.paidUntil):(p.trialEndsAt?' — teste grátis até '+dt(p.trialEndsAt):'')}${p.cancelledAt?' · cancelado, sem nova cobrança':''}. Toque numa ferramenta:</div>`;
   PRIME_CATS.forEach(([cat,tools])=>{ h+=`<h2>${cat}</h2><div class="prime-grid">`+tools.map(([id,icon,name,desc])=>`<button class="prime-tool" onclick="A.openPrimeTool('${id}')"><span class="pt-icon">${icon}</span><b>${name}</b><small>${desc}</small></button>`).join('')+`</div>`; });
+  h+=primeRenewHtml();
   h+=`<button class="btn btn-ghost" onclick="A.cancelPrime()">Cancelar Prime</button>`;
   return h;
 }
@@ -4089,8 +4108,10 @@ A.filterDictionary=function(q){
   q=q.toLowerCase(); const list=DICIONARIO.filter(([n,t])=>(n+' '+t).toLowerCase().includes(q));
   const b=$('#dic-list'); if(b)b.innerHTML=list.length?list.map(([n,t])=>`<div class="card"><b>${n}</b><p>${t}</p></div>`).join(''):'<p class="muted">Nenhum termo encontrado.</p>';
 };
-A.cancelPrime=async function(){ try{ await api('POST','/prime/cancel'); A.prime={active:false}; A.primeTool=null; A.msg='Prime cancelado. Você continua trabalhando grátis pelo app.'; render(); }catch(e){ A.err=e.message; render(); } };
-A.subscribePrime=async function(){ try{ const r=await api('POST','/prime/subscribe',{method:A.primeMethod||'pix'}); A.prime=r; A.msg='Prime ativado! Aproveite os 5 dias grátis.'; render(); }catch(e){ A.err=e.message; render(); } };
+A.cancelPrime=async function(){ if(!confirm('Cancelar o Prime? Sem nova cobrança. Se já pagou, usa até o fim do período.'))return; try{ const r=await api('POST','/prime/cancel'); A.prime=r; if(!r.active)A.primeTool=null; A.msg=r.message||'Prime cancelado.'; render(); }catch(e){ A.err=e.message; render(); } };
+A.renewPrimePix=async function(){ try{ const r=await api('POST','/prime/renew-pix'); A.prime=r; A.msg=r.message; render(); }catch(e){ A.err=e.message; render(); } };
+A.checkPrime=async function(){ try{ A.prime=await api('GET','/prime/status'); A.msg=A.prime.active?'✅ Prime ativo.':'Ainda aguardando confirmação do Pix. Confira de novo em alguns segundos.'; render(); }catch(e){ A.err=e.message; render(); } };
+A.subscribePrime=async function(){ try{ const r=await api('POST','/prime/subscribe',{method:A.primeMethod||'pix'}); A.prime=r; A.msg=r.message||'Prime ativado! Aproveite os 5 dias grátis.'; render(); }catch(e){ A.err=e.message; try{A.prime=await api('GET','/prime/status');}catch(_){} render(); } };
 
 
 /* ---------- order detail / shift ---------- */
@@ -5021,7 +5042,7 @@ async function initManagerMap(){
 }
 
 function viewManagerPrices(){
-  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:19.99,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]}};
+  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:9.90,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]}};
   const hp=s.holidayPricing||{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
