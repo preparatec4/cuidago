@@ -17,7 +17,7 @@ const A = {
   prime: null,
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
-  leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'],
+  leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
@@ -1103,7 +1103,12 @@ function stopPolling(){ if (A.pollTimer) clearInterval(A.pollTimer); if (A.tickT
 /* Enquanto a pessoa digita (motivo de cancelamento, chat, relatorio...),
    o polling NAO remonta a tela: remontar fechava o teclado, escondia a
    caixa do motivo e apagava o texto a cada 4 segundos. */
+document.addEventListener('input',e=>{ const el=e.target; if(el&&el.id){ el.dataset.dirty='1'; A.lastEditAt=Date.now();
+  if(/^(errand|person|elderly)-/.test(el.id)){ A.errandQuote=null; A.personQuote=null; if(el.id.startsWith('elderly-')){A.elderlyQuote=null;A.elderlyForm=null;} }
+}});
+document.addEventListener('change',e=>{ const el=e.target; if(el&&el.id){ el.dataset.dirty='1'; A.lastEditAt=Date.now(); }});
 function isEditing(){
+  if (A.lastEditAt && Date.now()-A.lastEditAt < 60000 && document.querySelector('[data-dirty]')) return true;
   const el = document.activeElement;
   if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !['checkbox','radio','file','button','submit'].includes(el.type)))) return true;
   const box = document.getElementById('early-end-box');
@@ -4404,7 +4409,7 @@ function viewOrderDetail(){
     const rated = isFamily ? (o.ratings && o.ratings.familyToCaregiver) : (o.ratings && o.ratings.caregiverToFamily);
     if (!rated) {
       h += `<div class="card"><h3>⭐ Avalie ${isFamily?(isCleaning(o)?'o(a) faxineiro(a)':'o(a) cuidador(a)'):'a família'}</h3>
-      <div class="stars" id="rate-stars">${[1,2,3,4,5].map(n=>`<button type="button" onclick="A.setStars(${n})">${'★'}</button>`).join('')}</div>
+      <div class="stars" id="rate-stars">${[1,2,3,4,5].map(n=>`<button type="button" class="${A.stars>=n?'on':''}" onclick="A.setStars(${n})">${'★'}</button>`).join('')}</div>
       ${isFamily ? `<label>O que foi bom?</label><div id="rate-tags">${['Pontual','Carinhoso(a)','Atencioso(a)','Profissional','Comunicativo(a)'].map(t=>`<span class="tagchip" onclick="this.classList.toggle('on')">${t}</span>`).join('')}</div>` : ''}
       <label>Comentário (opcional)</label><textarea id="rate-comment" placeholder="Conte como foi…"></textarea>
       <button class="btn btn-blue" onclick="A.sendRating('${o.id}')">Enviar avaliação</button></div>`;
@@ -5611,7 +5616,7 @@ function viewManagerRadar(){
     const digits=leadPhoneDigits(l);
     const insta=String(l.instagram||'').replace(/^@/,'');
     const threads=String(l.threads||'').replace(/^@/,'');
-    const sent=l.status==='enviado';
+    const sent=['enviado','respondeu'].includes(l.status);
     const fbPost=String(l.sourceUrl||'').includes('facebook.com')?l.sourceUrl:'';
     const channel=digits?'WhatsApp':insta?'Instagram':threads?'Threads':l.email?'e-mail':fbPost?'post no Facebook (comentar ou chamar no Messenger)':'contato do card';
     const howTo=sent?'':!approved?`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> 1) toque <b>✅ Aprovar para enviar</b> aqui embaixo; 2) toque <b>📋 Copiar mensagem</b>; 3) abra o <b>${channel}</b> e cole a mensagem. Sem aprovar, o botão de contato não aparece.</p>`
@@ -5619,7 +5624,7 @@ function viewManagerRadar(){
     return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
       <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
       <div class="meta">${l.service==='faxina'?'🧹 Faxina em casa':'💙 Cuidador de idosos'} · ${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
-      <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
+      <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${l.status==='respondeu'?'💬 RESPONDEU — já enviado, não mandar de novo':sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
       ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
       <p class="small muted"><b>Contato público:</b> ${esc([l.phone,l.instagram,threads?'Threads @'+threads:'',l.email].filter(Boolean).join(' · ')||'—')}<br><b>Fonte:</b> ${esc(l.source||'pública')}${l.notes?`<br>${esc(l.notes)}`:''}</p>
