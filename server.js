@@ -1307,7 +1307,7 @@ function seedData() {
         pickupAddress: 'Prepara Téc — Av. José Faria da Rocha, 6202, Sala 7, Eldorado, Contagem/MG',
         pickupEnabled: true, deliveryEnabled: true,
         deliveryFee: 10, deliveryPerKm: 1, freeAbove: 150,
-        pickupLat: null, pickupLng: null, catalogVersion: 'utensilios-idoso-2026-12-15' },
+        pickupLat: null, pickupLng: null, catalogVersion: 'bruno-2026-12-19-loja-em-branco' },
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
@@ -1323,7 +1323,7 @@ function seedData() {
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
-    tips: [], shopProducts: defaultShopProducts(), shopOrders: [], waitlist: [],
+    tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
     managerNotifications: [], // cadastros e avisos internos da Gestora
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
@@ -1462,17 +1462,15 @@ function normalizeDb(parsed) {
     if (pr.adEnabled == null) pr.adEnabled = true;
     if (pr.featured == null) pr.featured = !!pr.promoLabel;
   }
-  // Bruno 2026-12-15: ativar a lojinha com utensilios de cuidado do idoso.
-  // Migracao unica: depois, a Gestora pode editar preco/estoque ou fechar.
-  if (out.settings.shop.catalogVersion !== 'utensilios-idoso-2026-12-15') {
+  // Bruno 2026-12-19: lojinha EM BRANCO para o cliente. Produtos de
+  // exemplo/existentes saem da tela (desativados, sem anuncio) e ficam so
+  // na Gestora. Nada aparece para o cliente ate Bruno cadastrar/ativar
+  // com a foto original dele (shopProductVisible exige foto).
+  if (out.settings.shop.catalogVersion !== 'bruno-2026-12-19-loja-em-branco') {
+    for (const pr of out.shopProducts) { pr.active = false; pr.adEnabled = false; pr.featured = false; }
     out.settings.shop.enabled = true;
     out.settings.shop.activatedByManager = true;
-    out.settings.shop.pickupEnabled = true;
-    out.settings.shop.deliveryEnabled = true;
-    if (!(Number(out.settings.shop.deliveryPerKm) > 0)) out.settings.shop.deliveryPerKm = 1;
-    const slugs = new Set(out.shopProducts.map(pr => pr.slug || pr.id));
-    for (const prod of defaultShopProducts()) if (!slugs.has(prod.slug) && !slugs.has(prod.id)) out.shopProducts.push(prod);
-    out.settings.shop.catalogVersion = 'utensilios-idoso-2026-12-15';
+    out.settings.shop.catalogVersion = 'bruno-2026-12-19-loja-em-branco';
   }
   for (const pr of out.pharmacyProducts) {
     if (!['pequeno','grande'].includes(pr.packageSize)) pr.packageSize = 'pequeno';
@@ -3444,6 +3442,7 @@ function shopReservedQty(productId, exceptOrderId) {
 function shopStockAvailable(prod) {
   return Math.max(0, Math.floor(Number(prod.stock) || 0) - shopReservedQty(prod.id));
 }
+function shopProductVisible(prod) { return !!(prod && prod.active && prod.photo); }
 function shopProductView(prod, viewer) {
   if (!prod) return null;
   const out = { ...prod };
@@ -3459,12 +3458,13 @@ function shopProductView(prod, viewer) {
   out.adEnabled = prod.adEnabled !== false;
   out.packageSize = cleanPackageSize(prod.packageSize);
   out.weightKg = cleanWeightKg(prod.weightKg);
+  out.visibleToCustomer = shopProductVisible(prod);
   return out;
 }
 function publicAds() {
   const cfg = shopConfig();
   const products = cfg.enabled ? (db.shopProducts || [])
-    .filter(pr => pr.active && pr.adEnabled !== false && shopStockAvailable(pr) > 0)
+    .filter(pr => shopProductVisible(pr) && pr.adEnabled !== false && shopStockAvailable(pr) > 0)
     .sort((a,b)=>((b.featured?1:0)-(a.featured?1:0)) || ((b.promoLabel?1:0)-(a.promoLabel?1:0)) || (b.createdAt-a.createdAt))
     .slice(0, 12)
     .map(pr => ({ id:'ad-prod-'+pr.id, type:'shop_product', productId:pr.id, name:pr.name,
@@ -3634,7 +3634,7 @@ function markShopOrderPaid(order, via) {
         payment: { provider: 'lojinha', status: 'paid', amount: order.deliveryFee, createdAt: Date.now(), paidAt: Date.now() },
         paymentError: null, pixUnavailable: false, stockDecremented: true,
         courierId: null, courierLat: null, courierLng: null, courierLocAt: null,
-        pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null,
+        pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null, rating: null,
         courierDispatchAt: Date.now(), searchRadiusKm: dcfg.acceptRadiusKm, lastRadiusExpandAt: Date.now(), history: [{ status: 'waiting_courier', at: Date.now(), note: 'Pedido da lojinha pago; aguardando ' + (order.deliveryVehicle === 'car' ? 'motorista' : 'motoqueiro') + '.' }],
         createdAt: Date.now(), paidAt: Date.now() };
       db.deliveryOrders.push(ride);
@@ -4003,7 +4003,7 @@ async function createDeliveryCharge(order, user) {
     customer,
     billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
     value: payableAmount(order), dueDate: due,
-    description: 'CuidaGo Entrega — ' + (order.kind === 'pharmacy' ? 'farmácia parceira' : order.kind === 'shop' ? 'lojinha Prepara Téc' : 'busca/entrega avulsa'),
+    description: 'CuidaGo — ' + (order.kind === 'person_ride' ? 'corrida ' + (order.vehicleType === 'car' ? 'de carro' : 'de moto') : order.kind === 'pharmacy' ? 'farmácia parceira' : order.kind === 'shop' ? 'lojinha Prepara Téc' : 'busca/entrega avulsa'),
     externalReference: 'delivery:' + order.id,
   });
   order.paymentError = null; order.pixUnavailable = false;
@@ -4049,7 +4049,7 @@ function markDeliveryOrderPaid(order, via) {
         ? 'A farmácia já está separando e o ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' já foi acionado para ir buscar.'
         : order.kind === 'pharmacy'
           ? 'A farmácia já recebeu seu pedido, vai separar e entregar.'
-          : 'Sua encomenda foi liberada para os motoqueiros perto da coleta.'),
+          : order.kind === 'person_ride' ? 'Sua corrida foi liberada para ' + (order.vehicleType === 'car' ? 'os motoristas' : 'os motoqueiros') + ' perto de você.' : 'Sua encomenda foi liberada para os motoqueiros perto da coleta.'),
       '🛵 CuidaGo Entrega pago');
     if (ph) deliveryNotify(order, [ph.ownerUserId],
       '🛵 Novo pedido pago na sua farmácia: ' + (order.items || []).map(i => i.quantity + 'x ' + i.name).join(', ') + '. Separe e marque pronto.' + (cuidaGoDelivers ? ' O ' + (order.vehicleType === 'car' ? 'motorista' : 'motoqueiro') + ' já foi acionado em paralelo.' : ''),
@@ -5925,7 +5925,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needAuth(); if (!u) return;
     if (expireShopOrders()) await saveDb();
     const cfg = shopConfig();
-    const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (cfg.enabled && pr.active));
+    const list = (db.shopProducts || []).filter(pr => u.role === 'manager' || (cfg.enabled && shopProductVisible(pr)));
     const mine = (db.shopOrders || []).filter(o => o.userId === u.id)
       .sort((a,b)=>b.createdAt-a.createdAt).slice(0, 30).map(o => shopOrderView(o, u));
     return sendJson(res, 200, { enabled: cfg.enabled, config: cfg, deliveryConfig: u.role === 'manager' ? deliveryConfig() : { minFee: deliveryConfig().minFee, carMinFee: deliveryConfig().carMinFee }, motoExamples: deliveryExamples().map(e=>({km:e.km,minutes:e.minutes,price:e.price})), carExamples: deliveryExamples('car').map(e=>({km:e.km,minutes:e.minutes,price:e.price})),
@@ -5975,7 +5975,7 @@ async function handleApi(req, res, pathname, body) {
     const items = [];
     let subtotal = 0;
     for (const [pid, qty] of merged) {
-      const prod = (db.shopProducts || []).find(pr => pr.id === pid && pr.active);
+      const prod = (db.shopProducts || []).find(pr => pr.id === pid && shopProductVisible(pr));
       if (!prod) return sendErr(res, 404, 'Um produto do carrinho não está mais na lojinha. Atualize a página.');
       const avail = shopStockAvailable(prod);
       if (qty > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + prod.name + '": restam ' + avail + ' disponível(is). Ajuste a quantidade.');
@@ -6072,7 +6072,7 @@ async function handleApi(req, res, pathname, body) {
       // Revalida estoque antes de reabrir (reserva antiga pode ter expirado).
       for (const it of order.items) {
         const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
-        if (!prod || !prod.active) return sendErr(res, 409, 'Um produto deste pedido não está mais na lojinha.');
+        if (!prod || !shopProductVisible(prod)) return sendErr(res, 409, 'Um produto deste pedido não está mais na lojinha.');
         if (it.quantity > shopStockAvailable(prod) + (order.status === 'awaiting_payment' ? it.quantity : 0)) {
           return sendErr(res, 409, 'Estoque insuficiente de "' + prod.name + '" agora. Faça um novo pedido com quantidade menor.');
         }
@@ -6139,7 +6139,7 @@ async function handleApi(req, res, pathname, body) {
       promoLabel: String(b.promoLabel || '').slice(0, 80),
       compareAtPrice: Number(b.compareAtPrice) > price ? round2(Number(b.compareAtPrice)) : null,
       featured: !!b.featured, adEnabled: b.adEnabled !== false,
-      active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
+      active: b.active !== false && !!photo, createdAt: Date.now(), updatedAt: Date.now() };
     db.shopProducts.push(prod);
     // Cadastrar produto ativo e a acao explicita da Gestora que abre a loja.
     if (prod.active) { db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
@@ -6153,7 +6153,7 @@ async function handleApi(req, res, pathname, body) {
     if (!prod) return sendErr(res, 404, 'Produto não encontrado.');
     const b = body || {};
     if (mShopProd[2] === 'deactivate') prod.active = false;
-    else if (mShopProd[2] === 'activate') { prod.active = true; db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
+    else if (mShopProd[2] === 'activate') { if (!prod.photo) return sendErr(res, 409, 'Coloque a foto original do produto primeiro. Sem a sua foto, ele não aparece para o cliente.'); prod.active = true; db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
     else {
       if (b.name != null) prod.name = String(b.name).trim().slice(0, 160) || prod.name;
       if (b.size != null) prod.size = String(b.size).trim().slice(0, 80);
@@ -6173,7 +6173,7 @@ async function handleApi(req, res, pathname, body) {
       if (b.compareAtPrice != null) prod.compareAtPrice = Number(b.compareAtPrice) > prod.price ? round2(Number(b.compareAtPrice)) : null;
       if (b.featured != null) prod.featured = !!b.featured;
       if (b.adEnabled != null) prod.adEnabled = !!b.adEnabled;
-      if (b.active != null) prod.active = !!b.active;
+      if (b.active != null) { if (b.active && !prod.photo) return sendErr(res, 409, 'Coloque a foto original do produto primeiro. Sem a sua foto, ele não aparece para o cliente.'); prod.active = !!b.active; }
       if (/home\s*care/i.test(prod.name + ' ' + (prod.description || ''))) return sendErr(res, 400, 'Produto/serviço de home care concorrente não entra na lojinha.');
       if (prod.active) { db.settings.shop.enabled = true; db.settings.shop.activatedByManager = true; }
     }
@@ -6309,7 +6309,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['family','caregiver']); if (!u) return;
     if (expireDeliveryOrders()) await saveDb();
     const b = body || {};
-    const kind = ['pharmacy','errand','caregiver_ride','elderly_ride'].includes(b.kind) ? b.kind : null;
+    const kind = ['pharmacy','errand','caregiver_ride','elderly_ride','person_ride'].includes(b.kind) ? b.kind : null;
     if (!kind) return sendErr(res, 400, 'Tipo de entrega inválido.');
     const paymentMethod = ['pix','card','wallet'].includes(b.paymentMethod) ? b.paymentMethod : null;
     if (!paymentMethod) return sendErr(res, 400, 'Escolha pagar com Pix, cartão' + (kind === 'caregiver_ride' ? ' ou crédito da carteira.' : '.'));
@@ -6355,6 +6355,13 @@ async function handleApi(req, res, pathname, body) {
       description = 'Transportar o idoso de CARRO' + (b.companion ? ' com acompanhante/cuidador junto' : '')
         + (b.roundTrip ? ', ida e volta com espera no destino' : '') + (b.wheelchair ? '. Observação: cadeira de rodas.' : '.')
         + (description ? ' ' + description : '');
+    } else if (kind === 'person_ride') {
+      // Bruno 2026-12-19: corrida simples da pessoa para si (carro ou
+      // moto), sem entrega e sem transporte de idoso misturado.
+      pickupAddress = await ensureAddressGeo(cleanAddress(b.pickupAddress));
+      dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
+      if (!pickupAddress || !dropoffAddress) return sendErr(res, 400, 'Informe onde você está e para onde vai, com rua e cidade.');
+      description = 'Corrida para ' + u.name + ' de ' + (b.vehicleType === 'car' ? 'CARRO' : 'MOTO') + '. É a pessoa pedindo para si: não é entrega nem transporte de idoso.' + (description ? ' Obs.: ' + description : '');
     } else if (kind === 'caregiver_ride') {
       if (u.role !== 'caregiver') return sendErr(res, 403, 'Transporte até o plantão é para o cuidador que aceitou o plantão.');
       shiftOrder = b.shiftOrderId ? findOrder(b.shiftOrderId) : null;
@@ -6444,7 +6451,7 @@ async function handleApi(req, res, pathname, body) {
       pickupAddress, dropoffAddress, description, note: String(b.note || '').slice(0, 500),
       paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
       payment: null, paymentError: null, pixUnavailable: false, stockDecremented: false,
-      courierId: null, courierLat: null, courierLng: null, courierLocAt: null,
+      courierId: null, courierLat: null, courierLng: null, courierLocAt: null, rating: null,
       pharmacyPrepStatus: null, pharmacyReadyAt: null, courierDispatchAt: null, courierAcceptAlertAt: null,
       pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null,
       history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
@@ -6483,8 +6490,8 @@ async function handleApi(req, res, pathname, body) {
         ? 'Pago com crédito da carteira. ' + (order.vehicleType === 'car' ? 'Motoristas' : 'Motoqueiros') + ' perto da coleta já foram avisados.'
         : 'Pague para liberar. Só depois do pagamento o pedido é liberado para quem vai atender.') });
   }
-  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead|wait-start|wait-end|wait-extend))?$/);
-  if (mDelivery && method === 'POST') {
+  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead|wait-start|wait-end|wait-extend|messages|rate))?$/);
+  if (mDelivery && (method === 'POST' || (method === 'GET' && mDelivery[2] === 'messages'))) {
     const u = needAuth(); if (!u) return;
     const order = (db.deliveryOrders || []).find(o => o.id === mDelivery[1]);
     if (!order) return sendErr(res, 404, 'Pedido de entrega não encontrado.');
@@ -6768,15 +6775,17 @@ async function handleApi(req, res, pathname, body) {
         return sendErr(res, 409, 'A farmácia ainda está separando o pedido. Aguarde ela marcar pronto para coletar.', { pharmacyPreparing: true });
       }
       const photo = body && body.photo;
-      if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
+      if (!['caregiver_ride','elderly_ride','person_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
         return sendErr(res, 400, 'Tire a foto da coleta (encomenda na sua mão) para confirmar.');
       }
       order.pickupPhoto = validPhotoDataUrl(photo) ? photo : null;
       order.status = 'collected';
       order.collectedAt = Date.now();
-      order.history.push({ status: order.status, at: Date.now(), note: order.kind === 'caregiver_ride' ? 'Cuidador embarcou.' : 'Encomenda coletada com foto.' });
+      order.history.push({ status: order.status, at: Date.now(), note: order.kind === 'caregiver_ride' ? 'Cuidador embarcou.' : order.kind === 'person_ride' ? 'Passageiro embarcou.' : order.kind === 'elderly_ride' ? 'Idoso embarcou.' : 'Encomenda coletada com foto.' });
       deliveryNotify(order, [order.familyId], order.kind === 'caregiver_ride'
         ? '🛵 Motoqueiro buscou você. Boa viagem até o plantão!'
+        : order.kind === 'person_ride' ? '✅ Você embarcou. Boa viagem!'
+        : order.kind === 'elderly_ride' ? '✅ Idoso embarcou. A caminho do destino.'
         : '📦 Encomenda coletada. Motoqueiro a caminho da entrega.');
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
@@ -6830,14 +6839,14 @@ async function handleApi(req, res, pathname, body) {
       if (!['collected','out_for_delivery','ready_pickup','returning'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
       const photo = body && body.photo;
       const receiverName = String((body && body.receiverName) || '').trim().slice(0, 120);
-      if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
+      if (!['caregiver_ride','elderly_ride','person_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
         return sendErr(res, 400, 'Tire a foto da entrega para confirmar.');
       }
-      if (!['caregiver_ride','elderly_ride'].includes(order.kind) && !receiverName) {
+      if (!['caregiver_ride','elderly_ride','person_ride'].includes(order.kind) && !receiverName) {
         return sendErr(res, 400, 'Informe o nome de quem recebeu.');
       }
       order.deliveryPhoto = validPhotoDataUrl(photo) ? photo : null;
-      order.receiverName = receiverName || (order.kind === 'caregiver_ride' ? 'Cuidador(a) chegou ao plantão' : order.kind === 'elderly_ride' ? 'Idoso chegou ao destino' : null);
+      order.receiverName = receiverName || (order.kind === 'caregiver_ride' ? 'Cuidador(a) chegou ao plantão' : order.kind === 'elderly_ride' ? 'Idoso chegou ao destino' : order.kind === 'person_ride' ? 'Passageiro chegou ao destino' : null);
       order.status = 'delivered';
       order.deliveredAt = Date.now();
       order.history.push({ status: 'delivered', at: Date.now(), note: 'Entregue para ' + order.receiverName + '.' });
@@ -6852,9 +6861,44 @@ async function handleApi(req, res, pathname, body) {
       }
       deliveryNotify(order, [order.familyId], order.kind === 'caregiver_ride'
         ? '✅ Chegada ao plantão confirmada. Bom plantão!'
+        : order.kind === 'person_ride' ? '✅ Você chegou ao destino. Avalie a corrida no app!'
+        : order.kind === 'elderly_ride' ? '✅ Idoso chegou ao destino.'
         : '✅ Encomenda entregue para ' + order.receiverName + '. Obrigado!');
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
+    }
+    if (action === 'messages' && method === 'GET') {
+      if (!isOwner && !isCourier && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
+      const visible = db.messages.filter(m => m.deliveryOrderId === order.id && m.kind === 'delivery_chat'
+        && (u.role === 'manager' || m.toUserId === u.id || m.fromUserId === u.id));
+      return sendJson(res, 200, visible.sort((x,y)=>x.createdAt-y.createdAt));
+    }
+    if (action === 'messages' && method === 'POST') {
+      if (!isOwner && !isCourier) return sendErr(res, 403, 'Chat só entre quem pediu e quem está na corrida.');
+      if (!order.courierId) return sendErr(res, 409, 'O chat abre quando o motorista/motoqueiro aceitar.');
+      if (['cancelled','expired_unpaid'].includes(order.status)) return sendErr(res, 409, 'Esta corrida foi encerrada/cancelada.');
+      const text = String((body && body.text) || '').trim().slice(0, 2000);
+      if (!text) return sendErr(res, 400, 'mensagem vazia');
+      const otherId = u.id === order.familyId ? order.courierId : order.familyId;
+      const msg = { id: nextId('m'), orderId: null, deliveryOrderId: order.id, toUserId: otherId,
+        fromUserId: u.id, fromRole: u.role, text, kind: 'delivery_chat', createdAt: Date.now() };
+      db.messages.push(msg);
+      await saveDb();
+      sendPushToUsers([otherId], { title: '💬 Nova mensagem na corrida', body: text.slice(0,140),
+        tag: 'delivery-chat-' + order.id, url: '/', kind: 'delivery_chat', deliveryOrderId: order.id },
+        { urgency: 'high', ttl: 86400 });
+      return sendJson(res, 201, msg);
+    }
+    if (action === 'rate') {
+      if (!isOwner) return sendErr(res, 403, 'Só quem pediu avalia a corrida.');
+      if (order.status !== 'delivered') return sendErr(res, 409, 'Avaliação só depois de chegar ao destino.');
+      if (order.rating) return sendErr(res, 409, 'Você já avaliou esta corrida.');
+      const stars = Math.round(Number(body && body.stars) || 0);
+      if (!(stars >= 1 && stars <= 5)) return sendErr(res, 400, 'Escolha de 1 a 5 estrelas.');
+      order.rating = { stars, comment: String((body && body.comment) || '').slice(0, 500), at: Date.now() };
+      order.history.push({ status: order.status, at: Date.now(), note: 'Corrida avaliada: ' + stars + ' estrela(s).' });
+      await saveDb();
+      return sendJson(res, 200, { order: deliveryOrderView(order, u), note: 'Obrigado pela avaliação!' });
     }
     return sendErr(res, 404, 'rota não encontrada');
   }

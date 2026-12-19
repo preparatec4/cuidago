@@ -1156,7 +1156,7 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render();
       if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(); } catch(e){} }
-      if (!isEditing() && A.screen==='app' && A.tab==='delivery') { try { await reloadDelivery(); render(); } catch(e){} }
+      if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride')) { try { await reloadDelivery(); render(); } catch(e){} }
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
       if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(); } catch(e){} }
@@ -1412,7 +1412,7 @@ function viewShop(){
     h += `<h2>Meus pedidos da lojinha</h2>` + shop.myOrders.map(shopOrderHtml).join('');
   }
   if (!shop.enabled || !(shop.products||[]).length) {
-    return h + `<div class="empty">A lojinha está sendo abastecida.<br>Os utensílios de cuidado do idoso aparecem aqui assim que estiverem disponíveis.</div>`;
+    return h + `<div class="empty">A lojinha está em branco por enquanto.<br>Os produtos aparecem aqui quando a Prepara Téc cadastrar, com foto.</div>`;
   }
   h += shop.products.map(pr=>{
     const qty = Math.max(0, Math.round(Number((A.shopCart||{})[pr.id])||0));
@@ -1628,6 +1628,7 @@ function deliveryPayHtml(o){
 function deliveryOrderHtml(o, viewerRole){
   const kindLabel = o.kind==='pharmacy' ? '💊 Farmácia ' + esc(o.pharmacyName||'') + (o.fulfillment==='car'?' · 🚗 entrega de carro':o.fulfillment==='moto'?' · 🛵 entrega de moto':' · entrega da farmácia')
     : o.kind==='elderly_ride' ? '🚗 Carro para o idoso' + (o.roundTrip?' (ida + espera + volta)':' (só ida)') + (o.companion?' + acompanhante':'') + (o.wheelchair?' · cadeira de rodas':'')
+    : o.kind==='person_ride' ? (o.vehicleType==='car'?'🚗 Corrida de carro':'🛵 Corrida de moto') + ' — para você'
     : o.kind==='caregiver_ride' ? (o.vehicleType==='car'?'🚗 Carro':'🛵 Moto') + ' — transporte do cuidador até o plantão'
     : o.kind==='shop' ? '🛒 Lojinha Prepara Téc' : '📦 Busca/entrega avulsa';
   let h = `<div class="card">${['family','caregiver'].includes(viewerRole)?paymentResultBanner(o.payment,'Pagamento liberado'):''}<div class="kv"><span><b>${kindLabel}</b></span><b>${BRL(o.total)}</b></div>
@@ -1652,7 +1653,7 @@ function deliveryOrderHtml(o, viewerRole){
   }
   if (o.courierAcceptAlertAt && o.status==='waiting_courier' && !o.courierId) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⏳ Nenhum ${o.vehicleType==='car'?'motorista':'motoqueiro'} aceitou ainda. Pedido continua pago e aberto; Gestora já foi avisada.</div>`;
   if (o.productSubtotal>0) h += `<div class="kv"><span>Produtos</span><b>${BRL(o.productSubtotal)}</b></div>`;
-  h += `<div class="kv"><span>${['caregiver_ride','elderly_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
+  h += `<div class="kv"><span>${['caregiver_ride','elderly_ride','person_ride'].includes(o.kind)?'Corrida':'Entrega'}</span><b>${BRL(o.deliveryFee)}</b></div>`;
   if (['family','caregiver'].includes(viewerRole)) h += creditSummaryHtml(o.total,o.creditApplied||0,'Total do pedido');
   if (viewerRole==='courier' && o.courierAmount!=null) h += `<div class="kv"><span>Você recebe</span><b>${BRL(o.courierAmount)}</b></div>`;
   if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua loja recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>${o.productNetSubtotal!=null?`<p class="small muted">Produtos: você recebe ${BRL(o.productNetSubtotal)} integralmente${o.fulfillment==='pharmacy_own'?' + a taxa da sua entrega':''}. A comissão já estava embutida no preço que o cliente pagou.</p>`:''}`;
@@ -1660,8 +1661,9 @@ function deliveryOrderHtml(o, viewerRole){
   if (viewerRole==='pharmacy') h += payMethodBanner(o.paymentMethod,'pedido');
   if (viewerRole==='manager') h += `<div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
     <div class="kv"><span>Farmácia / motoqueiro</span><b>${BRL(o.pharmacyAmount||0)} / ${BRL(o.courierAmount||0)}</b></div>`;
-  h += `<div class="kv"><span>Coleta</span><b>${esc(addrText(o.pickupAddress))}</b></div>
-  <div class="kv"><span>Entrega</span><b>${esc(addrText(o.dropoffAddress))}</b></div>`;
+  const rideKind = ['caregiver_ride','elderly_ride','person_ride'].includes(o.kind);
+  h += `<div class="kv"><span>${rideKind?'Embarque':'Coleta'}</span><b>${esc(addrText(o.pickupAddress))}</b></div>
+  <div class="kv"><span>${rideKind?'Destino':'Entrega'}</span><b>${esc(addrText(o.dropoffAddress))}</b></div>`;
   if (o.courierName) h += `<div class="kv"><span>${o.vehicleType==='car'?'Motorista':'Motoqueiro'}</span><b>${esc(o.courierName)}${o.courierPlate?' · placa '+esc(o.courierPlate):''}</b></div>`;
   if (o.courierLat!=null && ['courier_accepted','collected'].includes(o.status)) {
     h += `<p class="small">📍 ${o.vehicleType==='car'?'Motorista':'Motoqueiro'} no mapa: <a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${o.courierLat}&mlon=${o.courierLng}#map=16/${o.courierLat}/${o.courierLng}">ver localização</a> <span class="muted">(${dt(o.courierLocAt)})</span></p>`;
@@ -1686,15 +1688,15 @@ function deliveryOrderHtml(o, viewerRole){
   if (viewerRole==='courier' && o.status==='courier_accepted') {
     if (o.pharmacyPreparing) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Aguardando a farmácia separar</b> (há ${o.preparingMinutes||0} min). Você já foi acionado em paralelo; a coleta libera quando ela marcar pronto.</div>`;
     else {
-      if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
-      h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':'📦 Coletei a encomenda'}</button>`;
+      if (!['caregiver_ride','elderly_ride','person_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
+      h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':o.kind==='person_ride'?'✅ Passageiro embarcou':'📦 Coletei a encomenda'}</button>`;
     }
   }
   if (viewerRole==='courier' && o.status==='collected') {
-    if (!['caregiver_ride','elderly_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
+    if (!['caregiver_ride','elderly_ride','person_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
     <label>Nome de quem recebeu</label><input id="del-receiver-${o.id}" placeholder="Nome de quem recebeu">`;
     if (o.kind==='elderly_ride' && o.roundTrip) h += `<button class="btn btn-blue" onclick="A.waitStart('${o.id}')">🕐 Cheguei ao destino — iniciar espera</button>`;
-    else h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':o.kind==='elderly_ride'?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
+    else h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">${o.kind==='caregiver_ride'?'✅ Chegamos ao plantão':['elderly_ride','person_ride'].includes(o.kind)?'✅ Chegamos ao destino':'✅ Entreguei'}</button>`;
   }
   if (viewerRole==='courier' && o.status==='waiting_destination') {
     h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">🕐 <b>Aguardando no destino: ${o.waitElapsedMinutes||0} min</b> (estimativa paga ${o.waitEstimatedMinutes||0} min). ${o.waitAuthorizationRequired?'<b>Tempo pago acabou: família precisa autorizar e pagar +1h para você continuar esperando.</b>':'Fique por perto.'}</div>
@@ -1702,6 +1704,22 @@ function deliveryOrderHtml(o, viewerRole){
   }
   if (viewerRole==='courier' && o.status==='returning') {
     h += `<button class="btn btn-green" onclick="A.deliverOrder('${o.id}')">✅ Chegamos de volta</button>`;
+  }
+  if (o.kind==='person_ride' && ['family','courier'].includes(viewerRole) && o.courierId && !['cancelled','expired_unpaid'].includes(o.status)) {
+    const msgs = (A.deliveryMessages||{})[o.id];
+    h += `<div class="card" style="margin-top:10px"><h3 style="margin-top:0">💬 Conversa da corrida</h3>`;
+    if (!msgs) h += `<button class="btn btn-blue btn-sm" onclick="A.loadDeliveryChat('${o.id}')">Abrir conversa</button>`;
+    else {
+      h += `<div class="chat-box">` + msgs.map(m=>`<div class="msg ${m.fromUserId===A.user.id?'mine':'theirs'}">${esc(m.text)}<div class="t">${dt(m.createdAt)}</div></div>`).join('') + `</div>
+      <form onsubmit="return A.sendDeliveryChat(event,'${o.id}')"><div class="row"><input name="text" required placeholder="Escreva sua mensagem…" style="margin:0"><button class="btn btn-blue" style="width:auto;margin:0;padding:11px 18px" type="submit">Enviar</button></div></form>
+      <p class="small muted">Sem troca de telefone — a conversa fica só aqui no app.</p>`;
+    }
+    h += `</div>`;
+  }
+  if (o.kind==='person_ride' && viewerRole==='family' && o.status==='delivered') {
+    h += o.rating
+      ? `<p class="small">Sua avaliação: ${'★'.repeat(o.rating.stars)}${'☆'.repeat(5-o.rating.stars)}</p>`
+      : `<div class="card" style="margin-top:10px"><h3 style="margin-top:0">⭐ Avalie a corrida</h3><div class="row">${[1,2,3,4,5].map(n=>`<button class="btn btn-ghost" onclick="A.rateDelivery('${o.id}',${n})">${n} ★</button>`).join('')}</div></div>`;
   }
   return h + `</div>`;
 }
@@ -1827,6 +1845,68 @@ function viewDeliveryFamily(opts){
   ${creditNoteHtml()}<button class="btn btn-green" onclick="A.errandCheckout()">Pagar estimativa antes e chamar ${A.errandVehicle==='car'?'carro':'motoqueiro'}</button></div>`;
   return h;
 }
+
+function viewPersonRide(){
+  const d = A.delivery || { myOrders:[], config:{} };
+  const cfg = d.config || {};
+  const vehicle = A.personVehicle || 'moto';
+  const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
+  let h = `<h1>🛵🚗 Pedir carro ou moto</h1>${banner()}
+  <p class="small muted">Corrida <b>para você</b>, sem entrega e sem transporte de idoso. Você vê o preço antes, <b>paga Pix ou cartão primeiro</b> e só depois o ${vehicle==='car'?'motorista':'motoqueiro'} é chamado. Acompanhe no mapa e converse pelo app.</p>
+  <label>Você quer ir de quê?</label><div class="seg">
+    <button class="${vehicle==='moto'?'on':''}" onclick="A.personVehicle='moto';A.personQuote=null;render()">🛵 Moto</button>
+    <button class="${vehicle==='car'?'on':''}" onclick="A.personVehicle='car';A.personQuote=null;render()">🚗 Carro</button>
+  </div>
+  <h3>Onde você está (embarque)</h3>${deliveryAddressFields('person-pickup', saved)}
+  <h3>Para onde você vai (destino)</h3>${deliveryAddressFields('person-drop', {})}
+  <label>Observação (opcional)</label><input id="person-note" placeholder="Ex.: estou na portaria, de camisa azul">
+  <button class="btn btn-blue" onclick="A.quotePersonRide()">Ver valor estimado</button>`;
+  if (A.personQuote) {
+    h += `<div class="price-big">${BRL(A.personQuote.deliveryFee)}</div>
+    <p class="small muted">${vehicle==='car'?'🚗 Carro':'🛵 Moto'}${A.personQuote.distanceKm!=null?' · cerca de '+String(A.personQuote.distanceKm).replace('.',',')+' km':''} · estimativa pela distância, confirmada antes de pagar.</p>
+    <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
+    <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
+    ${creditSummaryHtml(A.personQuote.deliveryFee)}${prepaidNote()}
+    <button class="btn btn-green" onclick="A.callPersonRide()">Pagar estimativa e chamar ${vehicle==='car'?'carro':'moto'} por ${BRL(creditBreakdown(A.personQuote.deliveryFee).charge)}</button>`;
+  }
+  const mine = (d.myOrders||[]).filter(o=>o.kind==='person_ride');
+  if (mine.length) h += `<h2>Minhas corridas</h2>` + mine.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
+  return h;
+}
+A.quotePersonRide = async function(){
+  const pickupAddress = readAddressFields('person-pickup'), dropoffAddress = readAddressFields('person-drop');
+  if (!pickupAddress.street || !pickupAddress.city || !dropoffAddress.street || !dropoffAddress.city) { A.err='Informe onde você está e para onde vai, com rua e cidade.'; render(); return; }
+  try {
+    A.personQuote = await api('POST','/delivery/quote',{pickupAddress,dropoffAddress,vehicleType:A.personVehicle||'moto'});
+    A.personForm = { pickupAddress, dropoffAddress, vehicleType:A.personVehicle||'moto',
+      description:(document.getElementById('person-note')||{}).value||'' };
+    A.err=''; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.callPersonRide = async function(){
+  try {
+    const r = await api('POST','/delivery/checkout',{kind:'person_ride', ...(A.personForm||{}), paymentMethod:A.deliveryMethod});
+    A.personQuote = null; await reloadDelivery(); A.msg = r.note;
+    if (r.order.paymentError){ A.err=r.order.paymentError; A.msg=''; }
+    render(); window.scrollTo(0,0);
+  } catch(e){ A.err=e.message; render(); }
+};
+A.loadDeliveryChat = async function(id){
+  try { A.deliveryMessages = A.deliveryMessages||{}; A.deliveryMessages[id] = await api('GET','/delivery/orders/'+id+'/messages'); render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.sendDeliveryChat = async function(ev,id){
+  ev.preventDefault();
+  const text = (new FormData(ev.target).get('text')||'').trim(); if(!text) return false;
+  try { const m = await api('POST','/delivery/orders/'+id+'/messages',{text});
+    A.deliveryMessages = A.deliveryMessages||{}; (A.deliveryMessages[id]=A.deliveryMessages[id]||[]).push(m); render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.rateDelivery = async function(id,stars){
+  try { const r = await api('POST','/delivery/orders/'+id+'/rate',{stars}); await reloadDelivery(); A.msg=r.note; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.pharmQty = function(pharmacyId, productId, delta){
   if (A.pharmId && A.pharmId!==pharmacyId) A.pharmCart = {};
   A.pharmId = pharmacyId;
@@ -2212,6 +2292,7 @@ function viewAccountGeneric(title, extra){
 
 /* ---------- family views ---------- */
 function viewFamily(){
+  if (A.tab==='ride') return viewPersonRide();
   if (A.tab==='delivery') return viewDeliveryFamily();
   if (A.tab==='shop') return viewShop();
   if (A.tab==='order') return viewOrderForm();
@@ -2599,6 +2680,7 @@ function viewFamilyHome(){
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
   <button class="btn btn-red btn-hero" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
   <button class="btn btn-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
+  <button class="btn btn-blue" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Corrida para você — preço na tela antes de pagar</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
@@ -4953,7 +5035,7 @@ function managerExtrasHtml(){
   const shopCfg2 = fin.shopConfig || shopCfg || {};
   const shopOrders = fin.shopOrders || [];
   h += `<div class="card"><h3 style="margin-top:0">🛒 Lojinha da Prepara Téc — sua loja, sem comissão</h3>
-    <p class="small muted">Produto é <b>seu</b>: o cliente paga Pix/cartão no app e o dinheiro cai para você. <b>Retirada sem taxa</b> ou <b>entrega com taxa</b> que você define. A loja está ativa com utensílios de cuidado do idoso. Confira preços e estoque reais e ajuste quando quiser. Compra paga vibra e manda push para a Gestora; tocar abre direto a compra. Vendas pagas registradas: <b>${BRL(fin.shopSalesTotal||0)}</b>.</p>
+    <p class="small muted">Produto é <b>seu</b>: o cliente paga Pix/cartão no app e o dinheiro cai para você. <b>Retirada sem taxa</b> ou <b>entrega com taxa</b> que você define. A lojinha está <b>em branco para o cliente</b>: nenhum produto aparece até você cadastrar/ativar <b>com a foto original do produto</b>. Compra paga vibra e manda push para a Gestora; tocar abre direto a compra. Vendas pagas registradas: <b>${BRL(fin.shopSalesTotal||0)}</b>.</p>
     <form onsubmit="return A.saveShopConfig(event)">
     <label style="display:block;margin:8px 0"><input type="checkbox" name="shopEnabled" ${shopCfg2.enabled?'checked':''} style="width:auto;margin-right:8px">${shopCfg2.enabled?'✅ Loja ABERTA — desmarque e salve para esconder':'Loja FECHADA — cadastrar produto ativo também abre'}</label>
     <label>Endereço de retirada</label><input name="pickupAddress" value="${esc(shopCfg2.pickupAddress||'')}">
@@ -4982,13 +5064,24 @@ function managerExtrasHtml(){
     <div><label>Texto da promoção</label><input name="promoLabel" placeholder="Ex.: Promoção da lojinha"></div></div>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="featured" style="width:auto;margin-right:8px">Produto em destaque</label>
     <label style="display:block;margin:8px 0"><input type="checkbox" name="adEnabled" checked style="width:auto;margin-right:8px">Anunciar no rodízio da Início</label>
-    <label>Foto (link https, opcional)</label><input name="photo" placeholder="https://.../foto.jpg">
+    <label>📷 Foto original do produto (obrigatória para aparecer ao cliente)</label>
+    <input type="file" name="photoFile" accept="image/*" onchange="A.previewShopPhoto(this,'shop-photo-preview')">
+    <img id="shop-photo-preview" class="preview hidden" alt="Foto do produto">
+    <p class="small muted">Tire a foto do produto de verdade ou escolha da galeria. Sem a sua foto, o produto fica só aqui na Gestora e <b>não aparece para o cliente</b>.</p>
     <label>Descrição</label><textarea name="description" placeholder="Marca, quantidade, observação…"></textarea>
     <button class="btn btn-green" type="submit">Cadastrar produto na minha lojinha</button></form>
-    ${(fin.shopProducts||[]).map(pr=>`<div class="kv"><span><b>${esc(pr.icon||'🛒')} ${esc(pr.name)}</b>${pr.size?' · '+esc(pr.size):''} · ${pr.compareAtPrice?'<s>'+BRL(pr.compareAtPrice)+'</s> ':''}${BRL(pr.price)}${pr.promoLabel?' · '+esc(pr.promoLabel):''} · estoque ${pr.stock} (disponível ${pr.stockAvailable!=null?pr.stockAvailable:pr.stock}) · ${pr.active?'ativo':'desativado'} · ${pr.adEnabled!==false?'anuncia no rodízio':'sem anúncio'}</span>
-    <span><button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.editShopStock('${pr.id}',${pr.stock})">Estoque/preço</button>
+    ${(fin.shopProducts||[]).map(pr=>`<div class="card" style="margin-top:10px">
+    ${pr.photo?`<img class="preview" src="${esc(pr.photo)}" alt="${esc(pr.name)}">`:`<div class="empty">📷 Sem foto sua ainda — este produto <b>não aparece para o cliente</b>.</div>`}
+    <div class="kv"><span><b>${esc(pr.icon||'🛒')} ${esc(pr.name)}</b>${pr.size?' · '+esc(pr.size):''} · ${pr.compareAtPrice?'<s>'+BRL(pr.compareAtPrice)+'</s> ':''}${BRL(pr.price)}${pr.promoLabel?' · '+esc(pr.promoLabel):''} · estoque ${pr.stock} (disponível ${pr.stockAvailable!=null?pr.stockAvailable:pr.stock}) · ${pr.visibleToCustomer?'✅ aparece para o cliente':'🚫 escondido do cliente'}${pr.active?'':' · desativado'}</span></div>
+    <label>📷 Foto original deste produto</label>
+    <input type="file" accept="image/*" id="shop-photo-${pr.id}" onchange="A.previewShopPhoto(this,'shop-photo-preview-${pr.id}')">
+    <img id="shop-photo-preview-${pr.id}" class="preview hidden" alt="Nova foto do produto">
+    <div class="row" style="flex-wrap:wrap">
+    <button type="button" class="btn btn-blue btn-sm" style="width:auto" onclick="A.uploadShopPhoto('${pr.id}')">Salvar foto</button>
+    <button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.editShopStock('${pr.id}',${pr.stock})">Estoque/preço</button>
     ${pr.active?`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.deactivateShopProduct('${pr.id}')">Desativar</button>`
-      :`<button type="button" class="btn btn-ghost btn-sm" style="width:auto" onclick="A.activateShopProduct('${pr.id}')">Ativar</button>`}</span></div>`).join('') || '<p class="small muted">Nenhum produto cadastrado ainda — a lojinha está vazia para o cliente.</p>'}
+      :`<button type="button" class="btn btn-green btn-sm" style="width:auto" onclick="A.activateShopProduct('${pr.id}')">Ativar para o cliente</button>`}
+    </div></div>`).join('') || '<p class="small muted">Nenhum produto cadastrado ainda — a lojinha está em branco para o cliente.</p>'}
   </div>`;
   h += `<h2>🧾 Pedidos da lojinha</h2>`;
   h += shopOrders.length ? shopOrders.slice(0,20).map(o=>`<div class="card ${A.highlightShopOrderId===o.id?'highlight-card':''}" id="manager-shop-order-${o.id}">
@@ -5140,16 +5233,39 @@ A.saveShopConfig = async function(ev){ ev.preventDefault(); const f=new FormData
     pickupEnabled:!!f.get('pickupEnabled'), deliveryEnabled:!!f.get('deliveryEnabled')}});
     await reloadFinances(); A.msg='Lojinha e entrega salvos do jeito que você deixou.'; render(); }
   catch(e){ A.err=e.message; render(); } return false; };
+A.previewShopPhoto = async function(input, previewId){
+  const file = input && input.files && input.files[0]; if(!file) return;
+  const dataUrl = await fileToDataURL(file, 1400, 0.85);
+  input.dataset.dataUrl = dataUrl;
+  const img = document.getElementById(previewId);
+  if (img) { img.src = dataUrl; img.classList.remove('hidden'); }
+};
+A.uploadShopPhoto = async function(id){
+  const input = document.getElementById('shop-photo-'+id);
+  const file = input && input.files && input.files[0];
+  if (!file && !(input && input.dataset.dataUrl)) { A.err='Escolha a foto original do produto primeiro.'; render(); return; }
+  try {
+    const photo = (input.dataset && input.dataset.dataUrl) || await fileToDataURL(file, 1400, 0.85);
+    await api('POST','/manager/shop/products/'+id+'/update',{photo});
+    await reloadFinances(); A.msg='Foto salva. Agora toque em Ativar para o cliente.'; render();
+  } catch(e){ A.err=e.message; render(); }
+};
 A.createShopProduct = async function(ev){ ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/manager/shop/products',{name:f.get('name'),size:f.get('size')||'',
+  try {
+    const fileInput = ev.target.querySelector('input[name="photoFile"]');
+    const file = fileInput && fileInput.files && fileInput.files[0];
+    const photo = (fileInput && fileInput.dataset.dataUrl) || (file ? await fileToDataURL(file, 1400, 0.85) : '');
+    const prod = await api('POST','/manager/shop/products',{name:f.get('name'),size:f.get('size')||'',
     packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),
     price:Number(f.get('price')),stock:Number(f.get('stock')||0),
     category:f.get('category')||'',icon:f.get('icon')||'🛒',
     compareAtPrice:Number(f.get('compareAtPrice')||0)||null,promoLabel:f.get('promoLabel')||'',
     featured:!!f.get('featured'),adEnabled:!!f.get('adEnabled'),
-    photo:f.get('photo')||'',description:f.get('description')||''});
+    photo,description:f.get('description')||''});
     try { A.ads = await api('GET','/ads'); } catch(e){}
-    await reloadFinances(); A.msg='Produto seu cadastrado — lojinha aberta para o cliente.'; render(); }
+    await reloadFinances();
+    A.msg = prod.visibleToCustomer ? 'Produto seu cadastrado com foto — já aparece para o cliente.' : 'Produto cadastrado sem foto: ficou só na Gestora, escondido do cliente. Coloque a foto original e ative.';
+    render(); }
   catch(e){ A.err=e.message; render(); } return false; };
 A.editShopStock = async function(id, currentStock){
   const stockTxt = prompt('Novo estoque deste produto:', String(currentStock));
