@@ -5259,7 +5259,7 @@ A.setLeadFilter=function(kind,v){ if(kind==='search')A.leadSearch=v; else if(kin
   if(kind==='search'){const el=document.getElementById('lead-search'); if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}} };
 A.setLeadHunt=function(kind,v){ if(kind==='keyword')A.leadKeyword=v; };
 A.toggleRadarOption=function(kind,v){
-  const key=kind==='city'?'leadCitiesSel':kind==='need'?'leadNeedsSel':'leadContactsSel';
+  const key=kind==='city'?'leadCitiesSel':kind==='need'?'leadNeedsSel':kind==='type'?'leadTypesSel':'leadContactsSel';
   if(v==='all') A[key]=['all'];
   else {
     let sel=(A[key]||['all']).filter(x=>x!=='all');
@@ -5271,18 +5271,19 @@ A.toggleRadarOption=function(kind,v){
 A.searchRadar=async function(){
   A.leadSearching=true; A.err=''; render();
   try{
-    const r=await api('POST','/manager/leads/search',{cities:A.leadCitiesSel,needs:A.leadNeedsSel,contacts:A.leadContactsSel,keyword:A.leadKeyword||''});
+    const r=await api('POST','/manager/leads/search',{cities:A.leadCitiesSel,needs:A.leadNeedsSel,contacts:A.leadContactsSel,types:A.leadTypesSel,keyword:A.leadKeyword||''});
     A.leadResults=r.leads||[]; A.leadSearchSummary=r.summary||'';
-    A.msg=A.leadResults.length?`Busca feita dentro do CuidaGo: ${A.leadResults.length} família(s) encontrada(s) no Radar.`:'Busca feita dentro do CuidaGo: nenhuma família com essas características no Radar ainda.';
+    A.msg=A.leadResults.length?`Busca feita dentro do CuidaGo: ${A.leadResults.length} pessoa(s) encontrada(s) no Radar.`:'Busca feita dentro do CuidaGo: ninguém com essas características no Radar ainda.';
   }catch(e){A.err=e.message;A.leadResults=null;}
   A.leadSearching=false; render();
   const el=document.getElementById('radar-results'); if(el)el.scrollIntoView({behavior:'smooth',block:'start'});
 };
-A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadKeyword='';A.leadCitiesSel=['all'];A.leadNeedsSel=['all'];A.leadContactsSel=['all'];A.msg='';render();};
+A.clearRadarSearch=function(){A.leadResults=null;A.leadSearchSummary='';A.leadKeyword='';A.leadCitiesSel=['all'];A.leadNeedsSel=['all'];A.leadContactsSel=['all'];A.leadTypesSel=['all'];A.msg='';render();};
 function leadStatusLabel(st){ return ({aguardando_aprovacao:'⏳ aguardando sua aprovação',confirmar:'❓ confirmar se é família',aprovado:'✅ aprovado para enviar',enviado:'📨 enviado',respondeu:'💬 respondeu',nao_chamar:'🚫 não chamar',sem_interesse:'sem interesse'})[st]||st; }
 function leadMessage(l){
   if(l.message) return l.message;
   const first=String(l.name||'').split('(')[0].trim().split(/\s+/)[0]||'';
+  if(l.service==='faxina') return `Olá${first?', '+first:''}! Você ainda está precisando de faxina em casa?\n\nSou o Bruno, da Prepara Téc. Lançamos o CuidaGo, agora também com faxina em casa pelo aplicativo: casa pequena R$200, média R$250 e grande R$320. Você escolhe o tamanho, vê o preço antes, paga por Pix ou cartão e acompanha pelo aplicativo.\n\nBaixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade, bairro e o dia que precisa que eu te ajudo.`;
   return `Olá${first?', '+first:''}! Você ainda está precisando de cuidador para seu familiar?\n\nSou da Prepara Téc e lançamos o CuidaGo, o delivery de cuidadores de idosos: plantão de 12h ou 24h, em casa ou no hospital, com preço justo e acompanhamento pelo aplicativo.\n\nCom o Natal chegando, vale deixar reservado. Baixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade e o dia que precisa que eu te ajudo a montar o pedido.`;
 }
 function leadPhoneDigits(l){ const d=String(l.phone||'').replace(/\D/g,''); return d.length>=10 ? (d.startsWith('55')?d:'55'+d) : ''; }
@@ -5316,8 +5317,8 @@ A.updateLeadStatus=async function(id,status){
 };
 A.addFamilyLead=async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
-  const data={name:f.get('name'),city:f.get('city'),neighborhood:f.get('neighborhood'),phone:f.get('phone'),email:f.get('email'),instagram:f.get('instagram'),threads:f.get('threads'),signal:f.get('signal'),source:f.get('source')||'Busca pública no radar',sourceUrl:f.get('sourceUrl'),priority:f.get('priority')||70,status:'aguardando_aprovacao',notes:f.get('notes')};
-  try{const r=await api('POST','/manager/leads',data);A.manager.leads=r.leads||[];A.msg='Família adicionada ao radar, aguardando sua aprovação.';A.err='';}
+  const data={service:f.get('service')||'cuidador',name:f.get('name'),city:f.get('city'),neighborhood:f.get('neighborhood'),phone:f.get('phone'),email:f.get('email'),instagram:f.get('instagram'),threads:f.get('threads'),signal:f.get('signal'),source:f.get('source')||'Busca pública no radar',sourceUrl:f.get('sourceUrl'),priority:f.get('priority')||70,status:'aguardando_aprovacao',notes:f.get('notes')};
+  try{const r=await api('POST','/manager/leads',data);A.manager.leads=r.leads||[];A.msg='Pessoa adicionada ao radar, aguardando sua aprovação.';A.err='';}
   catch(e){A.err=e.message;} render(); return false;
 };
 function viewManagerRadar(){
@@ -5325,29 +5326,32 @@ function viewManagerRadar(){
   const leads=A.leadResults||[];
   const chip=(kind,value,label,selected)=>`<button type="button" class="radar-chip${selected?' sel':''}" aria-pressed="${selected?'true':'false'}" onclick="A.toggleRadarOption('${kind}','${value}')">${selected?'✓ ':''}${label}</button>`;
   const chips=(kind,options,selected)=>`<div class="radar-chips">${options.map(o=>chip(kind,o[0],o[1],(selected||['all']).includes(o[0]))).join('')}</div>`;
-  let h=`<h1>◎ Radar de famílias</h1>${banner()}
-  <p class="muted small"><b>Só pessoas precisando de cuidador de idosos</b> em Belo Horizonte, Contagem, Betim e Nova Lima. Sem curso, sem cuidadores e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
+  let h=`<h1>◎ Radar de clientes</h1>${banner()}
+  <p class="muted small"><b>Pessoas precisando de cuidador de idosos ou de faxina em casa</b> em Belo Horizonte, Contagem, Betim e Nova Lima. Sem curso, sem profissionais oferecendo serviço e sem lojas. Contatos públicos/divulgados; <b>nada é enviado automaticamente</b> — você aprova cada família antes de mandar.</p>
   <div class="monitor-stats">
-    <div><b>${counts.total!=null?counts.total:all.length}</b><span>famílias no radar</span></div>
+    <div><b>${counts.total!=null?counts.total:all.length}</b><span>pessoas no radar</span></div>
     <div><b>${counts.aguardando||0}</b><span>aguardando aprovação</span></div>
     <div><b>${counts.aprovados||0}</b><span>aprovadas p/ enviar</span></div>
     <div><b>${counts.enviados||0}</b><span>enviadas</span></div>
   </div>
   <div class="radar-legend-enviado">🟩 Card verde = já enviado. Não mande de novo para a mesma pessoa.</div>
-  <div class="card"><h3 style="margin-top:0">🔎 Buscar famílias</h3>
+  <div class="card"><h3 style="margin-top:0">🔎 Buscar clientes</h3>
     <p class="small"><b>1.</b> Aperte as opções que você quer — ou deixe em <b>Todas</b>.<br><b>2.</b> Aperte <b>Buscar</b>.<br><b>3.</b> As pessoas aparecem aqui no aplicativo.</p>
+    <label>Serviço</label>
+    ${chips('type',[['all','Todos os serviços'],['cuidador','💙 Cuidador de idosos'],['faxina','🧹 Faxina em casa']],A.leadTypesSel)}
     <label>Cidade</label>
     ${chips('city',[['all','Todas as cidades'],['Belo Horizonte','Belo Horizonte'],['Contagem','Contagem'],['Betim','Betim'],['Nova Lima','Nova Lima']],A.leadCitiesSel)}
-    <label>Precisa de cuidador para</label>
-    ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite']],A.leadNeedsSel)}
+    <label>Características</label>
+    ${chips('need',[['all','Todas as características'],['mae','Mãe'],['pai','Pai'],['urgente','Urgente'],['fim_de_semana','Fim de semana'],['hospital','Hospital'],['casa','Em casa'],['noite','À noite'],['faxina','🧹 Faxina']],A.leadNeedsSel)}
     <label>Contato disponível</label>
     ${chips('contact',[['all','Todos os contatos'],['whatsapp','WhatsApp'],['instagram','Instagram'],['threads','Threads']],A.leadContactsSel)}
     <label>Bairro ou palavra (opcional)</label>
-    <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, hemodiálise">
+    <input value="${esc(A.leadKeyword||'')}" oninput="A.setLeadHunt('keyword',this.value)" placeholder="Ex.: Serrano, Prado, faxina, diarista">
     <button class="btn btn-blue" type="button" style="font-size:19px;padding:16px" ${A.leadSearching?'disabled':''} onclick="A.searchRadar()">${A.leadSearching?'⏳ Buscando…':'🔎 BUSCAR'}</button>
     ${A.leadResults?'<button class="btn btn-ghost" type="button" onclick="A.clearRadarSearch()">Voltar para Todas e limpar resultado</button>':''}
-    <details style="margin-top:12px"><summary><b>➕ Adicionar família encontrada</b></summary>
+    <details style="margin-top:12px"><summary><b>➕ Adicionar pessoa encontrada</b></summary>
     <form onsubmit="return A.addFamilyLead(event)" style="margin-top:10px">
+      <label>Serviço</label><select name="service"><option value="cuidador">💙 Cuidador de idosos</option><option value="faxina">🧹 Faxina em casa</option></select>
       <label>Nome</label><input name="name" required placeholder="Nome da pessoa/família">
       <div class="row"><div><label>Cidade</label><select name="city"><option>Contagem</option><option>Belo Horizonte</option><option>Betim</option><option>Nova Lima</option></select></div>
       <div><label>Bairro</label><input name="neighborhood" placeholder="Bairro"></div></div>
@@ -5355,7 +5359,7 @@ function viewManagerRadar(){
       <label>Instagram público</label><input name="instagram" placeholder="@perfil">
       <label>Threads público</label><input name="threads" placeholder="@perfil">
       <label>E-mail público</label><input name="email" type="email" placeholder="email@...">
-      <label>Sinal de que precisa de cuidador</label><textarea name="signal" required placeholder="Ex.: comentou que precisa de cuidadora para a mãe"></textarea>
+      <label>Sinal de que precisa do serviço</label><textarea name="signal" required placeholder="Ex.: precisa de cuidadora para a mãe / procura diarista para faxina"></textarea>
       <label>Fonte</label><input name="source" placeholder="Ex.: comentário público">
       <label>Link do post (Facebook/Instagram/Threads)</label><input name="sourceUrl" placeholder="https://...">
       <label>Observação</label><input name="notes" placeholder="Confirmar cidade/data">
@@ -5377,7 +5381,7 @@ function viewManagerRadar(){
       :`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> toque <b>📋 Copiar mensagem</b>, abra o <b>${channel}</b> e cole a mensagem.${fbPost&&!digits&&!insta&&!threads&&!l.email?' Este lead não tem telefone público: o caminho é o post dela no Facebook.':''} Se o WhatsApp não abrir, exclua o lead no botão 🗑️.</p>`;
     return `<div class="card${sent?' radar-lead-enviado':''}" style="${l.status==='aguardando_aprovacao'?'border:2px solid var(--blue)':''}">
       <h3 style="margin:0">${sent?'✅ ':''}${esc(l.name)}</h3>
-      <div class="meta">${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
+      <div class="meta">${l.service==='faxina'?'🧹 Faxina em casa':'💙 Cuidador de idosos'} · ${esc(l.city||'')}${l.neighborhood?' · '+esc(l.neighborhood):''} · prioridade ${l.priority||0}</div>
       <span class="pill ${sent?'enviado':l.status==='aprovado'?'blue':l.status==='respondeu'?'green':l.status==='nao_chamar'?'red':'amber'}">${sent?'✅ JÁ ENVIADO — não mandar de novo':leadStatusLabel(l.status)}</span>
       ${sent?'<div class="radar-sent-banner">✅ JÁ ENVIADO — aguardando resposta</div>':''}
       <p class="small"><b>Sinal:</b> ${esc(l.signal||'')}</p>
@@ -5391,13 +5395,13 @@ function viewManagerRadar(){
       ${approved&&insta?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.instagram.com/${encodeURIComponent(insta)}/">${sent?'Ver conversa no Instagram':'Abrir Instagram'}</a>`:''}
       ${approved&&threads?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.threads.com/@${encodeURIComponent(threads)}">${sent?'Ver perfil no Threads':'Abrir perfil no Threads'}</a>`:''}
       ${approved&&fbPost?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(fbPost)}">Abrir post no Facebook</a>`:''}
-      ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent('CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
+      ${approved&&!sent&&l.email?`<a class="btn btn-ghost btn-sm" href="mailto:${esc(l.email)}?subject=${encodeURIComponent(l.service==='faxina'?'CuidaGo — faxina em casa':'CuidaGo — cuidador de idosos')}&body=${encodeURIComponent(leadMessage(l))}">Abrir e-mail</a>`:''}
       ${l.status==='aprovado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','enviado')">Marcar enviado</button>`:''}
       ${l.status==='enviado'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','respondeu')">Respondeu</button>`:''}
       ${l.status!=='nao_chamar'?`<button class="btn btn-ghost btn-sm" onclick="A.updateLeadStatus('${l.id}','nao_chamar')">Não chamar</button>`:''}
       <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteLead('${l.id}')">🗑️ Excluir lead</button>
       </div></div>`;
-  }).join('') : '<div class="empty">Nenhuma família com essas características no Radar ainda. Tente outra cidade ou característica, ou adicione uma família encontrada.</div>';
+  }).join('') : '<div class="empty">Ninguém com essas características no Radar ainda. Tente outro serviço, cidade ou característica, ou adicione uma pessoa encontrada.</div>';
   return h;
 }
 

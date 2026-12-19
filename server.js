@@ -1724,6 +1724,24 @@ function normalizeDb(parsed) {
     out.managerLeads = out.managerLeads.filter(lead => !removed.includes(lead));
     out.managerLeadsRemovePlataformas20261217V1 = true;
   }
+  // Bruno pediu em 19/12/2026 Radar tambem para faxina em casa.
+  // Varredura gratuita 19/12: 1 verificavel (Leila Vieira/Contagem,
+  // post publico Facebook). Excluido nao volta.
+  if (out.managerLeadsFaxina20261219V1 !== true) {
+    try {
+      const seedLeads = JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed-faxina-2026-12-19.json'), 'utf8'));
+      const digits = v => String(v || '').replace(/\D/g, '');
+      for (const lead of seedLeads) {
+        const dup = out.managerLeads.some(x =>
+          x.id === lead.id ||
+          (lead.phone && digits(x.phone) && digits(x.phone) === digits(lead.phone)) ||
+          (lead.sourceUrl && x.sourceUrl && String(x.sourceUrl) === String(lead.sourceUrl)) ||
+          String(x.name || '').toLowerCase() === String(lead.name || '').toLowerCase());
+        if (!dup && !isDeletedLead(out.managerLeadsDeleted, lead)) out.managerLeads.push(lead);
+      }
+    } catch (e) { console.error('Radar faxina 19/12 seed:', e.message); }
+    out.managerLeadsFaxina20261219V1 = true;
+  }
   // Zerar cartoes do Bruno (2026-12-15, pedido dele): o cartao antigo era
   // demonstracao e nao salvava de verdade. Limpa savedCard de todas as
   // contas do e-mail dele UMA vez, sem tocar pedidos, credito ou carteira.
@@ -1744,7 +1762,7 @@ function normalizeDb(parsed) {
 function loadDbFile() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8'));
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true || parsed.managerLeadsFaxina20261219V1 !== true;
     db = normalizeDb(parsed);
     // Persiste migrações de abertura (ex.: Radar já enviado) na hora,
     // para não depender de um salvamento futuro.
@@ -1774,7 +1792,7 @@ async function initDb() {
   const { rows } = await pgPool.query('SELECT data FROM cuidago_state WHERE id = 1');
   if (rows.length && rows[0].data) {
     const parsed = typeof rows[0].data === 'string' ? JSON.parse(rows[0].data) : rows[0].data;
-    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true;
+    const needsLeadMigrationSave = parsed.managerLeadsSentBruno20261216V1 !== true || parsed.managerLeadsRemoveMariaSerrano20261216V1 !== true || parsed.managerLeadsProspeccao20261217V1 !== true || parsed.managerLeadsBairrosRicos20261217V1 !== true || parsed.managerLeadsThreadsLucia20261217V1 !== true || parsed.managerLeadsProfunda20261217V1 !== true || parsed.managerLeadsRodada2_20261217V1 !== true || parsed.managerLeadsPlataformas20261217V1 !== true || parsed.managerLeadsWhatsInsta20261217V1 !== true || parsed.managerLeadsRemovePlataformas20261217V1 !== true || parsed.managerLeadsGratuito20261217V1 !== true || parsed.managerLeadsFaxina20261219V1 !== true;
     db = normalizeDb(parsed);
     if (needsLeadMigrationSave) await persistDb();
   } else {
@@ -5183,9 +5201,12 @@ async function handleApi(req, res, pathname, body) {
     if (!['aguardando_aprovacao','confirmar','aprovado','enviado','respondeu','nao_chamar','sem_interesse'].includes(status)) {
       throw Object.assign(new Error('Status do lead inválido.'), { statusCode:400 });
     }
+    const serviceRaw = txt(b.service != null ? b.service : old.service, 20).toLowerCase();
+    const service = serviceRaw === 'faxina' ? 'faxina' : 'cuidador';
     const lead = {
       id: old.id || nextId('lead'),
-      niche: 'Família precisando de cuidador de idosos',
+      service,
+      niche: service === 'faxina' ? 'Pessoa precisando de faxina em casa' : 'Família precisando de cuidador de idosos',
       name: txt(b.name != null ? b.name : old.name, 120),
       city, neighborhood: txt(b.neighborhood != null ? b.neighborhood : old.neighborhood, 80),
       phone: txt(b.phone != null ? b.phone : old.phone, 40),
@@ -5208,7 +5229,7 @@ async function handleApi(req, res, pathname, body) {
     if (lead.threads === '@') lead.threads = '';
     if (!lead.name) throw Object.assign(new Error('Informe o nome da família/pessoa.'), { statusCode:400 });
     if (!lead.phone && !lead.email && !lead.instagram && !lead.threads && !lead.sourceUrl) throw Object.assign(new Error('Informe um contato público: telefone, e-mail, Instagram, Threads ou o link do post (Facebook).'), { statusCode:400 });
-    if (!lead.signal) throw Object.assign(new Error('Informe o sinal de que a família precisa de cuidador.'), { statusCode:400 });
+    if (!lead.signal) throw Object.assign(new Error(service === 'faxina' ? 'Informe o sinal de que a pessoa precisa de faxina.' : 'Informe o sinal de que a família precisa de cuidador.'), { statusCode:400 });
     return lead;
   };
   const leadList = () => [...(db.managerLeads || [])].sort((a,b)=>(b.priority||0)-(a.priority||0) || (b.updatedAt||0)-(a.updatedAt||0));
@@ -5221,7 +5242,9 @@ async function handleApi(req, res, pathname, body) {
       aprovados: leads.filter(x=>x.status==='aprovado').length,
       enviados: leads.filter(x=>x.status==='enviado').length,
       cidades: Object.fromEntries(leadCities.map(c=>[c, leads.filter(x=>String(x.city||'').toLowerCase().startsWith(c.toLowerCase())).length])),
-    }, cities: leadCities, niche: 'Família precisando de cuidador de idosos' });
+      cuidador: leads.filter(x=>x.service!=='faxina').length,
+      faxina: leads.filter(x=>x.service==='faxina').length,
+    }, cities: leadCities, niche: 'Cuidador de idosos e faxina em casa' });
   }
   if (method === 'POST' && pathname === '/api/manager/leads/search') {
     const u = needRole(['manager']); if (!u) return;
@@ -5231,17 +5254,20 @@ async function handleApi(req, res, pathname, body) {
     const cities = arr(b.cities != null ? b.cities : b.city, 'all');
     const needs = arr(b.needs != null ? b.needs : b.need, 'all').map(x => x === 'qualquer' ? 'all' : x);
     const contacts = arr(b.contacts != null ? b.contacts : b.contact, 'all').map(x => x === 'qualquer' ? 'all' : x);
+    const types = arr(b.types != null ? b.types : b.type, 'all').map(x => x === 'qualquer' ? 'all' : x);
     const keyword = norm(b.keyword || '').trim();
     if (cities.some(c => c !== 'all' && !leadCities.includes(c))) return sendErr(res, 400, 'O radar é só para Belo Horizonte, Contagem, Betim e Nova Lima.');
     const needWords = {
       all: [], qualquer: [], mae: ['mae'], pai: ['pai'], urgente: ['urgente','urgencia'],
       fim_de_semana: ['fim de semana','final de semana','sabado','domingo','weekend'],
       hospital: ['hospital','internad','hemodialise'], casa: ['casa','domicilio','residencia'],
-      noite: ['noite','noturno','pernoite'],
+      noite: ['noite','noturno','pernoite'], faxina: ['faxina','diarista','limpeza'],
     };
     if (needs.some(n => !(n in needWords))) return sendErr(res, 400, 'Característica de busca inválida.');
     if (contacts.some(c => !['all','whatsapp','instagram','threads'].includes(c))) return sendErr(res, 400, 'Contato de busca inválido.');
+    if (types.some(t => !['all','cuidador','faxina'].includes(t))) return sendErr(res, 400, 'Tipo de serviço inválido.');
     const leads = leadList().filter(l => {
+      if (!types.includes('all') && !types.includes(l.service === 'faxina' ? 'faxina' : 'cuidador')) return false;
       if (!cities.includes('all') && !cities.some(c => String(l.city || '').toLowerCase().startsWith(c.toLowerCase()))) return false;
       if (!contacts.includes('all') && !contacts.some(c =>
         (c === 'whatsapp' && String(l.phone || '').replace(/\D/g,'').length) ||
@@ -5253,17 +5279,17 @@ async function handleApi(req, res, pathname, body) {
       return true;
     });
     return sendJson(res, 200, { leads, total: leads.length, internal: true,
-      summary: `${leads.length} família(s) em ${cities.includes('all') ? 'BH, Contagem, Betim e Nova Lima' : cities.join(' + ')}` });
+      summary: `${leads.length} pessoa(s) em ${cities.includes('all') ? 'BH, Contagem, Betim e Nova Lima' : cities.join(' + ')}` });
   }
   if (method === 'POST' && pathname === '/api/manager/leads') {
     const u = needRole(['manager']); if (!u) return;
     try {
       const lead = cleanLead(body || {});
-      const dup = (db.managerLeads || []).some(x =>
+      const dup = (db.managerLeads || []).some(x => (x.service === 'faxina' ? 'faxina' : 'cuidador') === lead.service && (
         (lead.instagram && x.instagram && lead.instagram.toLowerCase()===x.instagram.toLowerCase()) ||
         (lead.threads && x.threads && lead.threads.toLowerCase()===String(x.threads).toLowerCase()) ||
         (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
-        (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()));
+        (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase())));
       if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');
       // Cadastro manual é decisão do Bruno: se ele recadastrar de propósito
       // um lead excluído, limpa a marca de exclusão desse contato.
