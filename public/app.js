@@ -2678,9 +2678,9 @@ A.replySupport = async function(id){
 function viewFamilyHome(){
   const act = activeOrders();
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
-  <button class="btn btn-red btn-hero" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
-  <button class="btn btn-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
-  <button class="btn btn-blue" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Corrida para você — preço na tela antes de pagar</span></button>
+  <button class="btn btn-red btn-hero btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
+  <button class="btn btn-blue btn-glow btn-glow-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
+  <button class="btn btn-green btn-glow btn-glow-green" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Corrida para você — preço na tela antes de pagar</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
