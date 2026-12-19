@@ -1639,7 +1639,7 @@ function deliveryOrderHtml(o, viewerRole){
   if (o.description) h += `<p class="small">📝 ${esc(o.description)}</p>`;
   if (o.kind==='elderly_ride' && o.roundTrip) {
     const elapsed = o.waitElapsedMinutes!=null ? o.waitElapsedMinutes : (o.waitActualMinutes||0);
-    h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||240} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
+    h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🕐 <b>Ida + espera + volta</b>: estimativa paga de <b>${o.waitEstimatedMinutes||0} min</b> de espera (${o.waitFreeMinutes||0} min grátis, depois ${BRL(o.waitPerMinute||0)}/min).${o.status==='waiting_destination'?` <b>Relógio rodando: ${elapsed} min.</b>`:''}${o.waitActualMinutes!=null?` Espera real: <b>${o.waitActualMinutes} min</b>.`:''} Teto: ${o.waitCapMinutes||300} min. <b>Passou do tempo pago, só continua com extensão autorizada e paga antes — não existe pagar depois.</b></div>`;
     if (o.waitAuthorizationRequired) h += `<div class="cert-banner" style="background:#fde8e8;border:1px solid #c0392b">⚠️ <b>Tempo de espera pago acabou.</b> Autorize e pague +1h agora para o motorista continuar esperando.</div>`;
     if (['family','caregiver'].includes(viewerRole) && ['collected','waiting_destination'].includes(o.status)) {
       if (o.extraPayment && ['pending','declined'].includes(o.extraPayment.status)) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">Extensão de espera de <b>${BRL(o.extraPayment.amount)}</b> ${o.extraPayment.status==='declined'?'❌ <b>Cartão NEGADO</b> — tente outro cartão ou Pix.':'aguardando pagamento'} — só vale depois de confirmado, antes de continuar além do tempo pago.${o.extraPayment.pixQrImage?`<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${o.extraPayment.pixQrImage}">`:''}${o.extraPayment.pixPayload?`<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(o.extraPayment.pixPayload)}</textarea>`:''}${creditSummaryHtml(o.extraPayment.amount,o.extraPayment.creditApplied||0,'Total da extensão')}${paymentResultBanner(o.extraPayment,'Extensão liberada')}${cardFormHtml('extra-card-'+o.id,'delivery-extra',o.id,o.extraPayment.chargeAmount!=null?o.extraPayment.chargeAmount:o.extraPayment.amount)}<button class="btn btn-green btn-sm" onclick="A.checkDeliveryPayment('${o.id}')">Já paguei a extensão — conferir</button></div>`;
@@ -1868,7 +1868,7 @@ function elderlyChoiceBtn(key,value,label,sub){
 }
 function elderlyOptionsHtml(cfg){
   const o=elderlyOpts(); const round=o.tripType==='round_wait';
-  const waitOpts=[30,60,90,120,180].map(m=>`<option value="${m}"${Number(o.waitMinutes)===m?' selected':''}>${m<60?'Até '+m+' min':m===60?'Até 1 hora':m===90?'Até 1h30':'Até '+(m/60)+' horas'}</option>`).join('');
+  const waitOpts=[30,60,90,120,180,240,300].map(m=>`<option value="${m}"${Number(o.waitMinutes)===m?' selected':''}>${m<60?'Até '+m+' min':m===60?'Até 1 hora':m===90?'Até 1h30':'Até '+(m/60)+' horas'}</option>`).join('');
   return `<label>Como quer a corrida?</label>
   <div class="elderly-choices">
   ${elderlyChoiceBtn('tripType','one_way','Só ida','Paga uma corrida; na volta, chama outro carro quando quiser')}
@@ -1877,7 +1877,7 @@ function elderlyOptionsHtml(cfg){
   ${round?`<div id="elderly-wait-wrap">
   <label>Quanto tempo ele deve esperar lá? (estimativa)</label>
   <select id="elderly-wait" onchange="A.setElderlyOpt('waitMinutes',Number(this.value))">${waitOpts}</select>
-  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza e paga +1h pelo app antes de ele continuar esperando; não existe pagar depois. Teto de ${cfg.waitCapMinutes||240} min.</p>
+  <p class="small muted">🕐 Espera: <b>${cfg.waitFreeMinutes!=null?cfg.waitFreeMinutes:10} min grátis</b>, depois <b>${BRL(cfg.waitPerMinute!=null?cfg.waitPerMinute:0.75)}/min</b>. O relógio começa quando ele chega ao destino e aparece no app. Se demorar mais, você autoriza e paga +1h pelo app antes de ele continuar esperando; não existe pagar depois. Teto de ${cfg.waitCapMinutes||300} min (até 5 horas).</p>
   </div>`:''}
   <label>Quem vai com o idoso?</label>
   <div class="elderly-choices">
@@ -4551,11 +4551,12 @@ function earlyEndError(msg, focusId){
 A.endShift = async function(id, reason, elderNotAlone){
   reason = (reason||'').trim();
   const o = A.currentOrder;
-  const early = o && o.endsAt && Date.now() < new Date(o.endsAt).getTime();
+  const isCleaning = o && (o.serviceType==='cleaning' || o.cleaningSize);
+  const early = !isCleaning && o && o.endsAt && Date.now() < new Date(o.endsAt).getTime();
   if (early) { A.earlyEnd = { orderId: id, open: true, reason: (document.getElementById('early-reason')||{}).value || reason, notAlone: !!elderNotAlone }; }
   if (early && !reason) { earlyEndError('Para cancelar / encerrar antes do horário, escreva o motivo.', 'early-reason'); return; }
   if (early && !elderNotAlone) { earlyEndError('Confirme que o(a) idoso(a) não está sozinho(a) para encerrar antes do horário.', 'early-not-alone'); return; }
-  try { const res = await api('POST','/orders/'+id+'/end', early?{reason, elderNotAlone:true}:{}); A.earlyEnd = { orderId: null, open: false, reason: '', notAlone: false }; A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = res.substituteOrder ? 'Plantão encerrado. Pedido substituto imediato criado — o valor do plantão vai para o próximo cuidador e a Gestora vai avaliar o motivo.' : 'Plantão encerrado. Valor liberado na carteira.'; render(); }
+  try { let res; try { res = await api('POST','/orders/'+id+'/end', early?{reason, elderNotAlone:true}:{}); } catch(e2) { if (isCleaning && /menos de 30 minutos/.test(e2.message) && confirm('A faxina começou há menos de 30 minutos. Já terminou mesmo?')) res = await api('POST','/orders/'+id+'/end', {confirmEarly:true}); else throw e2; } A.earlyEnd = { orderId: null, open: false, reason: '', notAlone: false }; A.currentOrder = res; A.mine = await api('GET','/orders/mine'); A.wallet = await api('GET','/wallet'); A.msg = res.substituteOrder ? 'Plantão encerrado. Pedido substituto imediato criado — o valor do plantão vai para o próximo cuidador e a Gestora vai avaliar o motivo.' : isCleaning ? 'Faxina encerrada. Valor liberado na carteira.' : 'Plantão encerrado. Valor liberado na carteira.'; render(); }
   catch(e){ if (early) earlyEndError(e.message, 'early-reason'); else { A.err=e.message; render(); } }
 };
 A.sendVitals = async function(id){
@@ -5248,7 +5249,7 @@ function managerExtrasHtml(){
     <p class="small muted">Benchmark: Uber paga espera por minuto após franquia curta (relatos R$ 0,67–1,02/min); motorista particular em BH cobra R$ 70–120/h. Padrão CuidaGo: só ida é uma corrida; ida+espera+volta é opcional, com tolerância grátis de 10 min + valor por minuto abaixo, comissão do carro sobre a espera também. Família escolhe a estimativa, vê o relógio e autoriza +1h pelo app.</p>
     <div class="row"><div><label>Tolerância grátis de espera (min)</label><input name="waitFreeMinutes" type="number" min="0" max="120" value="${delCfg.waitFreeMinutes!=null?delCfg.waitFreeMinutes:10}"></div>
     <div><label>Espera por minuto (R$)</label><input name="waitPerMinute" type="number" step="0.01" min="0" value="${delCfg.waitPerMinute!=null?delCfg.waitPerMinute:0.75}"></div>
-    <div><label>Teto de espera (min)</label><input name="waitCapMinutes" type="number" min="30" max="720" value="${delCfg.waitCapMinutes||240}"></div></div>
+    <div><label>Teto de espera (min)</label><input name="waitCapMinutes" type="number" min="30" max="720" value="${delCfg.waitCapMinutes||300}"></div></div>
     <p class="small muted">Exemplos de carro:</p>
     ${(fin.carExamples||[]).map(e=>`<div class="kv"><span>Carro ${e.km} km (~${e.minutes} min)</span><b>cliente paga ${BRL(e.price)} · você fica ${BRL(e.commission)} · motorista ${BRL(e.courier)}</b></div>`).join('')}
     <p class="small muted">Comissões de entrega registradas: <b>${BRL(fin.deliveryCommissionTotal||0)}</b>. Repasse que falhar fica em “Repasses pendentes” no topo de Finanças.</p>

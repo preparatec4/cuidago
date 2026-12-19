@@ -3532,7 +3532,7 @@ async function calculateShopDelivery(subtotal, address, vehicle) {
   const locality = [dropoff && dropoff.neighborhood, dropoff && dropoff.city].filter(Boolean).join(', ') || 'localidade informada';
   let deliveryFee;
   let estimated = distanceKm == null;
-  if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove) {
+  if (cfg.freeAbove > 0 && subtotal >= cfg.freeAbove && vehicle !== 'moto' && vehicle !== 'car') {
     deliveryFee = 0;
   } else if (vehicle === 'moto' || vehicle === 'car') {
     deliveryFee = deliveryFeeFor(distanceKm, vehicle);
@@ -3714,7 +3714,7 @@ function deliveryConfig() {
     carPlatformPct: pct(c.carPlatformPct, 20),
     waitFreeMinutes: Math.min(120, Math.max(0, Number(c.waitFreeMinutes != null && (c.waitFreeMinutes !== 15 || c.waitToleranceV2) ? c.waitFreeMinutes : 10) || 0)),
     waitPerMinute: money(c.waitPerMinute, 0.75),
-    waitCapMinutes: Math.min(720, Math.max(30, Number(c.waitCapMinutes) || 240)),
+    waitCapMinutes: Math.min(720, Math.max(30, Number(c.waitCapMinutes != null && (c.waitCapMinutes !== 240 || c.waitCap5hV1) ? c.waitCapMinutes : 300) || 300)),
     acceptRadiusKm: Math.min(200, Math.max(1, Number(c.acceptRadiusKm) || 25)),
     courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(c.courierAcceptAlertMinutes) || 10)),
     courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(c.courierRadiusExpandMinutes) || 5)),
@@ -4906,8 +4906,8 @@ async function handleApi(req, res, pathname, body) {
     if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: 'certPhoto' });
     u.certPhoto = body.photo;
     u.documentVerification = { ...(u.documentVerification || {}), certificate: check.meta };
-    u.certReview = 'approved';
-    u.renewalDeadline = null;
+    if (u.approvalStatus === 'rejected' || u.disabledAt) { u.certReview = 'blocked'; }
+    else { u.certReview = 'approved'; u.renewalDeadline = null; }
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
@@ -5049,7 +5049,7 @@ async function handleApi(req, res, pathname, body) {
         carPlatformPct: pct(d.carPlatformPct, cur.carPlatformPct), carPricingUber99V1: true, transportCommission20V1: true,
         waitFreeMinutes: Math.min(120, Math.max(0, Number(d.waitFreeMinutes != null ? d.waitFreeMinutes : cur.waitFreeMinutes) || 0)),
         waitPerMinute: money(d.waitPerMinute, cur.waitPerMinute),
-        waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)), waitToleranceV2: true,
+        waitCapMinutes: Math.min(720, Math.max(30, Number(d.waitCapMinutes) || cur.waitCapMinutes)), waitToleranceV2: true, waitCap5hV1: true,
         courierAcceptAlertMinutes: Math.min(180, Math.max(1, Number(d.courierAcceptAlertMinutes) || cur.courierAcceptAlertMinutes)),
         courierRadiusExpandMinutes: Math.min(120, Math.max(1, Number(d.courierRadiusExpandMinutes) || cur.courierRadiusExpandMinutes)),
         courierRadiusExpandKm: Math.min(100, Math.max(1, Number(d.courierRadiusExpandKm) || cur.courierRadiusExpandKm)),
@@ -5322,6 +5322,14 @@ async function handleApi(req, res, pathname, body) {
     if (idx < 0) return sendErr(res, 404, 'Lead não encontrado.');
     try {
       const lead = cleanLead(body || {}, db.managerLeads[idx]);
+      const dup = (db.managerLeads || []).some((x,i) => i !== idx && (x.service === 'faxina' ? 'faxina' : 'cuidador') === lead.service && (
+        (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
+        (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()) ||
+        (lead.instagram && x.instagram && lead.instagram.toLowerCase()===String(x.instagram).toLowerCase())));
+      if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');
+      const deletedKeys = new Set(db.managerLeadsDeleted || []);
+      if (leadIdentityKeys(lead).some(k => deletedKeys.has(k) && !leadIdentityKeys(db.managerLeads[idx]).includes(k)))
+        return sendErr(res, 409, 'Esse contato foi excluído do radar e não volta por edição.');
       db.managerLeads[idx] = lead; await saveDb();
       return sendJson(res, 200, { lead, leads: leadList() });
     } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
@@ -5409,7 +5417,8 @@ async function handleApi(req, res, pathname, body) {
     if (!pixKey) return sendErr(res, 400, 'informe a chave Pix');
     if (withdrawLocks.has(u.id)) return sendErr(res, 409, 'Já existe um saque sendo processado. Aguarde concluir.');
     const w = walletSummary(u.id);
-    if (amount > w.available) return sendErr(res, 400, 'saldo insuficiente');
+    const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved','processing'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
+    if (amount > round2(w.available - reserved)) return sendErr(res, 400, 'saldo insuficiente (já contando saques aguardando aprovação)');
     withdrawLocks.add(u.id);
     const entry = { id: nextId('w'), userId: u.id, orderId: null, type: 'withdraw', amount: round2(amount), status: 'processing', pixKey, transferId: null, createdAt: Date.now() };
     db.walletEntries.push(entry);
@@ -5550,7 +5559,7 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/prime/cancel') {
     const u = needAuth(); if (!u) return;
-    u.prime = { active: false, trialEndsAt: null, method: null };
+    u.prime = { active: false, trialEndsAt: null, method: null, trialUsedAt: u.prime && u.prime.trialUsedAt ? u.prime.trialUsedAt : null };
     await saveDb();
     return sendJson(res, 200, { active: false });
   }
@@ -5843,15 +5852,21 @@ async function handleApi(req, res, pathname, body) {
     }
     if (pathname.endsWith('/approve')) {
       const cg = findUserById(rec.userId);
+      if (withdrawLocks.has(rec.userId)) return sendErr(res, 409, 'Já existe um saque sendo processado para esta pessoa.');
+      const wNow = walletSummary(rec.userId);
+      const otherReserved = (db.withdrawRequests || []).filter(x => x.id !== rec.id && x.userId === rec.userId && ['pending','approved','processing'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
+      if (rec.amount > round2(wNow.available - otherReserved)) return sendErr(res, 400, 'Saldo insuficiente para aprovar este saque agora.');
+      rec.status = 'processing'; withdrawLocks.add(rec.userId);
       let transfer = null, payError = null;
       if (pagamentoReal() && cg) {
         try { transfer = await asaasPixWithdraw(cg, rec.amount, rec.pixKey); }
         catch (e) { payError = e.message; }
       }
+      withdrawLocks.delete(rec.userId);
       if (payError) {
-        rec.status = 'approved'; rec.decidedAt = Date.now();
-        rec.note = 'Aprovado, mas o Pix não saiu: ' + payError + ' Pague manualmente e confira.';
-        await saveDb(); return sendJson(res, 200, rec);
+        rec.status = 'pending'; rec.decidedAt = null;
+        rec.note = 'Pix não saiu: ' + payError + ' Confira e aprove de novo.';
+        await saveDb(); return sendJson(res, 502, rec);
       }
       rec.status = 'paid'; rec.decidedAt = Date.now(); rec.transferId = transfer ? transfer.id : null;
       rec.note = pagamentoReal() ? 'Pix enviado.' : 'Aprovado no app (sem provedor real conectado).';
@@ -5865,6 +5880,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['manager']); if (!u) return;
     const ticket = (db.supportTickets || []).find(t => t.id === pathname.split('/')[4]);
     if (!ticket) return sendErr(res, 404, 'Chamado não encontrado.');
+    if (ticket.status === 'closed' || ticket.decision) return sendErr(res, 409, 'Este chamado já foi decidido.');
     const decision = body && body.decision;
     const amount = round2(Number((body && body.amount) || 0));
     const note = String((body && body.note) || '').slice(0, 500);
@@ -6564,7 +6580,7 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
     }
     if (action === 'cancel') {
-      const cancellable = ['awaiting_payment','expired_unpaid','paid_waiting_pharmacy','waiting_courier','courier_accepted'];
+      const cancellable = ['awaiting_payment','expired_unpaid','paid_waiting_pharmacy','waiting_courier','courier_accepted','scheduled_paid'];
       if (!cancellable.includes(order.status)) {
         return sendErr(res, 409, 'Depois da coleta não dá para cancelar pelo app. Abra um chamado no suporte.');
       }
@@ -6751,10 +6767,10 @@ async function handleApi(req, res, pathname, body) {
       order.status = 'courier_accepted';
       order.acceptedAt = Date.now();
       order.history.push({ status: order.status, at: Date.now(), note: 'Motoqueiro aceitou.' });
-      deliveryNotify(order, [order.familyId], '🛵 ' + (order.vehicleType === 'car' ? 'Motorista' : 'Motoqueiro') + ' aceitou e está a caminho da coleta. Placa: ' + (u.plate || '—') + '.' + (order.pharmacyPrepStatus === 'preparing' ? ' A farmácia ainda está separando; ele aguarda o pronto para coletar.' : ''));
+      deliveryNotify(order, [order.familyId], '🛵 ' + (order.vehicleType === 'car' ? 'Motorista' : 'Motoqueiro') + ' aceitou e está a caminho da coleta. Placa: ' + (plateFor(u, order.vehicleType) || '—') + '.' + (order.pharmacyPrepStatus === 'preparing' ? ' A farmácia ainda está separando; ele aguarda o pronto para coletar.' : ''));
       if (order.pharmacyId) {
         const ph = (db.pharmacies || []).find(x => x.id === order.pharmacyId);
-        if (ph) deliveryNotify(order, [ph.ownerUserId], '🛵 Motoqueiro a caminho para coletar o pedido. Placa: ' + (u.plate || '—') + '.');
+        if (ph) deliveryNotify(order, [ph.ownerUserId], '🛵 Motoqueiro a caminho para coletar o pedido. Placa: ' + (plateFor(u, order.vehicleType) || '—') + '.');
       }
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
@@ -6962,6 +6978,11 @@ async function handleApi(req, res, pathname, body) {
       if (b.netPrice != null || b.price != null) { const price = round2(Number(b.netPrice != null ? b.netPrice : b.price)); if (!(price > 0)) return sendErr(res, 400, 'Informe quanto você quer receber.'); pr.netPrice = price; pr.price = price; pr.netPriceV1 = true; }
       if (b.stock != null) pr.stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
       if (b.active != null) pr.active = !!b.active;
+      if (b.photo != null) {
+        const photo = String(b.photo || '').trim();
+        if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
+        pr.photo = photo || null;
+      }
     }
     pr.updatedAt = Date.now();
     await saveDb();
@@ -7043,7 +7064,7 @@ async function handleApi(req, res, pathname, body) {
       if (ah < 6 || ah > 18) return sendErr(res, 400, 'Escolha o horário de chegada da faxina entre 6h e 18h.');
       cleaningStartsAt = spDateMs(date, ah) + Number(arrival.slice(3, 5)) * 60000;
       cleaningEndsAt = cleaningStartsAt + 10 * 3600000;
-      if (Date.now() > cleaningEndsAt) return sendErr(res, 400, 'Esse horário de faxina já passou. Escolha outra data ou horário.');
+      if (Date.now() > cleaningStartsAt + 2 * 3600000) return sendErr(res, 400, 'Esse horário de faxina já passou. Escolha outra data ou horário.');
     } else if (plan24) {
       arrival = plan24.mode === 'scheduled' ? '07:00' : null; // entrar agora: o quanto antes
     } else if (arrivalTime) {
@@ -7608,6 +7629,9 @@ async function handleApi(req, res, pathname, body) {
       if (order.status !== 'in_progress') return sendErr(res, 409, 'plantão não está em andamento');
       const now = Date.now();
       if (isCleaningOrder(order)) {
+        if (order.startedAtReal && Date.now() - order.startedAtReal < 30 * 60000 && !(body && body.confirmEarly === true)) {
+          return sendErr(res, 409, 'Faxina iniciada há menos de 30 minutos. Se já terminou mesmo, confirme o encerramento antecipado.', { needsConfirmEarly: true });
+        }
         order.status = 'completed';
         order.completedAt = now;
         const mgr = db.users.find(x => x.role === 'manager');
