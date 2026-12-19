@@ -5325,10 +5325,19 @@ function viewManagerAlerts(){
   <button class="btn btn-red" type="submit" ${A.messageTarget==='person'&&!selected?'disabled':''}>${A.messageTarget==='person'?'Enviar para esta pessoa':'Enviar mensagem'}</button></form><h2>Histórico de mensagens enviadas</h2>`;
   const list=A.manager.alerts||[];
   h += list.length ? list.map(a=>`<div class="card"><b>${esc(a.title)}</b><p>${esc(a.message)}</p>
-    <div class="small muted">${dt(a.createdAt)} · Para: <b>${esc(a.targetLabel||'Cuidadores')}</b>${a.recipientCount!=null?' · '+a.recipientCount+' pessoa(s)':''}${a.pushSent!=null?' · notificação entregue em '+a.pushSent+' aparelho(s)':''}</div></div>`).join('')
+    <div class="small muted">${dt(a.createdAt)} · Para: <b>${esc(a.targetLabel||'Cuidadores')}</b>${a.recipientCount!=null?' · '+a.recipientCount+' pessoa(s)':''}${a.pushSent!=null?' · notificação entregue em '+a.pushSent+' aparelho(s)':''}</div>
+    <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad;margin-top:8px" onclick="A.deleteAlert('${a.id}')">🗑️ Apagar mensagem</button></div>`).join('')
     : '<div class="empty">Nenhuma mensagem enviada ainda.</div>';
   return h;
 }
+A.deleteAlert = async function(id){
+  const a=(A.manager.alerts||[]).find(x=>x.id===id);
+  if (!confirm('Apagar esta mensagem'+(a?' "'+a.title+'"':'')+'?\n\nEla some daqui e da tela de quem recebeu. A notificação que já chegou no celular da pessoa não tem como recolher.')) return;
+  try { await api('DELETE','/manager/alerts/'+encodeURIComponent(id));
+    A.manager.alerts=(A.manager.alerts||[]).filter(x=>x.id!==id);
+    A.msg='Mensagem apagada. Ela sumiu daqui e da tela de quem recebeu.'; A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 A.sendAlert = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target);

@@ -5113,6 +5113,24 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     return sendJson(res, 201, { ...alert, counts: broadcastCounts(), people: messagePeople() });
   }
+  // Gestora apaga uma mensagem que ela enviou (todos/grupo/individual):
+  // some do histórico dela e da aba Mensagens de quem recebeu. Só a Gestora
+  // apaga, e só mensagem dela. Notificação push já entregue no celular não
+  // tem como recolher — o apagar limpa as telas do app.
+  if (method === 'DELETE' && pathname.startsWith('/api/manager/alerts/')) {
+    const u = needRole(['manager']); if (!u) return;
+    const alertId = decodeURIComponent(pathname.slice('/api/manager/alerts/'.length));
+    const alert = (db.alerts || []).find(a => a.id === alertId);
+    if (!alert) return sendErr(res, 404, 'Mensagem não encontrada (talvez já apagada).');
+    if (alert.createdBy && alert.createdBy !== u.id) return sendErr(res, 403, 'Só quem enviou pode apagar esta mensagem.');
+    const before = db.messages.length;
+    db.messages = db.messages.filter(m => !(m.broadcastId === alert.id
+      || (!m.broadcastId && m.kind === 'manager_broadcast' && m.fromRole === 'manager'
+        && m.title === alert.title && m.text === alert.message && m.createdAt === alert.createdAt)));
+    db.alerts = db.alerts.filter(a => a.id !== alert.id);
+    await saveDb();
+    return sendJson(res, 200, { ok: true, id: alert.id, removedFromInboxes: before - db.messages.length });
+  }
 
 
   // ---- Radar da Gestora: SOMENTE famílias precisando de cuidador --------
