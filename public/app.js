@@ -1323,7 +1323,7 @@ A.checkNearbyAddress = async function(){
   captureOrderFields();
   const street = String(A.orderFields['of-street']||'').trim();
   const saved = ((A.extras||{}).savedAddresses||[])[0];
-  const address = street ? { street, number:String(A.orderFields['of-number']||''), neighborhood:String(A.orderFields['of-neighborhood']||''), city:String(A.orderFields['of-city']||'Contagem') }
+  const address = street ? { street, number:String(A.orderFields['of-number']||''), neighborhood:String(A.orderFields['of-neighborhood']||''), city:String(A.orderFields['of-city']||'') }
     : saved;
   const geo = A.hospitalGeo || A.lastGps;
   if (!address && !geo) { A.err='Preencha o endereço do pedido (ou salve um endereço) ou use o GPS.'; render(); return; }
@@ -1336,7 +1336,7 @@ A.joinWaitlist = async function(){
   captureOrderFields();
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   const neighborhood = String(A.orderFields['of-neighborhood']||saved.neighborhood||'').trim();
-  const city = String(A.orderFields['of-city']||saved.city||'Contagem').trim();
+  const city = String(A.orderFields['of-city']||saved.city||'').trim();
   try {
     const r = await api('POST','/family/waitlist',{neighborhood, city,
       lat: A.lastGps?A.lastGps.lat:undefined, lng: A.lastGps?A.lastGps.lng:undefined});
@@ -1480,7 +1480,7 @@ function viewShop(){
       h += `<label>Rua</label><input id="shop-street" oninput="A.shopAddressChanged()" value="${esc(f['shop-street']!=null?f['shop-street']:(saved.street||''))}" placeholder="Rua onde entregar">
       <div class="row"><div><label>Número</label><input id="shop-number" oninput="A.shopAddressChanged()" value="${esc(f['shop-number']!=null?f['shop-number']:(saved.number||''))}"></div>
       <div><label>Bairro</label><input id="shop-neighborhood" oninput="A.shopAddressChanged()" value="${esc(f['shop-neighborhood']!=null?f['shop-neighborhood']:(saved.neighborhood||''))}"></div></div>
-      <div class="row"><div><label>Cidade</label><input id="shop-city" oninput="A.shopAddressChanged()" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||'Contagem'))}"></div>
+      <div class="row"><div><label>Cidade</label><input id="shop-city" oninput="A.shopAddressChanged()" value="${esc(f['shop-city']!=null?f['shop-city']:(saved.city||''))}"></div>
       <div><label>Complemento</label><input id="shop-complement" oninput="A.shopAddressChanged()" value="${esc(f['shop-complement']||'')}"></div></div>`;
     }
     h += `<label>Observação (opcional)</label><input id="shop-note" value="${esc(f['shop-note']||'')}" placeholder="Ex.: entregar à tarde">
@@ -2182,9 +2182,9 @@ A.useRideGps = function(shiftOrderId){
     A.lastGps = A.rideGps[shiftOrderId];
     const cur = readAddressFields('ride-pickup-'+shiftOrderId);
     A.ridePickup = A.ridePickup || {};
-    A.ridePickup[shiftOrderId] = { ...cur, street: cur.street || 'Localização atual (GPS)', city: cur.city || 'Contagem',
+    A.ridePickup[shiftOrderId] = { ...cur,
       lat: pos.coords.latitude, lng: pos.coords.longitude };
-    A.msg='📍 Localização capturada. Confira/ajuste o ponto de embarque e veja o valor.';
+    A.msg='📍 Localização capturada. Confira a rua e a cidade do embarque abaixo para o valor sair certo.';
     render();
   },()=>{ A.err='Não consegui pegar seu GPS. Permita a localização ou digite onde você está.'; render(); },
   {enableHighAccuracy:true,timeout:10000});
@@ -2974,7 +2974,7 @@ function captureOrderFields(){
   const preferred=document.getElementById('of-preferred'); if(preferred) A.orderForm.preferredCaregiverId=preferred.value;
   const voucher=document.getElementById('of-voucher'); if(voucher) A.orderForm.voucherId=voucher.value;
 }
-const ofVal = id => esc(A.orderFields[id] != null ? A.orderFields[id] : (id==='of-city' ? 'Contagem' : ''));
+const ofVal = id => esc(A.orderFields[id] != null ? A.orderFields[id] : '');
 function clearOrderError(){
   A.err='';
   const box=document.getElementById('of-err'); if(box) box.remove();
@@ -3006,7 +3006,7 @@ function viewCleaningForm(){
   <label>Digite seu endereço</label>
   <input id="of-address-search" placeholder="Ex.: Avenida João César de Oliveira" value="${ofVal('of-address-search')}" oninput="A.addressSearchInput(this.value)" autocomplete="off">
   <div id="addr-results"></div>
-  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div></div>
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Contagem" value="${ofVal('of-city')}"></div></div>
   <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
   <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>`;
   h+=`<label>4️⃣ Observação para o(a) faxineiro(a) (opcional)</label>
@@ -3107,7 +3107,7 @@ function viewOrderForm(){
   <label>Digite seu endereço</label>
   <input id="of-address-search" placeholder="Ex.: Avenida João César de Oliveira" value="${ofVal('of-address-search')}" oninput="A.addressSearchInput(this.value)" autocomplete="off">
   <div id="addr-results"></div>
-  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div></div>
+  <div class="row"><div><label>Número</label><input id="of-number" oninput="A.addressTyped()" required placeholder="123" value="${ofVal('of-number')}"></div><div><label>Bairro</label><input id="of-neighborhood" oninput="A.addressTyped()" required placeholder="Ex.: Eldorado" value="${ofVal('of-neighborhood')}"></div><div><label>Cidade</label><input id="of-city" oninput="A.addressTyped()" required placeholder="Ex.: Contagem" value="${ofVal('of-city')}"></div></div>
   <div id="address-note" class="shift-info" style="${A.addressConfirmed?'':'display:none'}">${esc(A.addressNote||'')}</div>
   <button class="btn btn-ghost btn-block-sm" onclick="A.useMyLocation()">📍 Estou no local — usar minha localização</button>
   <div id="gps-note" class="small muted">${A.lastGps ? '✅ GPS do local capturado. Confira o endereço digitado acima.' : ''}</div>`;
@@ -3165,7 +3165,7 @@ A.useElderProfile = function(){ captureOrderFields(); const e=(A.extras||{}).eld
   if(e.notes)A.orderFields['of-elder-notes']=e.notes; if(e.level)A.orderForm.level=e.level; render(); };
 A.toggleWeekday = function(d){ captureOrderFields(); const w=A.orderForm.weekdays;
   A.orderForm.weekdays = w.includes(d) ? w.filter(x=>x!==d) : [...w,d].sort(); render(); };
-A.setPlace = function(p){ captureOrderFields(); A.orderForm.place=p; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null; A.hospitalResults=[]; A.addrSuggestions=[]; A.hospitalNote=''; A.hospitalGeo=null; render(); };
+A.setPlace = function(p){ captureOrderFields(); ['of-street','of-number','of-neighborhood','of-city','of-address-search','of-hosp-name'].forEach(id=>{A.orderFields[id]='';}); A.orderForm.place=p; A.addressConfirmed=''; A.addressNote=''; A.confirmedGeo=null; A.hospitalResults=[]; A.addrSuggestions=[]; A.hospitalNote=''; A.hospitalGeo=null; render(); };
 A.setDuration = function(d){ captureOrderFields(); A.orderForm.duration=d; A.orderForm.arrival=''; if(d===24 && !A.orderForm.h24Mode) A.orderForm.h24Mode='proportional'; render(); };
 A.setH24Mode = function(m){ captureOrderFields(); A.orderForm.h24Mode=m; A.orderForm.arrival=''; if(m!=='scheduled') A.orderForm.recurrence=false; render(); };
 A.setShift = function(sh){ captureOrderFields(); A.orderForm.shift=sh; A.orderForm.arrival=''; render(); };
@@ -3241,7 +3241,6 @@ A.hospitalInput = function(q){
 A.addressSearchInput = function(q){
   A.orderFields['of-address-search'] = q;
   A.orderFields['of-street'] = q;
-  if (!A.orderFields['of-city']) A.orderFields['of-city'] = 'Contagem';
   if (A.addressConfirmed && A.addressConfirmed !== A.addressSnapshot()) A.confirmedGeo=null;
   A.autoConfirmManual();
   clearOrderError();
@@ -3304,7 +3303,7 @@ A.submitOrder = async function(){
     const v=id=>String(A.orderFields[id]||'').trim();
     const date=v('of-date')||f.date;
     if (!date) return orderError('Escolha a data da faxina.');
-    if (!v('of-street')||!v('of-number')||!v('of-neighborhood')||!v('of-city')) return orderError('Digite seu endereço, o número e o bairro.');
+    if (!v('of-street')||!v('of-number')||!v('of-neighborhood')||!v('of-city')) return orderError('Digite seu endereço, o número, o bairro e a cidade.');
     if (!A.addressConfirmed || A.addressConfirmed!==A.addressSnapshot()) A.autoConfirmManual();
     const body={serviceType:'cleaning',cleaningSize:f.cleaningSize,observation:v('of-cleaning-obs'),date,arrivalTime:f.cleaningArrival||'08:00',
       address:{street:v('of-street'),number:v('of-number'),neighborhood:v('of-neighborhood'),city:v('of-city')},paymentMethod:f.paymentMethod};
@@ -3345,7 +3344,7 @@ A.submitOrder = async function(){
     if (!hName) return orderError('Informe o nome do hospital, UPA ou clínica (ex.: UPA JK).');
     if (!street || !city) return orderError('Toque numa opção que aparece enquanto você digita o nome do hospital/UPA ou o endereço.');
   } else if (!street || !number || !neighborhood || !city) {
-    return orderError('Digite seu endereço, o número e o bairro.');
+    return orderError('Digite seu endereço, o número, o bairro e a cidade.');
   }
   if (!A.addressConfirmed || A.addressConfirmed !== A.addressSnapshot()) A.autoConfirmManual();
   if (!elderName) return orderError('Informe o nome do(a) idoso(a).');

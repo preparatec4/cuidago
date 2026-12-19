@@ -796,6 +796,7 @@ function ensureDeclinedPayment(ctx, reason, last4, quote) {
   ctx.payment.cardLast4 = last4 || ctx.payment.cardLast4 || null;
   markPaymentDeclined(ctx.payment, 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED', { status: ctx.payment.asaasStatus || 'PENDING', billingType: 'CREDIT_CARD' });
   if (reason) ctx.payment.declineReason = reason;
+  ctx.payment.cardAttemptAt = null;
   if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') {
     ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 30 * 60000);
     if (ctx.order.status === 'expired_unpaid') ctx.order.status = 'awaiting_payment';
@@ -851,6 +852,9 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
       const current = await asaasRequest('GET', '/payments/' + oldChargeId);
       const state = syncAsaasPayment(ctx.payment, current);
       if (state === 'confirmed') { ctx.method = current.billingType === 'PIX' ? 'pix' : 'card'; await ctx.onPaid(); return { result: 'paid', message: '✅ Pagamento já estava confirmado — liberado.' }; }
+      if (ctx.method === 'card' && ctx.payment.cardAttemptAt && !['declined','overdue','refunded'].includes(state)) {
+        throw Object.assign(new Error('Este cartão já foi enviado e ainda está em processamento/análise. Toque em “Já paguei — conferir” antes de tentar de novo para não cobrar duas vezes.'), { statusCode: 409 });
+      }
     } catch { /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
   }
   if (!pagamentoReal()) {
@@ -890,6 +894,8 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
     }
   }
   const payWithToken = useSavedCard || tokenizedNow;
+  if (!ctx.payment) ctx.payment = { provider: 'asaas', status: 'pending', amount: quote.total, createdAt: Date.now(), paidAt: null };
+  ctx.payment.cardAttemptAt = Date.now();
   const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   let charge;
   try {
@@ -1077,23 +1083,36 @@ function payableAmount(record) {
 // Sem cuidador (cancelou sem aceite ou turno terminou sem aceite):
 // familia escolhe estorno Asaas ou credito no app.
 async function resolveNoCaregiver(order, choice, refundableArg, note) {
+  if (order.refundProcessingAt && Date.now() - order.refundProcessingAt < 10 * 60000) {
+    throw Object.assign(new Error('Devolução já em processamento — não clique de novo.'), { statusCode: 409 });
+  }
+  if (['credit','refund'].includes(order.refundChoice) || (order.payment && ['credited','refunded'].includes(order.payment.status))) {
+    throw Object.assign(new Error('Este valor já foi devolvido.'), { statusCode: 409 });
+  }
+  order.refundProcessingAt = Date.now();
+  try {
   const refundable = round2(refundableArg != null ? refundableArg : (order.refundableAmount != null ? order.refundableAmount : order.total));
+  // Credito ja devolvido na expiracao/cancelamento nao volta de novo:
+  // pagamento tardio so devolve o que ainda falta (total - ja devolvido).
+  const jaDevolvido = order.creditRestored ? round2(Math.min(order.creditApplied || 0, refundable)) : 0;
+  const aDevolver = round2(Math.max(0, refundable - jaDevolvido));
   const rotulo = note || 'plantão sem cuidador';
   if (choice === 'credit') {
-    addFamilyCredit(order.familyId, refundable, order.id, 'Crédito: ' + rotulo);
+    if (aDevolver > 0) addFamilyCredit(order.familyId, aDevolver, order.id, 'Crédito: ' + rotulo);
     order.refundChoice = 'credit';
     order.status = 'cancelled';
     if (order.payment) order.payment.status = 'credited';
-    return { choice, amount: refundable };
+    order.refundProcessingAt = null;
+    return { choice, amount: aDevolver };
   }
   if (choice === 'refund') {
     // Parte paga com credito volta como credito; parte Asaas, estorno real.
-    const creditPart = round2(Math.min(order.creditApplied || 0, refundable));
-    const asaasPart = round2(refundable - creditPart);
+    const creditPart = order.creditRestored ? 0 : round2(Math.min(order.creditApplied || 0, aDevolver));
+    const asaasPart = round2(aDevolver - creditPart);
     if (asaasPart > 0) {
       if (!pagamentoReal() || !order.payment || !order.payment.chargeId) {
         // Sem cobranca real (simulado/herdado): devolve como credito p/ nao sumir.
-        addFamilyCredit(order.familyId, refundable, order.id, 'Devolução: ' + rotulo);
+        if (aDevolver > 0) addFamilyCredit(order.familyId, aDevolver, order.id, 'Devolução: ' + rotulo);
       } else {
         await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: asaasPart, description: 'CuidaGo: ' + rotulo });
         if (creditPart > 0) addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: ' + rotulo);
@@ -1104,9 +1123,12 @@ async function resolveNoCaregiver(order, choice, refundableArg, note) {
     order.refundChoice = 'refund';
     order.status = 'cancelled';
     if (order.payment) order.payment.status = 'refunded';
-    return { choice, amount: refundable };
+    order.refundProcessingAt = null;
+    return { choice, amount: aDevolver };
   }
+  order.refundProcessingAt = null;
   throw new Error('Escolha estorno ou crédito no app.');
+  } catch (e) { order.refundProcessingAt = null; throw e; }
 }
 
 // Expira pedidos: nao pago vencido cancela (devolve credito aplicado);
@@ -1864,6 +1886,7 @@ function verifyPassword(password, salt, stored) {
 }
 const authAttempts = new Map();
 const withdrawLocks = new Set();
+const paymentLocks = new Set(); // trava anti clique simultaneo (cartao/estorno)
 function authRateLimited(req, key, max = 10, windowMs = 15 * 60000) {
   const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
@@ -2982,10 +3005,14 @@ function orderView(order, viewer) {
     if (o.readOnlyShare && o.payment) o.payment = { status: o.payment.status, paidAt: o.payment.paidAt || null };
     if (viewer.role === 'family') { const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
     if (viewer.role === 'caregiver' && order.status === 'pending' && order.caregiverId !== viewer.id) {
-      // Antes de aceitar: bairro/cidade e bonus, sem endereco exato.
+      // Antes de aceitar: bairro/cidade e bonus, sem endereco exato e
+      // sem dados pessoais/de saude do idoso ou da familia.
       o.address = { neighborhood: order.address && order.address.neighborhood || '', city: order.address && order.address.city || '' };
       delete o.lat; delete o.lng;
       if (o.hospital) o.hospital = { name: o.hospital.name || '' };
+      o.elder = {};
+      delete o.familyName; delete o.familyPhoto; delete o.observation;
+      delete o.preferredCaregiverName; delete o.preferredCaregiverId;
     }
     if (viewer.role === 'caregiver' && o.payment) {
       o.payment = { provider: o.payment.provider, status: o.payment.status, paidAt: o.payment.paidAt };
@@ -3253,6 +3280,8 @@ async function materializeRecurrences(familyId) {
         refusedBy: [], vitals: [], report: null, ratings: {}, createdAt: Date.now(),
         reminderSentAt: null,
       };
+      const recGeo = await geocode(addressString(rec.address));
+      if (recGeo) { order.lat = recGeo.lat; order.lng = recGeo.lng; order.geocoded = true; rec.lat = recGeo.lat; rec.lng = recGeo.lng; }
       const medMade = materializeMedicationReminders(rec.medicationReminderTemplates || [], order, rec.familyId);
       order.medicationReminders = medMade.reminders || [];
       db.orders.push(order);
@@ -3596,6 +3625,12 @@ function markShopOrderPaid(order, via) {
   if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
+  // Pagou tarde apos expirar: credito ja devolvido e re-reservado, senao
+  // a familia ficava com a mercadoria E o credito de volta.
+  if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
+    const re = reserveAppCredit(order.userId, order.creditApplied, { shopOrderId: order.id });
+    order.creditApplied = re.creditApplied; order.creditRestored = false;
+  }
   order.payment.status = 'paid';
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
@@ -3730,8 +3765,8 @@ function cleanAddress(a) {
   return { street, number: String(a.number || '').trim().slice(0, 30),
     neighborhood: String(a.neighborhood || '').trim().slice(0, 100), city,
     complement: String(a.complement || '').trim().slice(0, 120),
-    lat: a.lat != null && isFinite(Number(a.lat)) ? Number(a.lat) : null,
-    lng: a.lng != null && isFinite(Number(a.lng)) ? Number(a.lng) : null };
+    // Coordenada do cliente nunca precifica: servidor geocodifica o texto.
+    lat: null, lng: null };
 }
 async function ensureAddressGeo(addr) {
   if (addr && (addr.lat == null || addr.lng == null)) {
@@ -3748,7 +3783,7 @@ function deliveryDistanceKm(pickup, dropoff) {
 }
 function deliveryFeeFor(distanceKm, vehicleType) {
   const cfg = deliveryConfig();
-  const km = distanceKm != null && isFinite(distanceKm) ? Math.max(0, distanceKm) : 5;
+  const km = distanceKm != null && isFinite(distanceKm) ? Math.max(0, distanceKm) : 15; // sem localizar: estimativa conservadora, nunca barata
   const minutes = km / cfg.avgSpeedKmh * 60;
   if (vehicleType === 'car') return round2(Math.max(cfg.carMinFee, cfg.carBaseFee + cfg.carPerKm * km + cfg.carPerMinute * minutes));
   return round2(Math.max(cfg.minFee, cfg.baseFee + cfg.perKm * km + cfg.perMinute * minutes));
@@ -3901,6 +3936,8 @@ function deliveryOrderView(o, viewer) {
       out.pickupAddress = o.pickupAddress ? { neighborhood: o.pickupAddress.neighborhood || '', city: o.pickupAddress.city || '' } : null;
       out.dropoffAddress = o.dropoffAddress ? { neighborhood: o.dropoffAddress.neighborhood || '', city: o.dropoffAddress.city || '' } : null;
       delete out.courierLat; delete out.courierLng;
+      delete out.description; delete out.note; delete out.receiverName;
+      delete out.pickupPhoto; delete out.deliveryPhoto;
     }
   } else if (viewer && viewer.role === 'pharmacy') {
     delete out.courierAmount; delete out.platformAmount;
@@ -4017,6 +4054,10 @@ function markDeliveryOrderPaid(order, via) {
   if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
   if (order.payment.status === 'paid') return false;
+  if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
+    const re = reserveAppCredit(order.familyId, order.creditApplied, { deliveryOrderId: order.id });
+    order.creditApplied = re.creditApplied; order.creditRestored = false;
+  }
   order.payment.status = 'paid';
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
@@ -4149,6 +4190,8 @@ function applyDeliveryExtra(order, extra) {
     order.waitSoonAlertAt = null; order.waitOverrunAlertAt = null;
     order.waitFee = round2((order.waitFee || 0) + extra.amount);
   } else if (extra.purpose === 'switch_car') {
+    order.vehicleType = 'car';
+    if (order.kind === 'pharmacy') order.fulfillment = 'car';
     const cfg = deliveryConfig();
     const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
     const platform = round2(baseFee * cfg.carPlatformPct / 100);
@@ -4768,19 +4811,24 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'POST' && pathname === '/api/card-payments') {
     const u = needAuth(); if (!u) return;
-    adoptSavedCardFromSameEmail(u);
-    const ctx = cardContext(body && body.kind, body && body.id, body && body.tipId, u);
-    if (!ctx) return sendErr(res, 404, 'Pagamento não encontrado para esta conta.');
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    const remoteIp = forwarded || (req.socket && req.socket.remoteAddress) || '';
+    const lockKey = 'card:' + String(body && body.kind || '') + ':' + String(body && body.id || '') + ':' + String(body && body.tipId || '');
+    if (paymentLocks.has(lockKey)) return sendErr(res, 409, 'Pagamento já em processamento — não pague de novo. Aguarde e toque em “Já paguei — conferir”.');
+    paymentLocks.add(lockKey);
     try {
-      const r = await processCardCheckout(ctx, u, body || {}, remoteIp.replace(/^::ffff:/, ''));
-      await saveDb();
-      return sendJson(res, 200, { ...r, order: ctx.view() });
-    } catch (e) {
-      await saveDb();
-      return sendErr(res, e.statusCode || 400, e.message);
-    }
+      adoptSavedCardFromSameEmail(u);
+      const ctx = cardContext(body && body.kind, body && body.id, body && body.tipId, u);
+      if (!ctx) return sendErr(res, 404, 'Pagamento não encontrado para esta conta.');
+      const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const remoteIp = forwarded || (req.socket && req.socket.remoteAddress) || '';
+      try {
+        const r = await processCardCheckout(ctx, u, body || {}, remoteIp.replace(/^::ffff:/, ''));
+        await saveDb();
+        return sendJson(res, 200, { ...r, order: ctx.view() });
+      } catch (e) {
+        await saveDb();
+        return sendErr(res, e.statusCode || 400, e.message);
+      }
+    } finally { paymentLocks.delete(lockKey); }
   }
   if (method === 'POST' && pathname === '/api/me/card') {
     const u = needAuth(); if (!u) return;
@@ -5696,8 +5744,7 @@ async function handleApi(req, res, pathname, body) {
       preferredCaregiverName: preferredCg ? preferredCg.name : null,
       caregiverSexPreference: normalizeSexPreference(b.caregiverSexPreference) || 'any',
       medicationReminderTemplates: medClean.templates,
-      lat: isFinite(Number(b.lat)) && b.lat != null ? Number(b.lat) : null,
-      lng: isFinite(Number(b.lng)) && b.lng != null ? Number(b.lng) : null,
+      lat: null, lng: null,
       createdAt: Date.now() };
     db.recurrences.push(rec);
     await saveDb();
@@ -6009,8 +6056,7 @@ async function handleApi(req, res, pathname, body) {
       address = { street, number: String(a.number || '').trim().slice(0, 30),
         neighborhood: String(a.neighborhood || '').trim().slice(0, 100), city,
         complement: String(a.complement || '').trim().slice(0, 120),
-        lat: a.lat != null && isFinite(Number(a.lat)) ? Number(a.lat) : null,
-        lng: a.lng != null && isFinite(Number(a.lng)) ? Number(a.lng) : null };
+        lat: null, lng: null };
     }
     const suggestion = packageSuggestion(items);
     const deliveryVehicle = fulfillment === 'delivery'
@@ -6269,7 +6315,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'courier' || u.role === 'driver') {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
       if (u.approvalStatus === 'approved' && u.online && !transportBackgroundCheckError(u)) {
-        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && canDrive(u, o.vehicleType || 'moto')
+        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && !(o.extraPayment && !o.extraPayment.appliedAt) && canDrive(u, o.vehicleType || 'moto')
           && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
             && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
         // Perto primeiro quando há GPS; sem limitar cidade.
@@ -6319,7 +6365,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, { distanceKm, vehicleType, roundTrip, tripType: roundTrip ? 'round_wait' : 'one_way', deliveryFee: fee, oneWayFee: baseFee, waiting: wait, config: { minFee: deliveryConfig().minFee, carMinFee: deliveryConfig().carMinFee, waitFreeMinutes: deliveryConfig().waitFreeMinutes, waitPerMinute: deliveryConfig().waitPerMinute },
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
-      note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado pela distância padrão. Confira rua, número, bairro e cidade.' : 'Valor estimado pela distância.' });
+      note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado por distância maior. Confira rua, número, bairro e cidade ou toque numa sugestão para pagar o valor certo.' : 'Valor estimado pela distância.' });
   }
   if (method === 'POST' && pathname === '/api/delivery/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
@@ -6361,7 +6407,8 @@ async function handleApi(req, res, pathname, body) {
         productNetSubtotal = round2(productNetSubtotal + unitNetPrice * qty);
         productSubtotal = round2(productSubtotal + unitPrice * qty);
       }
-      pickupAddress = pharmacy.address;
+      pickupAddress = await ensureAddressGeo({ ...pharmacy.address, lat: null, lng: null });
+      if (pickupAddress && pickupAddress.lat != null) pharmacy.address = pickupAddress;
       dropoffAddress = await ensureAddressGeo(cleanAddress(b.dropoffAddress));
       if (!dropoffAddress) return sendErr(res, 400, 'Informe o endereço de entrega com rua e cidade.');
     } else if (kind === 'elderly_ride') {
@@ -6687,8 +6734,9 @@ async function handleApi(req, res, pathname, body) {
         if (diff > 0 && order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
           return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
         recordFamilyChoice(order, 'trocar moto por carro', diff > 0 ? 'diferença R$ ' + diff.toFixed(2).replace('.', ',') : 'sem diferença');
-        order.vehicleType = 'car';
-        if (order.kind === 'pharmacy') order.fulfillment = 'car';
+        // Veiculo so vira carro DEPOIS de pagar a diferenca
+        // (applyDeliveryExtra). Antes disso continua moto e motorista
+        // de carro nao ve/aceita pelo preco de moto.
         order.courierAcceptAlertAt = null;
         order.nextCourierAlertAt = Date.now() + cfg.courierAcceptAlertMinutes * 60000;
         order.searchRadiusKm = Math.min(cfg.courierMaxRadiusKm,
@@ -6708,9 +6756,11 @@ async function handleApi(req, res, pathname, body) {
           if (!order.extraPayment.appliedAt) {
             await saveDb();
             return sendJson(res, 200, { order: deliveryOrderView(order, u), creditBalance: familyCreditBalance(order.familyId),
-              note: 'Trocado para carro. Pague o restante de R$ ' + order.extraPayment.chargeAmount.toFixed(2).replace('.', ',') + (order.extraPayment.creditApplied > 0 ? ' (já abatidos R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' e confira; motoristas já foram avisados.' });
+              note: 'Pague a diferença de R$ ' + order.extraPayment.chargeAmount.toFixed(2).replace('.', ',') + (order.extraPayment.creditApplied > 0 ? ' (já abatidos R$ ' + order.extraPayment.creditApplied.toFixed(2).replace('.', ',') + ' do seu crédito no app)' : '') + ' e confira: só depois do pagamento vira carro e os motoristas são avisados.' });
           }
         } else {
+          order.vehicleType = 'car';
+          if (order.kind === 'pharmacy') order.fulfillment = 'car';
           const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
           const platform = round2(baseFee * cfg.carPlatformPct / 100);
           order.platformAmount = platform;
@@ -6757,7 +6807,7 @@ async function handleApi(req, res, pathname, body) {
       const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr);
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
-      if (order.extraPayment && !order.extraPayment.appliedAt && ['pending','declined','overdue'].includes(order.extraPayment.status))
+      if (order.extraPayment && !order.extraPayment.appliedAt)
         return sendErr(res, 409, 'A família ainda não pagou o valor extra desta corrida. Aguarde a confirmação para aceitar.');
       if (order.scheduledAt && order.scheduledAt > Date.now() + 30 * 60000)
         return sendErr(res, 409, 'Esta corrida é agendada e ainda não chegou a hora de aceitar.');
@@ -6853,6 +6903,8 @@ async function handleApi(req, res, pathname, body) {
       const ownDelivery = (order.fulfillment === 'pharmacy_own' || order.status === 'ready_pickup') && isPharmacy;
       if (!isCourier && !ownDelivery && u.role !== 'manager') return sendErr(res, 403, 'Só quem entrega confirma a entrega.');
       if (!['collected','out_for_delivery','ready_pickup','returning'].includes(order.status)) return sendErr(res, 409, 'Entrega só depois da coleta/saída.');
+      if (order.kind === 'elderly_ride' && order.roundTrip && order.status !== 'returning')
+        return sendErr(res, 409, 'Corrida ida e volta: inicie a espera no destino e encerre a espera para voltar antes de concluir.');
       const photo = body && body.photo;
       const receiverName = String((body && body.receiverName) || '').trim().slice(0, 120);
       if (!['caregiver_ride','elderly_ride','person_ride'].includes(order.kind) && !validPhotoDataUrl(photo)) {
@@ -7133,7 +7185,12 @@ async function handleApi(req, res, pathname, body) {
     }
     if (saveElder && elder && elder.name) u.elderProfile = { name: elder.name, age: elder.age || null, notes: elder.notes || '', level: level || null };
     const clientGeo = (body && isFinite(Number(body.lat)) && isFinite(Number(body.lng)) && body.lat != null) ? { lat: Number(body.lat), lng: Number(body.lng) } : null;
-    const geo = hospitalGeo || clientGeo || await geocode(addressString(addr));
+    const serverGeo = hospitalGeo || await geocode(addressString(addr));
+    // GPS do cliente so refina se estiver perto do endereco geocodificado;
+    // longe = descartado (nao barateia corrida nem desvia o cuidador).
+    const geo = serverGeo
+      ? (clientGeo && haversineKm(clientGeo.lat, clientGeo.lng, serverGeo.lat, serverGeo.lng) <= 2 ? clientGeo : serverGeo)
+      : clientGeo;
     // Credito no app abate primeiro; o restante paga Pix/cartao ANTES do
     // chamado ser liberado p/ cuidadores (regra Bruno 2026-12-13).
     const creditBalance = familyCreditBalance(u.id);
