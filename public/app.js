@@ -284,10 +284,12 @@ async function api(method, path, body){
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
   if (A.token) opts.headers['Authorization'] = 'Bearer ' + A.token;
   if (body !== undefined) opts.body = JSON.stringify(body);
-  const res = await fetch('/api' + path, opts);
+  let res;
+  try { res = await fetch('/api' + path, opts); }
+  catch(e){ throw new Error('Sem internet agora. Confira a conexão e toque de novo — nada foi cobrado por esta tentativa.'); }
   let data = null;
   try { data = await res.json(); } catch(e) { data = null; }
-  if (!res.ok) { const err = new Error((data && (data.message || data.error)) || ('Erro ' + res.status)); err.status = res.status; err.data = data; throw err; }
+  if (!res.ok) { const err = new Error((data && (data.message || data.error)) || ('Não foi possível agora (erro ' + res.status + '). Tente de novo.')); err.status = res.status; err.data = data; throw err; }
   return data;
 }
 function saveToken(t){ A.token = t; if (t) localStorage.setItem('cuidago_token', t); else localStorage.removeItem('cuidago_token'); }
@@ -502,7 +504,7 @@ A.dismissInstall = function(){
   render();
 };
 A.closeInstallHelp = function(){ A.installHelpOpen = false; render(); };
-window.addEventListener('cuidago-install-ready', () => { if (!isEditing()) render(); });
+window.addEventListener('cuidago-install-ready', () => { if (!isEditing()) render(true); });
 window.addEventListener('cuidago-installed', () => {
   A.installDone = true; A.installFromQr = false; A.installHelpOpen = false;
   A.msg = 'CuidaGo instalado! Procure o ícone na tela inicial do celular.';
@@ -510,8 +512,33 @@ window.addEventListener('cuidago-installed', () => {
 });
 
 /* ---------- render ---------- */
-function render(){
+// Rascunho carro/moto/farmacia: tocar Pix/Cartao, trocar aba ou o polling
+// nao pode apagar endereco/observacao ja digitados.
+function captureDeliveryDraft(){
+  A.deliveryDraft = A.deliveryDraft || {};
+  const cleared = A._draftCleared || {};
+  document.querySelectorAll('input[id],textarea[id],select[id]').forEach(el=>{
+    const m = el.id.match(/^(person|errand|pharm)-/);
+    if (m && !cleared[m[1]]) A.deliveryDraft[el.id] = el.value;
+  });
+  A._draftCleared = {};
+}
+function restoreDeliveryDraft(){
+  const d = A.deliveryDraft || {};
+  Object.keys(d).forEach(id=>{ const el=document.getElementById(id); if (el && el.value !== d[id]) el.value = d[id]; });
+}
+function clearDeliveryDraft(prefix){
+  const d = A.deliveryDraft || {};
+  Object.keys(d).forEach(id=>{ if (id.startsWith(prefix)) delete d[id]; });
+  // O proximo render capturaria o formulario velho ainda na tela; pula uma vez.
+  A._draftCleared = A._draftCleared || {};
+  A._draftCleared[prefix.replace(/-$/,'')] = true;
+}
+function render(preserveScroll){
+  captureDeliveryDraft();
   if (A.screen==='app' && A.tab==='order' && typeof captureOrderFields==='function') captureOrderFields();
+  const scrollY = preserveScroll ? window.scrollY : null;
+  const finish = () => { restoreDeliveryDraft(); if (scrollY!=null) window.scrollTo(0, scrollY); };
   setTabbar();
   const app = $('#app');
   // Emergência SOS: tela VERMELHA cheia na família, em qualquer tela,
@@ -519,17 +546,18 @@ function render(){
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
   const voiceHelp = (A.user && A.user.role === 'family' && ['app','order','chat'].includes(A.screen)) ? voiceHelpHtml() : '';
   const installUi = sosOverlay ? '' : installBannerHtml() + installHelpHtml();
-  if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); return; }
-  if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + viewOrderDetail() + voiceHelp; wireOrderTimers(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + viewChat() + voiceHelp; return; }
-  if (!A.user) { app.innerHTML = sosOverlay + installUi + viewRole(); return; }
+  if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
+  if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); finish(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + viewChat() + voiceHelp; finish(); return; }
+  if (!A.user) { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
   if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + viewFamily() + voiceHelp;
   else if (A.user.role === 'caregiver') app.innerHTML = installUi + viewCaregiver();
   else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + viewCourier();
   else if (A.user.role === 'pharmacy') app.innerHTML = installUi + viewPharmacy();
   else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
+  finish();
 }
 function banner(){
   let h = '';
@@ -545,7 +573,7 @@ function adsStrip(){
       if (!A.ads || A.ads.length < 2 || isEditing() || A.voiceHelpOpen) return;
       if (!document.querySelector('.ads-rotator')) return;
       A.adIndex = (A.adIndex + 1) % A.ads.length;
-      render();
+      render(true);
     }, 5000);
   }
   const idx = ((A.adIndex % ads.length) + ads.length) % ads.length;
@@ -1130,7 +1158,7 @@ async function pollOnce(){
         api('GET','/alerts').catch(()=>A.alerts||[])
       ]);
       A.inbox = inbox || []; A.alerts = (alerts && alerts.alerts) || alerts || [];
-      if (JSON.stringify(A.inbox.map(m=>m.id)) !== before && !isEditing()) render();
+      if (JSON.stringify(A.inbox.map(m=>m.id)) !== before && !isEditing()) render(true);
     }
     if (A.user.role === 'caregiver') {
       const avail = await api('GET','/orders/available');
@@ -1143,9 +1171,9 @@ async function pollOnce(){
       const going = (A.mine||[]).find(o=>['accepted','arrived'].includes(o.status));
       if (going && A.shareLocation) A.shareLocation(going.id);
       shareCaregiverLocation();
-      if (!isEditing() && A.screen==='app' && A.tab==='home') render();
-      if (!isEditing() && A.screen==='app' && A.tab==='agenda') render();
-      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(); }
+      if (!isEditing() && A.screen==='app' && A.tab==='home') render(true);
+      if (!isEditing() && A.screen==='app' && A.tab==='agenda') render(true);
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(true); }
       maybeMedicationAlert();
       maybeAlert();
     } else if (A.user.role === 'family') {
@@ -1153,18 +1181,18 @@ async function pollOnce(){
         const prevSos = (A.sosAlerts||[]).filter(a=>!a.seenAt).map(a=>a.id).join(',');
         A.sosAlerts = await api('GET','/sos'); maybeSosSiren();
         const nowSos = (A.sosAlerts||[]).filter(a=>!a.seenAt).map(a=>a.id).join(',');
-        if (nowSos !== prevSos) render(); // tela vermelha aparece/some na hora
+        if (nowSos !== prevSos) render(true); // tela vermelha aparece/some na hora
       } catch(e){}
       const mine = await api('GET','/orders/mine');
       const changed = JSON.stringify(mine.map(o=>orderPollSignature(o))) !== JSON.stringify(A.mine.map(o=>orderPollSignature(o)));
       A.mine = mine;
-      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(); }
-      else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render();
-      if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(); } catch(e){} }
-      if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride')) { try { await reloadDelivery(); render(); } catch(e){} }
-      if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(); }
+      if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(true); }
+      else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render(true);
+      if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(true); } catch(e){} }
+      if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride')) { try { await reloadDelivery(); render(true); } catch(e){} }
+      if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(true); }
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
-      if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(); } catch(e){} }
+      if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(true); } catch(e){} }
     } else if (A.user.role === 'manager') {
       try {
         const shopOrders = await api('GET','/shop/orders');
@@ -1178,7 +1206,7 @@ async function pollOnce(){
             try { if (navigator.vibrate) navigator.vibrate([500,150,500,150,900]); } catch(e){}
             if (A.audioUnlocked) playBeep();
             A.msg = '🛒 Compra paga na lojinha: ' + (o.items||[]).map(i=>i.quantity+'x '+i.name).join(', ') + ' — ' + BRL(o.total) + '. Abra Finanças → Pedidos da lojinha.';
-            if (!isEditing()) { if (A.tab === 'finances') { await reloadFinances(); render(); } else render(); }
+            if (!isEditing()) { if (A.tab === 'finances') { await reloadFinances(); render(true); } else render(true); }
           }
         }
       } catch(e){}
@@ -1197,14 +1225,14 @@ async function pollOnce(){
           }
         }
         A.manager.dashboard = dash; A.manager.notifications = notes;
-        if (!isEditing() && A.screen==='app' && A.tab==='dashboard') render();
+        if (!isEditing() && A.screen==='app' && A.tab==='dashboard') render(true);
       } catch(e){}
       const monitoring = await api('GET','/manager/monitoring');
       const signature = monitoringSignature(monitoring);
       A.manager.monitoring = monitoring;
       if (signature !== A.monitorSignature) {
         A.monitorSignature = signature;
-        if (!isEditing() && A.screen==='app' && A.tab==='monitoring') render();
+        if (!isEditing() && A.screen==='app' && A.tab==='monitoring') render(true);
       }
     }
   } catch(e){ /* polling silencioso; token expirado volta ao login na próxima ação */ }
@@ -1512,7 +1540,6 @@ async function reloadShop(){
   if (A.user && ['family','caregiver'].includes(A.user.role)) { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
 }
 A.shopCheckout = async function(){
-  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   captureShopFields();
   const items = shopCartItems().map(it=>({productId:it.product.id, quantity:it.quantity}));
   if (!items.length) { A.err='Seu carrinho está vazio.'; render(); return; }
@@ -1995,10 +2022,9 @@ A.quotePersonRide = async function(){
   } catch(e){ A.err=e.message; render(); }
 };
 A.callPersonRide = async function(){
-  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   try {
     const r = await api('POST','/delivery/checkout',{kind:'person_ride', ...(A.personForm||{}), paymentMethod:A.deliveryMethod});
-    A.personQuote = null; await reloadDelivery(); A.msg = r.note;
+    A.personQuote = null; clearDeliveryDraft('person-'); await reloadDelivery(); A.msg = r.note;
     if (r.order.paymentError){ A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
@@ -2029,7 +2055,6 @@ A.pharmQty = function(pharmacyId, productId, delta){
   render();
 };
 A.pharmacyCheckout = async function(){
-  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   const items = Object.keys(A.pharmCart||{}).map(id=>({productId:id, quantity:Math.round(Number(A.pharmCart[id])||0)})).filter(x=>x.quantity>0);
   const dropoffAddress = readAddressFields('pharm-drop');
   if (!dropoffAddress.street || !dropoffAddress.city) { A.err='Informe rua e cidade de entrega.'; render(); return; }
@@ -2037,7 +2062,7 @@ A.pharmacyCheckout = async function(){
     const r = await api('POST','/delivery/checkout',{kind:'pharmacy', pharmacyId:A.pharmId, items,
       fulfillment:A.pharmFulfillment, dropoffAddress, paymentMethod:A.deliveryMethod,
       note:(document.getElementById('pharm-note')||{}).value||''});
-    A.pharmCart = {}; await reloadDelivery();
+    A.pharmCart = {}; clearDeliveryDraft('pharm-'); await reloadDelivery();
     A.msg = r.note; if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
@@ -2056,7 +2081,6 @@ A.quoteErrand = async function(){
   } catch(e){ A.err=e.message; render(); }
 };
 A.errandCheckout = async function(){
-  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   const f = A.errandForm || {};
   const description = f.description || ((document.getElementById('errand-desc')||{}).value||'').trim();
   const pickupAddress = f.pickupAddress || readAddressFields('errand-pickup');
@@ -2066,7 +2090,7 @@ A.errandCheckout = async function(){
     const weightKg = f.weightKg!=null ? f.weightKg : Number((document.getElementById('errand-weight')||{}).value||0);
     const r = await api('POST','/delivery/checkout',{kind:'errand', description, pickupAddress, dropoffAddress,
       vehicleType:f.vehicleType||A.errandVehicle||'moto', packageSize:f.packageSize||A.errandPackage||'pequeno', weightKg, paymentMethod:A.deliveryMethod});
-    A.errandQuote=null; A.errandForm=null;
+    A.errandQuote=null; A.errandForm=null; clearDeliveryDraft('errand-');
     await reloadDelivery(); A.msg=r.note; if (r.order.paymentError) { A.err=r.order.paymentError; A.msg=''; }
     render(); window.scrollTo(0,0);
   } catch(e){ A.err=e.message; render(); }
@@ -2084,7 +2108,6 @@ A.quoteElderly = async function(){
     A.err=''; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.callElderlyCar = async function(){
-  if (Date.now()-(A.lastCheckoutAt||0)<3000) return; A.lastCheckoutAt=Date.now();
   try { const r=await api('POST','/delivery/checkout',{kind:'elderly_ride',vehicleType:'car',
       ...(A.elderlyForm||{}),paymentMethod:A.deliveryMethod});
     A.elderlyQuote=null; await reloadDelivery(); A.msg=r.note;
@@ -2904,11 +2927,22 @@ function dynamicQuote(dateStr, dur, shift){
   const raw = applied.reduce((a,x)=>a+x.pct,0);
   return { pct: Math.min(raw, Math.max(0,Number(cfg.maxPct!=null?cfg.maxPct:30))), applied };
 }
-function priceFor(place, level, dur, shift){
+// Data que o servidor cobra: 24h entrando agora/proporcional = hoje;
+// 12h e 24h agendado = data escolhida (antes das 7h, o plantao vigente
+// comecou ontem). Preco exibido tem que seguir a mesma data.
+function effectiveOrderDate(dur){
+  const now = saoPauloNow();
+  if (dur===24 && A.orderForm.h24Mode && A.orderForm.h24Mode!=='scheduled') return now.date;
+  const chosen = A.orderForm.date || A.orderFields['of-date'];
+  if (chosen) return chosen;
+  return now.minutes < 7*60
+    ? new Date(Date.parse(now.date + 'T12:00:00Z') - 86400000).toISOString().slice(0,10)
+    : now.date;
+}
+function priceFor(place, level, dur, shift, dateStr){
   const base = basePriceFor(place, level, dur, shift);
   if (base==null) return null;
-  const dateStr = A.orderForm.date || A.orderFields['of-date'] || saoPauloNow().date;
-  const q = dynamicQuote(dateStr, dur, shift);
+  const q = dynamicQuote(dateStr || effectiveOrderDate(dur), dur, shift);
   return Math.round(base * (1 + q.pct/100) * 100) / 100;
 }
 // 24h tres modos (Bruno 2026-12-14): cheio entrando agora (pedir 07h-22h,
@@ -2920,10 +2954,13 @@ function fmtHoursTxt(minutes){
 function h24Quote(place, level){
   const now = saoPauloNow();
   const minutes = Math.max(1, Math.round((now.minutes < 7*60 ? 7*60 - now.minutes : 1440 - (now.minutes - 7*60))));
-  const full = priceFor(place, level, 24);
-  const prop = full==null ? null : Math.round(full * minutes / 1440 * 100) / 100;
+  const fullNow = priceFor(place, level, 24, undefined, now.date);
+  const schedDate = A.orderForm.date || A.orderFields['of-date'] || now.date;
+  const fullScheduled = priceFor(place, level, 24, undefined, schedDate);
+  const full = A.orderForm.h24Mode==='scheduled' ? fullScheduled : fullNow;
+  const prop = fullNow==null ? null : Math.round(fullNow * minutes / 1440 * 100) / 100;
   const hh = String(Math.floor(now.minutes/60)).padStart(2,'0'), mm = String(Math.floor(now.minutes%60)).padStart(2,'0');
-  return { minutes, hoursTxt: fmtHoursTxt(minutes), full, prop, startTxt: hh+':'+mm, fullNowOk: now.minutes >= 7*60 && now.minutes <= 22*60 };
+  return { minutes, hoursTxt: fmtHoursTxt(minutes), full, fullNow, fullScheduled, prop, startTxt: hh+':'+mm, fullNowOk: now.minutes >= 7*60 && now.minutes <= 22*60 };
 }
 /* Trava de horário fixo (America/Sao_Paulo): diurno 07–19, noturno 19–07, 24h 07–07.
    Hoje, depois das 07:00, diurno e 24h de hoje travam (só noturno);
@@ -3061,9 +3098,9 @@ function viewOrderForm(){
     <button class="${f.duration===24?'on':''}" onclick="A.setDuration(24)"><span>24 horas</span></button>
   </div>`;
   if (f.duration===24) h += `<label>Como você quer o plantão de 24h? Escolha um:</label><div class="levels">
-    <button type="button" class="level-card ${f.h24Mode==='full_now'?'sel':''}" ${q24.fullNowOk?'':'disabled style="opacity:.55"'} onclick="A.setH24Mode('full_now')"><span class="level-main"><b>🕐 Entrar agora — 24h cheias${q24.fullNowOk?'':' 🔒'}</b><small>${q24.fullNowOk?`Começa agora (${q24.startTxt}) e fica <b>24h inteiras</b>, saindo amanhã às <b>${q24.startTxt}</b>. Valor cheio de 24h.`:'Só pode pedir <b>até às 22h</b>, para ninguém sair de madrugada. Agora escolha o proporcional ou o agendado abaixo.'}</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
+    <button type="button" class="level-card ${f.h24Mode==='full_now'?'sel':''}" ${q24.fullNowOk?'':'disabled style="opacity:.55"'} onclick="A.setH24Mode('full_now')"><span class="level-main"><b>🕐 Entrar agora — 24h cheias${q24.fullNowOk?'':' 🔒'}</b><small>${q24.fullNowOk?`Começa agora (${q24.startTxt}) e fica <b>24h inteiras</b>, saindo amanhã às <b>${q24.startTxt}</b>. Valor cheio de 24h.`:'Só pode pedir <b>até às 22h</b>, para ninguém sair de madrugada. Agora escolha o proporcional ou o agendado abaixo.'}</small></span><span class="price">${q24.fullNow!=null?BRL(q24.fullNow):'—'}</span></button>
     <button type="button" class="level-card ${f.h24Mode==='proportional'?'sel':''}" onclick="A.setH24Mode('proportional')"><span class="level-main"><b>⚡ Entrar agora — proporcional até 7h</b><small>Começa agora (${q24.startTxt}) e fica até às 7h da manhã: <b>${q24.hoursTxt}</b>. Você paga só essas horas.</small></span><span class="price">${q24.prop!=null?BRL(q24.prop):'—'}</span></button>
-    <button type="button" class="level-card ${f.h24Mode==='scheduled'?'sel':''}" onclick="A.setH24Mode('scheduled')"><span class="level-main"><b>📅 Agendar 24h inteiras às 7h</b><small>Começa às 7h da manhã da data escolhida acima e fica 24h inteiras, até 7h do dia seguinte, com um cuidador só.</small></span><span class="price">${q24.full!=null?BRL(q24.full):'—'}</span></button>
+    <button type="button" class="level-card ${f.h24Mode==='scheduled'?'sel':''}" onclick="A.setH24Mode('scheduled')"><span class="level-main"><b>📅 Agendar 24h inteiras às 7h</b><small>Começa às 7h da manhã da data escolhida acima e fica 24h inteiras, até 7h do dia seguinte, com um cuidador só.</small></span><span class="price">${q24.fullScheduled!=null?BRL(q24.fullScheduled):'—'}</span></button>
   </div>`;
   if (f.duration===12) h += `<label>Turno</label><div class="seg seg-shift">
     <button class="${f.shift==='day'?'on':''}" ${av.day?'':'disabled'} onclick="A.setShift('day')"><span>☀️ Dia · 07h–19h${av.day?'':' 🔒'}</span>${av.reasons.day?`<small class="lock-reason">${esc(av.reasons.day)}</small>`:''}</button>
@@ -3071,10 +3108,10 @@ function viewOrderForm(){
   // 4b) Chegada dentro do turno fixo + explicacao curta (seguranca)
   if (f.duration===24) {
     h += f.h24Mode==='full_now'
-      ? `<div class="shift-info">🕐 <b>24h cheias: entra agora (${q24.startTxt}) e sai amanhã às ${q24.startTxt} — 24h inteiras.</b> Valor cheio${q24.full!=null?' de <b>'+BRL(q24.full)+'</b>':''}, confirmado antes de pagar. Só dá para pedir até às 22h, para ninguém sair de madrugada.</div>`
+      ? `<div class="shift-info">🕐 <b>24h cheias: entra agora (${q24.startTxt}) e sai amanhã às ${q24.startTxt} — 24h inteiras.</b> Valor cheio${q24.fullNow!=null?' de <b>'+BRL(q24.fullNow)+'</b>':''}, confirmado antes de pagar. Só dá para pedir até às 22h, para ninguém sair de madrugada.</div>`
       : f.h24Mode==='proportional'
-      ? `<div class="shift-info">🕐 <b>Proporcional: entra agora (${q24.startTxt}) e sai às 7h da manhã — ${q24.hoursTxt} de plantão.</b> Valor proporcional ao preço de 24h${q24.full!=null?' ('+BRL(q24.full)+')':''}: <b>${q24.prop!=null?BRL(q24.prop):'escolha o nível'}</b>, confirmado antes de pagar. Saída fixa às 7h, por segurança.</div>`
-      : `<div class="shift-info">🕐 <b>Agendado: 24h inteiras, das 7h da data escolhida até 7h do dia seguinte</b>, um cuidador só, pelo valor cheio de 24h${q24.full!=null?' (<b>'+BRL(q24.full)+'</b>)':''}. Se a data for hoje e já passou das 7h, escolha amanhã — ou entre agora nas opções acima.</div>`;
+      ? `<div class="shift-info">🕐 <b>Proporcional: entra agora (${q24.startTxt}) e sai às 7h da manhã — ${q24.hoursTxt} de plantão.</b> Valor proporcional ao preço de 24h${q24.fullNow!=null?' ('+BRL(q24.fullNow)+')':''}: <b>${q24.prop!=null?BRL(q24.prop):'escolha o nível'}</b>, confirmado antes de pagar. Saída fixa às 7h, por segurança.</div>`
+      : `<div class="shift-info">🕐 <b>Agendado: 24h inteiras, das 7h da data escolhida até 7h do dia seguinte</b>, um cuidador só, pelo valor cheio de 24h${q24.fullScheduled!=null?' (<b>'+BRL(q24.fullScheduled)+'</b>)':''}. Se a data for hoje e já passou das 7h, escolha amanhã — ou entre agora nas opções acima.</div>`;
   } else {
     const startH = (f.duration===12 && f.shift==='night') ? 19 : 7;
     const endH = (f.duration===12 && f.shift==='night') ? '07h' : (f.duration===24 ? '07h do dia seguinte' : '19h');
@@ -3157,7 +3194,7 @@ function viewOrderForm(){
   ${f.recurrence ? `<label>Quais dias?</label><div class="row" style="flex-wrap:wrap">${['dom','seg','ter','qua','qui','sex','sáb'].map((d,i)=>`<button type="button" class="btn ${f.weekdays.includes(i)?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.toggleWeekday(${i})">${d}</button>`).join('')}</div>
   <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, escolha o 24h agendado às 7h.</p>'}
   ${insuranceHtml()}
-  ${(()=>{ const q=dynamicQuote(effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
+  ${(()=>{ const q=dynamicQuote(f.duration===24&&f.h24Mode!=='scheduled'?saoPauloNow().date:effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
     return q.pct>0 && base!=null ? `<div class="shift-info">${q.applied.some(x=>/feriado|Natal/.test(x.label))?'🎉':'📈'} <b>${esc(q.applied.map(x=>x.label).join(', '))} (+${q.pct}%):</b> neste dia o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}%). Esse é o preço final, confirmado antes de você pagar.</div>` : ''; })()}
   ${price!=null&&!f.voucherId?creditSummaryHtml(price):''}
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(f.voucherId?0:creditBreakdown(price).charge):'Escolha o nível'}</b></div>
@@ -3894,6 +3931,11 @@ const EMERGENCIAS = [
 const DICIONARIO = [['Acamado','Pessoa que fica na cama e precisa de ajuda para tudo.'],['Aspiração','Comida ou líquido indo para o pulmão; risco de pneumonia.'],['Bradicardia','Coração batendo devagar, abaixo de 60 por minuto.'],['Decúbito','Posição deitada; mudança de decúbito é virar o idoso.'],['Disfagia','Dificuldade para engolir.'],['Edema','Inchaço por acúmulo de líquido, comum nas pernas.'],['Escara / lesão por pressão','Ferida causada por ficar muito tempo na mesma posição.'],['Glicemia','Quantidade de açúcar no sangue.'],['Hipertensão','Pressão alta.'],['Hipotensão','Pressão baixa.'],['Saturação','Oxigênio no sangue; normal geralmente 95% ou mais.'],['Sonda','Tubo para alimentação ou urina.'],['Taquicardia','Coração acelerado, acima de 100 por minuto em repouso.']];
 const LICOES = [['Virar o idoso acamado','Use o lençol para puxar, dobre os joelhos dele, vire em bloco a cada 2 horas e confira a pele.'],['Banho no leito','Água morna, privacidade, comece pelo rosto e termine pela região íntima, secando bem as dobras.'],['Prevenir queda','Calçado fechado, caminho livre, luz acesa à noite e apoio ao levantar devagar.'],['Comunicação com a família','Registre tudo no relatório: remédios, refeições, humor e qualquer mudança.'],['Seu valor profissional','Pontualidade, registro e carinho são o que faz a família chamar você de novo.']];
 function primeSpeak(text){ try{ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='pt-BR'; speechSynthesis.speak(u);}catch(e){} }
+function primeSpeakIdx(kind,i){
+  const src = kind==='emerg' ? EMERGENCIAS : kind==='licoes' ? LICOES : null;
+  if (src && src[i]) return primeSpeak(src[i][0]+'. '+src[i][1]);
+  const it = (A.primeLib||[])[i]; if (it) primeSpeak(it.title+'. '+it.text);
+}
 function primeEntryText(e){ const d=e.data||{}; return Object.entries(d).filter(([,v])=>v!==''&&v!=null).map(([k,v])=>k+': '+v).join(' · ') || '(sem texto)'; }
 function primeRenewHtml(){
   const price=A.settings?A.settings.primePrice:9.90;
@@ -3948,7 +3990,7 @@ function viewPrimeTool(id){
   const t=PRIME_TOOLS[id];
   let h=`<button class="btn btn-ghost btn-sm" onclick="A.openPrimeTool(null)">← Todas as ferramentas</button><h2>${t.icon} ${t.name}</h2><p class="muted">${t.desc}</p>`;
   if(id==='emergencias'){
-    h+=EMERGENCIAS.map(([n,txt])=>`<div class="card red"><h3>🚨 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(n)}. ${esc(txt)}')">🔊 Ouvir</button></div>`).join('');
+    h+=EMERGENCIAS.map(([n,txt],i)=>`<div class="card red"><h3>🚨 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeakIdx('emerg',${i})">🔊 Ouvir</button></div>`).join('');
   } else if(id==='assistente'){
     h+=`<label>Sua pergunta</label><textarea id="prime-q" placeholder="Ex.: como virar um idoso acamado com segurança?"></textarea>
     <button class="btn btn-ghost" onclick="A.primeDictate('prime-q')">🎙️ Falar a pergunta</button>
@@ -3979,9 +4021,9 @@ function viewPrimeTool(id){
     +`<label>Novo item</label><input id="check-new" placeholder="Ex.: trocar fralda às 15h"><button class="btn btn-blue" onclick="A.addChecklistItem()">Adicionar item</button>
     <button class="btn btn-ghost" onclick="A.resetChecklist()">Desmarcar tudo (novo plantão)</button>`;
   } else if(id==='biblioteca'){
-    h+=A.primeLib.length?A.primeLib.map(it=>`<div class="card"><h3>${esc(it.title)}</h3><p>${esc(it.text)}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(it.title)}. ${esc(it.text)}')">🔊 Ouvir</button></div>`).join(''):'<p class="muted">Carregando…</p>';
+    h+=A.primeLib.length?A.primeLib.map((it,i)=>`<div class="card"><h3>${esc(it.title)}</h3><p>${esc(it.text)}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeakIdx('lib',${i})">🔊 Ouvir</button></div>`).join(''):'<p class="muted">Carregando…</p>';
   } else if(id==='aprender'){
-    h+=LICOES.map(([n,txt])=>`<div class="card"><h3>🎓 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeak('${esc(n)}. ${esc(txt)}')">🔊 Ouvir</button></div>`).join('');
+    h+=LICOES.map(([n,txt],i)=>`<div class="card"><h3>🎓 ${n}</h3><p>${txt}</p><button class="btn btn-ghost btn-sm" onclick="primeSpeakIdx('licoes',${i})">🔊 Ouvir</button></div>`).join('');
   } else if(id==='dicionario'){
     h+=`<label>Buscar termo</label><input id="dic-q" placeholder="Ex.: saturação" oninput="A.filterDictionary(this.value)"><div id="dic-list">`
       +DICIONARIO.map(([n,txt])=>`<div class="card"><b>${n}</b><p>${txt}</p></div>`).join('')+`</div>`;
@@ -5552,7 +5594,7 @@ function leadStatusLabel(st){ return ({aguardando_aprovacao:'⏳ aguardando sua 
 function leadMessage(l){
   if(l.message) return l.message;
   const first=String(l.name||'').split('(')[0].trim().split(/\s+/)[0]||'';
-  if(l.service==='faxina') return `Olá${first?', '+first:''}! Você ainda está precisando de faxina em casa?\n\nSou o Bruno, da Prepara Téc. Lançamos o CuidaGo, agora também com faxina em casa pelo aplicativo: casa pequena R$200, média R$250 e grande R$320. Você escolhe o tamanho, vê o preço antes, paga por Pix ou cartão e acompanha pelo aplicativo.\n\nBaixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade, bairro e o dia que precisa que eu te ajudo.`;
+  if(l.service==='faxina') return `Olá${first?', '+first:''}! Você ainda está precisando de faxina em casa?\n\nSou o Bruno, da Prepara Téc. Lançamos o CuidaGo, agora também com faxina em casa pelo aplicativo: casa pequena ${BRL(cleaningPrices().small)}, média ${BRL(cleaningPrices().medium)} e grande ${BRL(cleaningPrices().large)}. Você escolhe o tamanho, vê o preço antes, paga por Pix ou cartão e acompanha pelo aplicativo.\n\nBaixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade, bairro e o dia que precisa que eu te ajudo.`;
   return `Olá${first?', '+first:''}! Você ainda está precisando de cuidador para seu familiar?\n\nSou da Prepara Téc e lançamos o CuidaGo, o delivery de cuidadores de idosos: plantão de 12h ou 24h, em casa ou no hospital, com preço justo e acompanhamento pelo aplicativo.\n\nCom o Natal chegando, vale deixar reservado. Baixe aqui:\nhttps://cuidagoapp.com.br/baixar\n\nMe diga sua cidade e o dia que precisa que eu te ajudo a montar o pedido.`;
 }
 function leadPhoneDigits(l){ const d=String(l.phone||'').replace(/\D/g,''); return d.length>=10 ? (d.startsWith('55')?d:'55'+d) : ''; }
@@ -6202,6 +6244,24 @@ async function applyDeepLink(){
     }
   } catch(e){}
 }
+
+/* Trava em voo: toque duplo em checkout/saque/gorjeta/Prime/aceite nao
+   gera segundo pedido/cobranca enquanto o primeiro nao termina (3G lento
+   passava da antiga janela de 3s). */
+(function lockMoneyActions(){
+  A._busyActions = A._busyActions || {};
+  ['shopCheckout','callPersonRide','pharmacyCheckout','errandCheckout','callElderlyCar',
+   'withdraw','sendTip','renewPrimePix','subscribePrime','acceptOrder','acceptDelivery'].forEach(name=>{
+    const orig = A[name]; if (typeof orig !== 'function') return;
+    A[name] = async function(){
+      const key = name + ':' + (arguments[0] != null ? String(arguments[0]) : '');
+      if (A._busyActions[key]) return;
+      A._busyActions[key] = true;
+      try { return await orig.apply(this, arguments); }
+      finally { delete A._busyActions[key]; }
+    };
+  });
+})();
 
 /* ---------- boot ---------- */
 window.A = A;

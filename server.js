@@ -1274,8 +1274,12 @@ async function payoutToUser(userId, amount, kind, refId, description, paymentMet
 
 // Re-tenta repasses pendentes de cartao quando a antecipacao creditou
 // (webhook RECEIVABLE_ANTICIPATION_CREDITED ou conferencia na Gestora).
+let retryPendingCardPayoutsRunning = false;
 async function retryPendingCardPayouts() {
   if (!pagamentoReal()) return 0;
+  if (retryPendingCardPayoutsRunning) return 0;
+  retryPendingCardPayoutsRunning = true;
+  try {
   let done = 0;
   const payments = [];
   for (const o of db.orders) if (o.payment && o.payment.chargeId) payments.push(o.payment);
@@ -1297,6 +1301,7 @@ async function retryPendingCardPayouts() {
   }
   if (done) await saveDb();
   return done;
+  } finally { retryPendingCardPayoutsRunning = false; }
 }
 
 // Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
@@ -1952,7 +1957,7 @@ function verifyPassword(password, salt, stored) {
 const authAttempts = new Map();
 const withdrawLocks = new Set();
 const paymentLocks = new Set(); // trava anti clique simultaneo (cartao/estorno)
-function authRateLimited(req, key, max = 10, windowMs = 15 * 60000) {
+function authRateLimited(req, key, max = 10, windowMs = 15 * 60000, ipOnly = false) {
   const forwarded = String(req.headers['x-forwarded-for'] || '').split(',').map(x=>x.trim()).filter(Boolean).pop() || '';
   const ip = forwarded || (req.socket && req.socket.remoteAddress) || 'sem-ip';
   const k = ip + '|' + key;
@@ -1960,11 +1965,12 @@ function authRateLimited(req, key, max = 10, windowMs = 15 * 60000) {
   let rec = authAttempts.get(k);
   if (!rec || now - rec.firstAt > windowMs) { rec = { count: 0, firstAt: now }; authAttempts.set(k, rec); }
   rec.count++;
+  if (authAttempts.size > 5000) for (const [kk, vv] of authAttempts) if (now - vv.firstAt > windowMs) authAttempts.delete(kk);
+  if (ipOnly) return rec.count > max; // sem teto global: pico legitimo nao barra
   const gk = 'global|' + key;
   let grec = authAttempts.get(gk);
   if (!grec || now - grec.firstAt > windowMs) { grec = { count: 0, firstAt: now }; authAttempts.set(gk, grec); }
   grec.count++;
-  if (authAttempts.size > 5000) for (const [kk, vv] of authAttempts) if (now - vv.firstAt > windowMs) authAttempts.delete(kk);
   return rec.count > max || grec.count > max * 5;
 }
 function newToken() { return crypto.randomBytes(32).toString('hex'); }
@@ -2714,6 +2720,29 @@ function processOrderAutomations() {
       pushDeliveryToCouriers(o); changed = true;
     }
   }
+  // Alerta de possivel falta/atraso: so avisa Gestora+familia uma vez,
+  // sem mexer em dinheiro nem em status (conferencia humana depois).
+  for (const o of (db.orders || [])) {
+    try {
+      const endsAt = o.endsAt || shiftEndsAt(o);
+      const rotulo = isCleaningOrder(o) ? 'faxina' : 'plantão';
+      if (['accepted', 'arrived'].includes(o.status) && !o.noShowAlertAt && Date.now() > endsAt) {
+        o.noShowAlertAt = Date.now(); changed = true;
+        const text = '⚠️ Alerta: o horário deste ' + rotulo + ' já terminou e ele não foi iniciado no app. Confira se houve falta/atraso — nenhum valor ou status foi alterado automaticamente.';
+        for (const id of [o.familyId, ...managerIds()]) {
+          db.messages.push({ id: nextId('m'), orderId: o.id, toUserId: id, fromUserId: 'manager', fromRole: 'manager', text, kind: 'no_show_alert', createdAt: Date.now() });
+        }
+        sendPushToUsers([o.familyId, ...managerIds()], { title: '⚠️ ' + rotulo + ' não iniciado', body: text, tag: 'no-show-' + o.id, url: '/?abrir=pedido:' + o.id, kind: 'no_show_alert', orderId: o.id }, { urgency: 'high', ttl: 86400 });
+      } else if (o.status === 'in_progress' && !o.inProgressOverrunAlertAt && Date.now() > endsAt + 2 * 3600000) {
+        o.inProgressOverrunAlertAt = Date.now(); changed = true;
+        const text = '⚠️ Alerta: este ' + rotulo + ' continua em andamento mais de 2 horas depois do horário previsto de término. Confira no app — nenhum valor ou status foi alterado automaticamente.';
+        for (const id of [o.familyId, ...managerIds()]) {
+          db.messages.push({ id: nextId('m'), orderId: o.id, toUserId: id, fromUserId: 'manager', fromRole: 'manager', text, kind: 'overrun_alert', createdAt: Date.now() });
+        }
+        sendPushToUsers([o.familyId, ...managerIds()], { title: '⚠️ ' + rotulo + ' além do horário', body: text, tag: 'overrun-' + o.id, url: '/?abrir=pedido:' + o.id, kind: 'overrun_alert', orderId: o.id }, { urgency: 'high', ttl: 86400 });
+      }
+    } catch (e) { /* alerta nunca quebra a automacao */ }
+  }
   const a = processPreferredReleases();
   const b = processMedicationReminders();
   const c = processSexFallbacks();
@@ -3051,6 +3080,7 @@ async function executeManagerCancel(order, manager, opts) {
 
 function orderView(order, viewer) {
   const o = { ...order, durationLabel: durationLabel(order) };
+  if (!viewer || viewer.role !== 'manager') delete o.managerCancel; // detalhe interno da Gestora
   if (o.payment) { o.payment = { ...o.payment }; delete o.payment.invoiceUrl; }
   if (viewer) {
     const fam = findUserById(order.familyId);
@@ -3412,7 +3442,7 @@ async function refreshTipStatus(tip, force) {
 function tipView(tip, viewer) {
   if (!tip) return null;
   const t = { ...tip }; delete t.invoiceUrl;
-  if (viewer && viewer.role === 'caregiver') { delete t.pixPayload; delete t.pixQrImage; delete t.chargeId; }
+  if (!viewer || (viewer.role !== 'manager' && tip.familyId !== viewer.id)) { delete t.pixPayload; delete t.pixQrImage; delete t.chargeId; }
   return t;
 }
 // Perto agora: so quantidade + tempo estimado. Nenhum nome/foto/local exato.
@@ -3691,10 +3721,53 @@ async function createShopCharge(order, user) {
   if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
   return order.payment;
 }
+// Pagamento confirmado tarde demais (pedido cancelado, ou expirado sem
+// estoque p/ reviver): nao revive nem baixa estoque; o valor vira credito
+// no app uma unica vez (payment.status='credited' trava a repeticao).
+function creditLatePaidOrder(order, userId, via, notify) {
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
+  const jaRestaurado = order.creditRestored ? round2(Math.min(order.creditApplied || 0, order.total || 0)) : 0;
+  const amount = round2(Math.max(0, (order.total || 0) - jaRestaurado));
+  order.latePaidAt = Date.now();
+  order.lateCreditedAmount = amount;
+  order.payment.status = 'credited';
+  order.payment.paidAt = order.latePaidAt;
+  order.payment.paidVia = via || null;
+  if (amount > 0) addFamilyCredit(userId, amount, order.id, 'Pagamento após cancelamento');
+  order.history = order.history || [];
+  order.history.push({ status: order.status, at: Date.now(), note: 'Pagamento confirmado após o cancelamento/expiração: R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app, sem reviver o pedido.' });
+  try { if (notify) notify(amount); } catch (e) { /* aviso nao desfaz o credito */ }
+  return true;
+}
 function markShopOrderPaid(order, via) {
   if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
-  if (order.payment.status === 'paid') return false;
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
+  if (order.status === 'cancelled') {
+    return creditLatePaidOrder(order, order.userId, via, (amount) => {
+      const txt = '💳 Seu pagamento da lojinha foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.';
+      shopNotify(order, txt, '💳 Pagamento após cancelamento virou crédito');
+      for (const managerId of managerIds()) {
+        db.messages.push({ id: nextId('m'), orderId: null, shopOrderId: order.id, toUserId: managerId, fromUserId: order.userId, fromRole: order.role || 'family', text: '⚠️ Pagamento da lojinha confirmado após cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app do cliente, sem baixar estoque.', kind: 'shop_late_paid', createdAt: Date.now() });
+      }
+      sendPushToUsers(managerIds(), { title: '⚠️ Lojinha: pagamento após cancelamento', body: 'R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app do cliente.', tag: 'shop-late-paid-' + order.id, url: '/?abrir=compra-lojinha:' + order.id, kind: 'shop_late_paid', shopOrderId: order.id }, { urgency: 'high', ttl: 86400 });
+    });
+  }
+  // Expirado sem estoque p/ reviver: mesmo caminho de credito, sem baixar.
+  if (order.status === 'expired_unpaid' && (order.items || []).some(it => {
+    const prod = (db.shopProducts || []).find(pr => pr.id === it.productId);
+    return !prod || (it.quantity || 0) > shopStockAvailable(prod);
+  })) {
+    return creditLatePaidOrder(order, order.userId, via, (amount) => {
+      const txt = '💳 Seu pagamento da lojinha foi confirmado, mas o produto acabou no estoque. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.';
+      shopNotify(order, txt, '💳 Pagamento virou crédito (sem estoque)');
+      for (const managerId of managerIds()) {
+        db.messages.push({ id: nextId('m'), orderId: null, shopOrderId: order.id, toUserId: managerId, fromUserId: order.userId, fromRole: order.role || 'family', text: '⚠️ Pagamento da lojinha confirmado após expirar, sem estoque p/ reviver: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app do cliente.', kind: 'shop_late_paid', createdAt: Date.now() });
+      }
+      sendPushToUsers(managerIds(), { title: '⚠️ Lojinha: pagamento sem estoque', body: 'R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app do cliente.', tag: 'shop-late-paid-' + order.id, url: '/?abrir=compra-lojinha:' + order.id, kind: 'shop_late_paid', shopOrderId: order.id }, { urgency: 'high', ttl: 86400 });
+    });
+  }
   // Pagou tarde apos expirar: credito ja devolvido e re-reservado, senao
   // a familia ficava com a mercadoria E o credito de volta.
   if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
@@ -3778,7 +3851,7 @@ function markShopOrderPaid(order, via) {
 }
 async function refreshShopPaymentStatus(order, force) {
   if (!pagamentoReal() || !order.payment || !order.payment.chargeId) return false;
-  if (order.payment.status === 'paid') return false;
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
   if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
   order.payment.lastCheckedAt = Date.now();
   if (order.paymentMethod === 'pix' && order.payment && !order.payment.pixPayload) await ensurePixQr(order.payment);
@@ -4123,7 +4196,13 @@ async function createDeliveryCharge(order, user) {
 function markDeliveryOrderPaid(order, via) {
   if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
-  if (order.payment.status === 'paid') return false;
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
+  if (order.status === 'cancelled') {
+    return creditLatePaidOrder(order, order.familyId, via, (amount) => {
+      deliveryNotify(order, [order.familyId], '💳 Seu pagamento foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.', '💳 Pagamento após cancelamento virou crédito');
+      deliveryNotify(order, managerIds(), '⚠️ Pagamento de entrega confirmado após cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família, sem reviver o pedido nem baixar estoque.', '⚠️ Entrega: pagamento após cancelamento');
+    });
+  }
   if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
     const re = reserveAppCredit(order.familyId, order.creditApplied, { deliveryOrderId: order.id });
     order.creditApplied = re.creditApplied; order.creditRestored = false;
@@ -4184,7 +4263,7 @@ function pushDeliveryToCouriers(order) {
 }
 async function refreshDeliveryPaymentStatus(order, force) {
   if (!pagamentoReal() || !order.payment || !order.payment.chargeId) return false;
-  if (order.payment.status === 'paid') return false;
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
   if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
   order.payment.lastCheckedAt = Date.now();
   if (order.paymentMethod === 'pix' && order.payment && !order.payment.pixPayload) await ensurePixQr(order.payment);
@@ -4244,7 +4323,23 @@ async function createDeliveryExtraCharge(order, user, amount, method, purpose, d
   }
 }
 function applyDeliveryExtra(order, extra) {
-  if (!extra || extra.appliedAt) return false;
+  if (!extra || extra.appliedAt || extra.lateCreditedAt || ['credited', 'refunded'].includes(extra.status)) return false;
+  if (order.status === 'cancelled') {
+    if (extra.status === 'paid') return false; // ja aplicado/estornado no cancelamento
+    const amount = round2(extra.chargeAmount != null ? extra.chargeAmount : (extra.amount || 0));
+    extra.latePaidAt = Date.now();
+    extra.lateCreditedAt = extra.latePaidAt;
+    extra.status = 'credited';
+    extra.paidAt = extra.paidAt || Date.now();
+    if (amount > 0) addFamilyCredit(order.familyId, amount, order.id, 'Pagamento após cancelamento');
+    order.history = order.history || [];
+    order.history.push({ status: order.status, at: Date.now(), note: 'Valor extra confirmado após o cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app.' });
+    try {
+      deliveryNotify(order, [order.familyId], '💳 O valor extra foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.', '💳 Pagamento após cancelamento virou crédito');
+      deliveryNotify(order, managerIds(), '⚠️ Valor extra de entrega confirmado após cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família.', '⚠️ Entrega: extra após cancelamento');
+    } catch (e) { /* aviso nao desfaz o credito */ }
+    return true;
+  }
   extra.appliedAt = Date.now(); extra.status = 'paid'; extra.paidAt = extra.paidAt || Date.now();
   order.total = round2(order.total + extra.amount);
   order.deliveryFee = round2(order.deliveryFee + extra.amount);
@@ -4479,6 +4574,7 @@ async function handleApi(req, res, pathname, body) {
 
   // ---- Auth ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/identity/capture-session') {
+    if (authRateLimited(req, 'identity-capture-session', 60, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
     for (const [k,v] of identityCaptureSessions) if (v.expiresAt < Date.now()-60000) identityCaptureSessions.delete(k);
     const nonce = crypto.randomBytes(24).toString('hex');
     const now = Date.now();
@@ -4486,6 +4582,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { nonce, expiresAt: now + 5*60*1000 });
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
+    if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
     const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
@@ -5539,7 +5636,7 @@ async function handleApi(req, res, pathname, body) {
     if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do saque.');
     if (!pixKey) return sendErr(res, 400, 'Informe sua chave Pix.');
     const w = walletSummary(u.id);
-    const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
+    const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved','processing'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
     if (amount > round2(w.available - reserved)) return sendErr(res, 400, 'Saldo disponível insuficiente (já contando saques aguardando).');
     const reqRec = { id: nextId('wr'), userId: u.id, amount, pixKey, status: 'pending', createdAt: Date.now(), decidedAt: null, note: '' };
     db.withdrawRequests.push(reqRec);
@@ -6055,6 +6152,8 @@ async function handleApi(req, res, pathname, body) {
       const otherReserved = (db.withdrawRequests || []).filter(x => x.id !== rec.id && x.userId === rec.userId && ['pending','approved','processing'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
       if (rec.amount > round2(wNow.available - otherReserved)) return sendErr(res, 400, 'Saldo insuficiente para aprovar este saque agora.');
       rec.status = 'processing'; withdrawLocks.add(rec.userId);
+      try { await saveDb(); } // 'processing' gravado antes do Pix: restart nao repaga
+      catch (e) { rec.status = 'pending'; withdrawLocks.delete(rec.userId); return sendErr(res, 502, 'Não foi possível registrar o saque antes do Pix. Tente de novo.'); }
       let transfer = null, payError = null;
       if (pagamentoReal() && cg) {
         try { transfer = await asaasPixWithdraw(cg, rec.amount, rec.pixKey); }
@@ -6226,6 +6325,13 @@ async function handleApi(req, res, pathname, body) {
       deliveryFee = deliveryQuote.deliveryFee;
       if (deliveryQuote.dropoffAddress) address = deliveryQuote.dropoffAddress;
     }
+    // Recheck de estoque SINCRONO (houve await do frete): sem await ate o push.
+    for (const it of items) {
+      const prod = (db.shopProducts || []).find(pr => pr.id === it.productId && shopProductVisible(pr));
+      if (!prod) return sendErr(res, 404, 'Um produto do carrinho não está mais na lojinha. Atualize a página.');
+      const avail = shopStockAvailable(prod);
+      if (it.quantity > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + prod.name + '": restam ' + avail + ' disponível(is). Ajuste a quantidade.');
+    }
     const total = round2(subtotal + deliveryFee);
     const orderId = nextId('shopord');
     const credit = reserveAppCredit(u.id, total, { shopOrderId: orderId });
@@ -6322,14 +6428,31 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { order: shopOrderView(order, u) });
     }
     if (action === 'cancel') {
+      const lockKey = 'shop-cancel:' + order.id;
+      if (paymentLocks.has(lockKey)) return sendErr(res, 409, 'Cancelamento já em processamento. Aguarde.');
+      paymentLocks.add(lockKey);
+      try {
       if (order.status !== 'awaiting_payment' && order.status !== 'expired_unpaid') {
         return sendErr(res, 409, 'Pedido já pago: fale com a Gestora pelo suporte para cancelar/estornar.');
       }
+      // Best-effort: reconfere se pagou agora e apaga a cobranca nao paga,
+      // p/ nao confirmar depois do cancelamento. Falha no Asaas nao trava.
+      if (pagamentoReal() && order.payment && order.payment.chargeId
+          && !['paid', 'credited', 'refunded'].includes(order.payment.status)) {
+        try { await refreshShopPaymentStatus(order, true); } catch (e) { /* segue o cancelamento */ }
+        if ((order.status !== 'awaiting_payment' && order.status !== 'expired_unpaid')
+            || ['paid', 'credited'].includes(order.payment.status)) {
+          return sendErr(res, 409, 'Pedido já pago: fale com a Gestora pelo suporte para cancelar/estornar.');
+        }
+        try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch (e) { /* se confirmar depois, vira credito */ }
+      }
       restoreAppCredit(order, order.userId, 'Crédito devolvido: lojinha cancelada sem pagamento');
       order.status = 'cancelled';
+      order.history = order.history || [];
       order.history.push({ status: 'cancelled', at: Date.now(), note: 'Cancelado sem pagamento; reserva de estoque liberada.' });
       await saveDb();
       return sendJson(res, 200, { order: shopOrderView(order, u), note: 'Pedido cancelado. Nada foi cobrado e o estoque voltou a ficar disponível.' });
+      } finally { paymentLocks.delete(lockKey); }
     }
   }
   if (method === 'POST' && pathname === '/api/manager/shop/products') {
@@ -6399,6 +6522,10 @@ async function handleApi(req, res, pathname, body) {
     const order = (db.shopOrders || []).find(o => o.id === pathname.split('/')[5]);
     if (!order) return sendErr(res, 404, 'Pedido da lojinha não encontrado.');
     const next = String((body && body.status) || '');
+    const lockKey = 'shop-cancel:' + order.id;
+    if (next === 'cancelled' && paymentLocks.has(lockKey)) return sendErr(res, 409, 'Cancelamento já em processamento. Aguarde.');
+    if (next === 'cancelled') paymentLocks.add(lockKey);
+    try {
     const allowed = {
       paid: ['preparing', 'ready_pickup', 'out_for_delivery', 'cancelled'],
       preparing: ['ready_pickup', 'out_for_delivery', 'cancelled'],
@@ -6447,6 +6574,7 @@ async function handleApi(req, res, pathname, body) {
     shopNotify(order, msgs[next] || ('Status do pedido da lojinha: ' + (SHOP_STATUS_LABEL[next] || next)));
     await saveDb();
     return sendJson(res, 200, { order: shopOrderView(order, u) });
+    } finally { if (next === 'cancelled') paymentLocks.delete(lockKey); }
   }
   // ---- CuidaGo Entrega: motoqueiro + farmácias + transporte do cuidador ---
   if (method === 'GET' && pathname === '/api/delivery') {
@@ -6646,6 +6774,23 @@ async function handleApi(req, res, pathname, body) {
       if (scheduledAtMs < Date.now() - 15 * 60000) return sendErr(res, 400, 'Esse horário já passou. Escolha um horário que ainda vai chegar.');
       if (scheduledAtMs > Date.now() + 60 * 86400000) return sendErr(res, 400, 'Agende para no máximo 60 dias.');
     }
+    // Recheck SINCRONO (houve await de geocode): sem await ate o push.
+    if (kind === 'pharmacy') {
+      for (const it of items) {
+        const pr = (db.pharmacyProducts || []).find(x => x.id === it.productId && x.pharmacyId === pharmacy.id && x.active);
+        if (!pr) return sendErr(res, 404, 'Um produto não está mais nesta farmácia. Atualize a página.');
+        const avail = pharmacyStockAvailable(pr);
+        if (it.quantity > avail) return sendErr(res, 409, 'Estoque insuficiente de "' + pr.name + '": restam ' + avail + '.');
+      }
+    }
+    if (kind === 'caregiver_ride') {
+      if (!shiftOrder || shiftOrder.caregiverId !== u.id || !['accepted','arrived'].includes(shiftOrder.status)) {
+        return sendErr(res, 409, 'Aceite o plantão primeiro. O transporte para cuidador só é chamado para plantão aceito.');
+      }
+      const existingNow = (db.deliveryOrders || []).find(o => o.kind === 'caregiver_ride' && o.shiftOrderId === shiftOrder.id
+        && ['awaiting_payment','waiting_courier','courier_accepted','collected'].includes(o.status));
+      if (existingNow) return sendErr(res, 409, 'Já existe um transporte chamado para este plantão. Acompanhe em Transporte.');
+    }
     const total = round2(productSubtotal + deliveryFee);
     const orderId = nextId('delord');
     const credit = reserveAppCredit(u.id, total, { deliveryOrderId: orderId });
@@ -6676,7 +6821,7 @@ async function handleApi(req, res, pathname, body) {
       markDeliveryOrderPaid(order, 'credito');
     } else if (paymentMethod === 'wallet') {
       const w = walletSummary(u.id);
-      const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
+      const reserved = (db.withdrawRequests || []).filter(x => x.userId === u.id && ['pending','approved','processing'].includes(x.status)).reduce((a,x)=>a+x.amount,0);
       if (credit.chargeAmount > round2(w.available - reserved)) {
         restoreAppCredit(order, u.id, 'Crédito devolvido: carteira insuficiente');
         order.status = 'cancelled';
@@ -6778,9 +6923,23 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
     }
     if (action === 'cancel') {
+      const lockKey = 'delivery-cancel:' + order.id;
+      if (paymentLocks.has(lockKey)) return sendErr(res, 409, 'Cancelamento já em processamento. Aguarde.');
+      paymentLocks.add(lockKey);
+      try {
       const cancellable = ['awaiting_payment','expired_unpaid','paid_waiting_pharmacy','waiting_courier','courier_accepted','scheduled_paid'];
       if (!cancellable.includes(order.status)) {
         return sendErr(res, 409, 'Depois da coleta não dá para cancelar pelo app. Abra um chamado no suporte.');
+      }
+      // Best-effort: se pagou agora, o cancelamento segue como pago
+      // (estorno total abaixo). Falha no Asaas nao trava o cancelamento.
+      if (['awaiting_payment', 'expired_unpaid'].includes(order.status) && pagamentoReal()
+          && order.payment && order.payment.chargeId
+          && !['paid', 'credited', 'refunded'].includes(order.payment.status)) {
+        try { await refreshDeliveryPaymentStatus(order, true); } catch (e) { /* segue */ }
+        if (!cancellable.includes(order.status)) {
+          return sendErr(res, 409, 'Depois da coleta não dá para cancelar pelo app. Abra um chamado no suporte.');
+        }
       }
       const wasPaid = order.payment && order.payment.status === 'paid';
       if (wasPaid && order.payment.provider === 'carteira') {
@@ -6795,6 +6954,15 @@ async function handleApi(req, res, pathname, body) {
         try { await asaasRequest('POST', '/payments/' + order.extraPayment.chargeId + '/refund',
           { value: round2(order.extraPayment.chargeAmount != null ? order.extraPayment.chargeAmount : order.extraPayment.amount), description: 'CuidaGo Entrega: valor extra cancelado antes da coleta' }); }
         catch (e) { return sendErr(res, 502, 'Estorno do valor extra não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+      }
+      // Apaga cobrancas nao pagas (principal/extra) p/ nao confirmarem
+      // depois; se confirmar mesmo assim, vira credito (applyDeliveryExtra).
+      if (pagamentoReal() && !wasPaid && order.payment && order.payment.chargeId) {
+        try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch (e) { /* best-effort */ }
+      }
+      if (pagamentoReal() && order.extraPayment && order.extraPayment.chargeId
+          && !['paid', 'credited', 'refunded'].includes(order.extraPayment.status)) {
+        try { await asaasRequest('DELETE', '/payments/' + order.extraPayment.chargeId); } catch (e) { /* best-effort */ }
       }
       restoreAppCredit(order, order.familyId, 'Crédito devolvido: entrega cancelada');
       if (order.extraPayment) restoreAppCredit(order.extraPayment, order.familyId, 'Crédito devolvido: valor extra cancelado');
@@ -6814,6 +6982,7 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u),
         note: wasPaid ? 'Cancelado antes da coleta: estorno total solicitado.' : 'Pedido cancelado. Nada foi cobrado.' });
+      } finally { paymentLocks.delete(lockKey); }
     }
     if (action === 'ready' || action === 'own-out') {
       if (!isPharmacy && u.role !== 'manager') return sendErr(res, 403, 'Só a farmácia do pedido marca pronto.');
@@ -7385,6 +7554,15 @@ async function handleApi(req, res, pathname, body) {
     const medMade = materializeMedicationReminders(medClean.templates, order, u.id);
     if (medMade.error) return sendErr(res, 400, medMade.error);
     order.medicationReminders = medMade.reminders;
+    // Revalida voucher/cupom SINCRONAMENTE (houve await de geocode acima):
+    // sem await entre revalidar e consumir, o 2o pedido concorrente perde.
+    if (voucher && (voucher.status !== 'available' || voucher.familyId !== u.id
+        || (voucher.expiresAt && Date.now() > voucher.expiresAt))) {
+      return sendErr(res, 409, 'Este voucher acabou de ser usado ou venceu. Faça o pedido sem ele ou fale com a Gestora.');
+    }
+    if (coupon && findUsableCoupon(couponCode) !== coupon) {
+      return sendErr(res, 409, 'Este cupom acabou de esgotar ou vencer. Faça o pedido sem ele ou confira o código.');
+    }
     db.orders.push(order);
     if (coupon) coupon.usedCount = (coupon.usedCount || 0) + 1;
     if (voucher) { voucher.status = 'used'; voucher.usedOrderId = order.id; voucher.usedAt = Date.now(); }
