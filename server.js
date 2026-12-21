@@ -4481,7 +4481,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
 // Páginas públicas de SEO (Google orgânico): URL limpa -> arquivo .html em public/
-const SEO_PAGES = new Set(['cuidador-de-idosos-contagem', 'cuidador-de-idosos-belo-horizonte', 'cuidador-de-idosos-betim', 'acompanhante-hospitalar', 'cuidador-de-idosos-ibirite', 'cuidador-de-idosos-ribeirao-das-neves', 'cuidador-de-idosos-nova-lima']);
+const SEO_PAGES = new Set(['cuidador-de-idosos-contagem', 'cuidador-de-idosos-belo-horizonte', 'cuidador-de-idosos-betim', 'acompanhante-hospitalar', 'cuidador-de-idosos-ibirite', 'cuidador-de-idosos-ribeirao-das-neves', 'cuidador-de-idosos-nova-lima', 'cuidador-de-idosos-sabara', 'cuidador-de-idosos-santa-luzia', 'cuidador-de-idosos-vespasiano', 'cuidador-de-idosos-lagoa-santa']);
 
 // Arquivos do app em memória + gzip + ETag: abertura repetida não relê disco
 // nem rebaixa app.js/style.css (versão na URL = cache imutável no celular).
