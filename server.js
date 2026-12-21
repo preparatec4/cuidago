@@ -4478,7 +4478,10 @@ const MIME = {
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
   '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4',
   '.apk': 'application/vnd.android.package-archive',
+  '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
+// Páginas públicas de SEO (Google orgânico): URL limpa -> arquivo .html em public/
+const SEO_PAGES = new Set(['cuidador-de-idosos-contagem', 'cuidador-de-idosos-belo-horizonte', 'cuidador-de-idosos-betim', 'acompanhante-hospitalar']);
 
 // Arquivos do app em memória + gzip + ETag: abertura repetida não relê disco
 // nem rebaixa app.js/style.css (versão na URL = cache imutável no celular).
@@ -4499,7 +4502,8 @@ function staticEntry(file) {
 }
 function serveStatic(req, res, pathname, search) {
   const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  let rel = cleanPath === '/' ? 'index.html' : cleanPath.toLowerCase() === '/baixar' ? 'baixar.html' : decodeURIComponent(cleanPath).replace(/^\/+/, '');
+  const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodeURIComponent(cleanPath).replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
