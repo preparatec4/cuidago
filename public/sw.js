@@ -6,12 +6,12 @@
 // Cache da casca do app (abertura rápida, Bruno 2026-12-15): index/app/style
 // versionados abrem do aparelho na hora e atualizam atrás. API nunca entra
 // no cache (pedido/pagamento/SOS sempre frescos do servidor).
-const SHELL_CACHE = 'cuidago-shell-20261220-revisao-1';
+const SHELL_CACHE = 'cuidago-shell-20261221-revisao-1';
 const SHELL_URLS = [
   '/',
   '/index.html',
-  '/app.js?v=20261220-revisao-1',
-  '/style.css?v=20261220-revisao-1',
+  '/app.js?v=20261221-revisao-1',
+  '/style.css?v=20261221-revisao-1',
   '/manifest.webmanifest',
   '/icon-192.png',
   '/icon-512.png',
@@ -30,7 +30,10 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
-  const isShell = req.mode === 'navigate' || SHELL_URLS.includes(url.pathname + url.search) || SHELL_URLS.includes(url.pathname);
+  // So a home do app e shell: /baixar e paginas SEO nunca sobrescrevem o
+  // cache de '/' (offline abriria a pagina de baixar em vez do app).
+  const isAppHome = url.pathname === '/' || url.pathname === '/index.html';
+  const isShell = (req.mode === 'navigate' && isAppHome) || SHELL_URLS.includes(url.pathname + url.search) || SHELL_URLS.includes(url.pathname);
   if (!isShell) return;
   e.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);

@@ -518,7 +518,7 @@ function captureDeliveryDraft(){
   A.deliveryDraft = A.deliveryDraft || {};
   const cleared = A._draftCleared || {};
   document.querySelectorAll('input[id],textarea[id],select[id]').forEach(el=>{
-    const m = el.id.match(/^(person|errand|pharm)-/);
+    const m = el.id.match(/^(person|errand|pharm|elderly)-/);
     if (m && !cleared[m[1]]) A.deliveryDraft[el.id] = el.value;
   });
   A._draftCleared = {};
@@ -1724,6 +1724,7 @@ function deliveryOrderHtml(o, viewerRole){
       if (!['caregiver_ride','elderly_ride','person_ride'].includes(o.kind)) h += `<label>Foto da coleta (encomenda na sua mão)</label><input type="file" accept="image/*" id="col-photo-${o.id}">`;
       h += `<button class="btn btn-green" onclick="A.collectDelivery('${o.id}')">${o.kind==='caregiver_ride'?'✅ Cuidador embarcou':o.kind==='elderly_ride'?'✅ Idoso embarcou':o.kind==='person_ride'?'✅ Passageiro embarcou':'📦 Coletei a encomenda'}</button>`;
     }
+    h += `<button class="btn btn-ghost btn-sm" onclick="A.withdrawDelivery('${o.id}')">Não poderei ir — desistir e chamar outro</button>`;
   }
   if (viewerRole==='courier' && o.status==='collected') {
     if (!['caregiver_ride','elderly_ride','person_ride'].includes(o.kind)) h += `<label>Foto da entrega</label><input type="file" accept="image/*" id="del-photo-${o.id}">
@@ -1829,7 +1830,9 @@ function viewDeliveryFamily(opts){
     </div>
     <h3>Endereço de entrega</h3>${deliveryAddressFields('pharm-drop', saved)}
     <label>Observação (opcional)</label><input id="pharm-note" placeholder="Ex.: tocar interfone">
-    <p class="small muted">Entrega CuidaGo: taxa calculada pela distância, separada do produto. Entrega da loja: sem taxa de entrega do CuidaGo.</p>${creditNoteHtml()}
+    <p class="small muted">Entrega CuidaGo: taxa calculada pela distância, separada do produto. Entrega da loja: sem taxa de entrega do CuidaGo.</p>
+    <button class="btn btn-blue btn-sm" onclick="A.quotePharmacy(${subtotal})">Ver taxa de entrega e total</button>
+    ${A.pharmQuote&&A.pharmQuote.fulfillment===A.pharmFulfillment?`<div class="kv"><span>Taxa de entrega</span><b>${BRL(A.pharmQuote.deliveryFee)}</b></div><div class="kv"><span>Total (produtos + entrega)</span><b>${BRL(subtotal+A.pharmQuote.deliveryFee)}</b></div><p class="small muted">${esc(A.pharmQuote.note||'')}</p>`:''}${creditNoteHtml()}
     <div class="seg"><button class="${A.deliveryMethod==='pix'?'on':''}" onclick="A.deliveryMethod='pix';render()">Pix</button>
     <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
     <button class="btn btn-green" onclick="A.pharmacyCheckout()">Pagar antes e fechar pedido</button></div>`;
@@ -2053,6 +2056,12 @@ A.pharmQty = function(pharmacyId, productId, delta){
   A.pharmCart[productId] = Math.min(avail, Math.max(0,(Math.round(Number(A.pharmCart[productId])||0)+delta)));
   if (!A.pharmCart[productId]) delete A.pharmCart[productId];
   render();
+};
+A.quotePharmacy = async function(subtotal){
+  const dropoffAddress = readAddressFields('pharm-drop');
+  if (!dropoffAddress.street || !dropoffAddress.city) { A.err='Informe rua e cidade de entrega para ver a taxa.'; render(); return; }
+  try { A.pharmQuote = await api('POST','/delivery/pharmacy-quote',{pharmacyId:A.pharmId, fulfillment:A.pharmFulfillment, dropoffAddress}); A.err=''; render(); }
+  catch(e){ A.err=e.message; render(); }
 };
 A.pharmacyCheckout = async function(){
   const items = Object.keys(A.pharmCart||{}).map(id=>({productId:id, quantity:Math.round(Number(A.pharmCart[id])||0)})).filter(x=>x.quantity>0);
@@ -3732,6 +3741,18 @@ A.refuseOrder = async function(id){
   try { await api('POST','/orders/'+id+'/refuse'); A.alertedOrderIds.delete(id); A.orders = A.orders.filter(o=>o.id!==id); maybeAlert(); render(); }
   catch(e){ A.err = e.message; render(); }
 };
+A.withdrawOrder = async function(id){
+  const reason = prompt('Motivo da desistência (a Gestora vai avaliar). O chamado reabre na hora para outro profissional:');
+  if (!reason) return;
+  try { const r = await api('POST','/orders/'+id+'/withdraw',{reason}); A.msg = r.note; A.mine = await api('GET','/orders/mine'); A.screen='app'; render(); }
+  catch(e){ A.err = e.message; render(); }
+};
+A.withdrawDelivery = async function(id){
+  const reason = prompt('Motivo da desistência (a Gestora vai avaliar). A corrida reabre na hora para outro motoqueiro/motorista:');
+  if (!reason) return;
+  try { const r = await api('POST','/delivery/orders/'+id+'/courier-withdraw',{reason}); A.msg = r.note; await reloadDelivery(); render(); }
+  catch(e){ A.err = e.message; render(); }
+};
 function viewCaregiverAgenda(){
   const upcoming = A.mine.filter(o=>['accepted','arrived','in_progress'].includes(o.status));
   const done = A.mine.filter(o=>o.status==='completed');
@@ -4346,7 +4367,7 @@ function viewOrderDetail(){
   }
   // caregiver actions
   if (isCaregiver && active && isCleaning(o)) {
-    if (o.status==='accepted') h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço — sua posição é compartilhada com o cliente no mapa. Chegada e início só no local ou a até 300 m (GPS).</p>${caregiverRideHtml(o)}<button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button></div>`;
+    if (o.status==='accepted') h += `<div class="card"><h3>🚗 A caminho</h3><p class="muted small">Vá até o endereço — sua posição é compartilhada com o cliente no mapa. Chegada e início só no local ou a até 300 m (GPS).</p>${caregiverRideHtml(o)}<button class="btn btn-blue" onclick="A.arriveOrder('${o.id}')">Cheguei no local</button><button class="btn btn-ghost btn-sm" onclick="A.withdrawOrder('${o.id}')">Não poderei ir — desistir e chamar outro</button></div>`;
     if (o.status==='arrived') h += `<div class="card"><h3>▶️ Iniciar faxina</h3><p class="muted small">A faxina só inicia no local ou a até 300 m (GPS).</p><button class="btn btn-blue" onclick="A.startShift('${o.id}')">Iniciar faxina</button><button class="btn btn-ghost" onclick="A.recheckGps('${o.id}')">📍 Reverificar GPS</button></div>`;
     if (o.status==='in_progress') h += `<div class="card"><h3>⏹️ Encerrar faxina</h3><p class="muted small">Terminou a limpeza? Encerre aqui — o pagamento cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p><button type="button" class="btn btn-red" onclick="A.endShift('${o.id}', '')">Encerrar faxina</button></div>`;
     h += `<button class="btn btn-ghost" onclick="A.openChat('${o.id}')">💬 Conversar com o cliente</button>`;
@@ -5686,7 +5707,7 @@ function viewManagerRadar(){
     const insta=String(l.instagram||'').replace(/^@/,'');
     const threads=String(l.threads||'').replace(/^@/,'');
     const sent=['enviado','respondeu'].includes(l.status);
-    const fbPost=String(l.sourceUrl||'').includes('facebook.com')?l.sourceUrl:'';
+    const fbPost=/^https:\/\/(www\.|m\.)?facebook\.com\//.test(String(l.sourceUrl||''))?l.sourceUrl:'';
     const channel=digits?'WhatsApp':insta?'Instagram':threads?'Threads':l.email?'e-mail':fbPost?'post no Facebook (comentar ou chamar no Messenger)':'contato do card';
     const howTo=sent?'':!approved?`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> 1) toque <b>✅ Aprovar para enviar</b> aqui embaixo; 2) toque <b>📋 Copiar mensagem</b>; 3) abra o <b>${channel}</b> e cole a mensagem. Sem aprovar, o botão de contato não aparece.</p>`
       :`<p class="small" style="background:#eef4ff;border-radius:10px;padding:9px"><b>Para chamar:</b> toque <b>📋 Copiar mensagem</b>, abra o <b>${channel}</b> e cole a mensagem.${fbPost&&!digits&&!insta&&!threads&&!l.email?' Este lead não tem telefone público: o caminho é o post dela no Facebook.':''} Se o WhatsApp não abrir, exclua o lead no botão 🗑️.</p>`;
@@ -5895,9 +5916,10 @@ function docThumbHtml(label, dataUrl, openCall, missingText){
 function verificationPillsHtml(u){
   const v=u.documentVerification||{}; const labels={certificate:'certificado',background:'atestado',identity:'RG/CNH',cnh:'CNH',cnpj:'CNPJ'};
   const pills=[];
-  if(u.identityVerification&&u.identityVerification.status==='live-camera') pills.push('<span class="pill green">📸 rosto ao vivo</span>');
+  if(u.identityVerification&&u.identityVerification.status==='live-camera'&&u.identityVerification.needsVisualReview) pills.push('<span class="pill amber">📸 rosto ao vivo — conferir foto</span>');
+  else if(u.identityVerification&&u.identityVerification.status==='live-camera') pills.push('<span class="pill green">📸 rosto ao vivo</span>');
   else if(u.photo) pills.push('<span class="pill amber">foto antiga/sem prova ao vivo</span>');
-  Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push('<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
+  Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push(v[k].needsVisualReview?'<span class="pill amber">📄 '+labels[k]+' em PDF — conferir</span>':'<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
   return pills.length?'<div class="person-status">'+pills.join(' ')+'</div>':'';
 }
 function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }

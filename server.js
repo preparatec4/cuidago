@@ -324,9 +324,15 @@ function prepareSexPreferenceDispatch(order) {
   }
   const wantedOnline = eligibleCaregiversForOrder(order)
     .filter(u => normalizeSex(u.sex) === order.caregiverSexPreference);
-  if (!wantedOnline.length) return releaseSexFallback(order, 'none_online', false);
+  const win = orderPlannedWindow(order);
+  const farAhead = win.startsAt - Date.now() > 6 * 3600000;
+  if (!wantedOnline.length && !farAhead) return releaseSexFallback(order, 'none_online', false);
   order.sexPreferenceStatus = 'waiting';
-  order.sexPreferenceUntil = Date.now() + SEX_PREFERENCE_WAIT_MS;
+  // Agendado p/ depois (Natal): preferencia vale ate 6h antes do inicio,
+  // mesmo se ninguem do sexo escolhido esta online agora. Imediato: 10 min.
+  order.sexPreferenceUntil = farAhead
+    ? Math.max(Date.now() + SEX_PREFERENCE_WAIT_MS, win.startsAt - 6 * 3600000)
+    : Date.now() + SEX_PREFERENCE_WAIT_MS;
   order.sexFallbackReason = null; order.sexFallbackAt = null;
   return false;
 }
@@ -345,6 +351,8 @@ function processSexFallbacks(now) {
     if (order.sexPreferenceStatus !== 'waiting') continue;
     const wanted = eligibleCaregiversForOrder(order)
       .filter(u => normalizeSex(u.sex) === order.caregiverSexPreference);
+    const farAhead = orderPlannedWindow(order).startsAt - at > 6 * 3600000;
+    if (!wanted.length && farAhead) continue;
     if (!wanted.length) {
       const anyWantedOnline = db.users.some(u => u.role === 'caregiver' && u.online
         && normalizeSex(u.sex) === order.caregiverSexPreference && caregiverCanWork(u));
@@ -606,6 +614,73 @@ function syncAsaasPayment(payment, pay, event, trustedEvent) {
   }
   return 'pending';
 }
+// Troca de cobranca (Pix<->cartao, nova tentativa): NUNCA apagar/substituir
+// sem reconsultar a antiga no Asaas. Se ja foi paga, quem chama libera o
+// pedido com ela; se a reconsulta falhar, aborta (409) em vez de gerar uma
+// segunda cobranca pagavel. Cobranca substituida fica registrada p/ o
+// webhook creditar pagamento duplicado/tardio em vez de sumir.
+function rememberPreviousCharge(payment, chargeId) {
+  if (!payment || !chargeId || payment.chargeId === chargeId) return;
+  payment.previousChargeIds = [...new Set([...(payment.previousChargeIds || []), chargeId])].slice(-10);
+}
+async function guardChargeReplacement(payment) {
+  if (!pagamentoReal() || !payment || !payment.chargeId) return { ok: true };
+  let pay;
+  try { pay = await asaasRequest('GET', '/payments/' + encodeURIComponent(payment.chargeId)); }
+  catch (e) {
+    if (e && e.asaasStatus === 404) return { ok: true, gone: true };
+    throw Object.assign(new Error('Não consegui conferir a cobrança atual no Asaas agora. Toque em “Já paguei — conferir” antes de trocar o meio de pagamento, para não pagar duas vezes.'), { statusCode: 409 });
+  }
+  const state = syncAsaasPayment(payment, pay);
+  if (state === 'confirmed') return { confirmed: true, pay };
+  try { await asaasRequest('DELETE', '/payments/' + encodeURIComponent(payment.chargeId)); }
+  catch (e) {
+    throw Object.assign(new Error('A cobrança atual ainda está ativa no Asaas e não pôde ser cancelada para trocar o meio. Toque em “Já paguei — conferir” antes de pagar de novo.'), { statusCode: 409 });
+  }
+  return { ok: true, deleted: true };
+}
+// Pagamento confirmado de cobranca duplicada/substituida: vira credito no
+// app uma unica vez por chargeId (nunca some, nunca credita duas vezes).
+function creditDuplicateCharge(record, userId, pay, note) {
+  if (!record || !pay || !pay.id || !(Number(pay.value) > 0)) return false;
+  record.duplicateCredits = record.duplicateCredits || {};
+  if (record.duplicateCredits[pay.id]) return false;
+  record.duplicateCredits[pay.id] = { amount: round2(pay.value), at: Date.now() };
+  addFamilyCredit(userId, round2(pay.value), record.id, note || 'Pagamento duplicado devolvido como crédito');
+  return true;
+}
+function extraBlocking(order) {
+  const e = order && order.extraPayment;
+  // So o extra PENDENTE trava a corrida original; recusado/vencido/expirado
+  // nao trava (a corrida vale pelo preco ja pago) e expira em 30 min.
+  return !!(e && !e.appliedAt && e.status === 'pending');
+}
+function allDeliveryExtras(order) {
+  return [...(order.extraPayments || []), ...(order.extraPayment ? [order.extraPayment] : [])];
+}
+// Antes de gerar um extra novo: o anterior aplicado/pago vai p/ o historico
+// (cancelamento estorna TODOS); recusado/vencido/expirado devolve o credito
+// abatido e apaga a cobranca. Se na verdade ja foi pago, aplica e aborta.
+async function prepareReplaceDeliveryExtra(order) {
+  const e = order.extraPayment;
+  if (!e) return;
+  if (e.appliedAt || e.status === 'paid') {
+    order.extraPayments = [...(order.extraPayments || []), e];
+    order.extraPayment = null;
+    return;
+  }
+  if (['pending'].includes(e.status)) return; // chamador bloqueia com 409
+  if (pagamentoReal() && e.chargeId && ['declined','overdue','expired'].includes(e.status)) {
+    const g = await guardChargeReplacement(e);
+    if (g.confirmed) {
+      applyDeliveryExtra(order, e);
+      throw Object.assign(new Error('O valor extra anterior já estava pago e foi aplicado. Confira a corrida antes de gerar outro.'), { statusCode: 409 });
+    }
+  }
+  restoreAppCredit(e, order.familyId, 'Crédito devolvido: valor extra substituído');
+  order.extraPayments = [...(order.extraPayments || []), e];
+  order.extraPayment = null;
+}
 function notifyCardDeclined(userIds, order) {
   const ids = [...new Set((userIds || []).filter(Boolean))];
   if (!ids.length) return;
@@ -756,16 +831,22 @@ function primeStatusView(u) {
       pixQrError: p.payment.pixQrError || null, declineReason: p.payment.declineReason || null,
       asaasStatus: p.payment.asaasStatus || null } : null };
 }
-function activatePrimePaid(u) {
+function activatePrimePaid(u, paidChargeId) {
   const p = u.prime || (u.prime = {});
-  const chargeId = p.payment && p.payment.chargeId;
-  if (chargeId && p.lastPaidChargeId === chargeId) { p.payment.status = 'paid'; return p.paidUntil; }
-  if (chargeId) p.lastPaidChargeId = chargeId;
+  // Ativa pela cobranca EFETIVAMENTE paga: pagar duas cobrancas soma dois
+  // periodos; a mesma cobranca nunca soma duas vezes.
+  const chargeId = paidChargeId || (p.payment && p.payment.chargeId);
+  p.paidChargeIds = p.paidChargeIds || (p.lastPaidChargeId ? [p.lastPaidChargeId] : []);
+  if (chargeId && p.paidChargeIds.includes(chargeId)) {
+    if (p.payment && p.payment.chargeId === chargeId) p.payment.status = 'paid';
+    return p.paidUntil;
+  }
+  if (chargeId) { p.paidChargeIds.push(chargeId); p.lastPaidChargeId = chargeId; }
   const now = Date.now();
   const base = Math.max(now, p.paidUntil || 0, (!p.cancelledAt && p.trialEndsAt) || 0);
   p.paidUntil = base + 30 * 86400000;
   p.active = true; p.paid = true; p.lastPaidAt = now; p.cancelledAt = null;
-  if (p.payment) { p.payment.status = 'paid'; p.payment.paidAt = now; }
+  if (p.payment && (!chargeId || p.payment.chargeId === chargeId)) { p.payment.status = 'paid'; p.payment.paidAt = now; }
   return p.paidUntil;
 }
 function cardContext(kind, id, tipId, user) {
@@ -822,7 +903,7 @@ function cardContext(kind, id, tipId, user) {
       get method() { return tip.method; }, set method(v) { tip.method = v; },
       description: 'CuidaGo — gorjeta de agradecimento (100% do cuidador)', externalReference: 'tip:' + tip.id,
       payable: ['pending','declined','overdue'].includes(tip.status),
-      onPaid: async () => { tip.status = 'paid'; tip.paidAt = Date.now(); await creditTipIfPaid(tip); },
+      onPaid: async () => { tip.status = 'paid'; tip.paidAt = Date.now(); tip.paidChargeId = tip.chargeId || tip.paidChargeId || null; await creditTipIfPaid(tip); },
       view: () => orderView(order, user) };
   }
   if (kind === 'prime') {
@@ -908,7 +989,12 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
       if (ctx.method === 'card' && ctx.payment.cardAttemptAt && !['declined','overdue','refunded'].includes(state)) {
         throw Object.assign(new Error('Este cartão já foi enviado e ainda está em processamento/análise. Toque em “Já paguei — conferir” antes de tentar de novo para não cobrar duas vezes.'), { statusCode: 409 });
       }
-    } catch (e) { if (e && e.statusCode === 409) throw e; /* segue para tentativa; payWithCreditCard também protege cobrança paga */ }
+    } catch (e) {
+      if (e && e.statusCode === 409) throw e;
+      if (!(e && e.asaasStatus === 404)) {
+        throw Object.assign(new Error('Não consegui conferir a cobrança atual no Asaas agora. Toque em “Já paguei — conferir” antes de tentar pagar de novo, para não cobrar duas vezes.'), { statusCode: 409 });
+      }
+    }
   }
   if (!pagamentoReal()) {
     if (!pagamentoSimuladoPermitido()) throw Object.assign(new Error('Pagamento indisponível no momento. Fale com a Prepara Téc.'), { statusCode: 503 });
@@ -987,7 +1073,8 @@ async function processCardCheckout(ctx, user, body, remoteIp) {
   if (ctx.order) { ctx.order.paymentError = null; ctx.order.pixUnavailable = false; }
   const state = syncAsaasPayment(ctx.payment, charge);
   if (oldChargeId && charge.id && oldChargeId !== charge.id) {
-    try { await asaasRequest('DELETE', '/payments/' + oldChargeId); } catch { /* cobrança antiga não paga expira */ }
+    rememberPreviousCharge(ctx.payment, oldChargeId);
+    try { await asaasRequest('DELETE', '/payments/' + oldChargeId); } catch { /* se ja paga, webhook credita a duplicada */ }
   }
   if (!savedCard && charge && (charge.creditCardToken || (charge.creditCard && charge.creditCard.creditCardToken))) {
     try { savedCard = await tokenizeAndSaveCard(user, parsed, customer, remoteIp, charge); } catch {}
@@ -1341,7 +1428,7 @@ function leadIdentityKeys(lead) {
   if (norm(l.email)) keys.push('email:' + norm(l.email));
   if (norm(l.instagram).replace(/^@/, '')) keys.push('instagram:' + norm(l.instagram).replace(/^@/, ''));
   if (norm(l.threads).replace(/^@/, '')) keys.push('threads:' + norm(l.threads).replace(/^@/, ''));
-  if (norm(l.name)) keys.push('name:' + norm(l.name));
+  if (norm(l.name)) keys.push('name:' + norm(l.name) + '|' + norm(l.city) + '|' + norm(l.neighborhood));
   if (norm(l.sourceUrl)) keys.push('source:' + norm(l.sourceUrl));
   return keys;
 }
@@ -2133,16 +2220,24 @@ function imageDimensions(file){
   }catch(e){}
   return null;
 }
+let docToolRunning = 0; const docToolQueue = [];
 function runDocumentTool(bin,args,input,timeoutMs){
+  // Fila global: no maximo 2 ferramentas de documento ao mesmo tempo,
+  // p/ dezenas de cadastros simultaneos nao derrubarem a instancia.
+  if (docToolRunning >= 2) return new Promise((resolve,reject)=>docToolQueue.push(()=>runDocumentTool(bin,args,input,timeoutMs).then(resolve,reject)));
+  docToolRunning++;
   return new Promise((resolve,reject)=>{
+    const release=()=>{ docToolRunning--; const next=docToolQueue.shift(); if(next) next(); };
+    const doneOk=(v)=>{ release(); resolve(v); };
+    const doneErr=(e)=>{ release(); reject(e); };
     const child=spawn(bin,args,{env:{...process.env,OMP_THREAD_LIMIT:'1'}});
     const out=[],err=[]; let size=0,done=false;
-    const timer=setTimeout(()=>{ if(!done){done=true;child.kill('SIGKILL');reject(new Error('timeout')); } },timeoutMs||30000);
+    const timer=setTimeout(()=>{ if(!done){done=true;child.kill('SIGKILL');doneErr(new Error('timeout')); } },timeoutMs||30000);
     child.stdout.on('data',c=>{size+=c.length;if(size<=8*1024*1024)out.push(c);});
     child.stderr.on('data',c=>{if(Buffer.concat(err).length<8192)err.push(c);});
-    child.on('error',e=>{if(!done){done=true;clearTimeout(timer);reject(e);}});
+    child.on('error',e=>{if(!done){done=true;clearTimeout(timer);doneErr(e);}});
     child.on('close',code=>{if(done)return;done=true;clearTimeout(timer);
-      if(code===0) resolve(Buffer.concat(out)); else reject(new Error(Buffer.concat(err).toString().slice(0,300)||('exit '+code)));});
+      if(code===0) doneOk(Buffer.concat(out)); else doneErr(new Error(Buffer.concat(err).toString().slice(0,300)||('exit '+code)));});
     child.stdin.end(input);
   });
 }
@@ -2158,16 +2253,37 @@ async function extractDocumentText(file){
   try{ text=(await runDocumentTool(textBin,['-layout','-f','1','-l','2','-','-'],file.buffer,20000)).toString('utf8'); }catch(e){}
   if(normalizeDocText(text).length>=80) return text;
   const ppmBin=process.env.CUIDAGO_PDFTOPPM_BIN||'pdftoppm';
-  const png=await runDocumentTool(ppmBin,['-png','-r','200','-f','1','-l','1','-singlefile','-','-'],file.buffer,30000);
+  const png=await runDocumentTool(ppmBin,['-png','-r','200','-scale-to','2000','-f','1','-l','1','-singlefile','-','-'],file.buffer,30000);
   return ocrImageBuffer(png);
 }
 function documentHashInUse(hash,exceptUserId){
   if(!db||!hash) return false;
-  const same=(dataUrl)=>{ const f=parseDataUrlFile(dataUrl,true); return !!(f&&f.sha256===hash); };
-  return (db.users||[]).some(u=>u.id!==exceptUserId&&!u.deletedAt&&(
-    same(u.photo)||same(u.certPhoto)||same(u.cnhPhoto)||
-    (u.backgroundCheck&&same(u.backgroundCheck.dataUrl))||
-    (u.documents||[]).some(d=>same(d.dataUrl))));
+  // Compara pelos sha256 ja guardados nos metadados; arquivo sem metadado
+  // e calculado uma vez e o hash fica guardado no usuario (nunca decodifica
+  // todas as fotos de todos a cada cadastro).
+  const stored=(u)=>{
+    const hashes=new Set();
+    if(u.identityVerification&&u.identityVerification.sha256) hashes.add(u.identityVerification.sha256);
+    for(const k of Object.keys(u.documentVerification||{})){ const m=u.documentVerification[k]; if(m&&m.sha256) hashes.add(m.sha256); }
+    if(u.backgroundCheck&&u.backgroundCheck.verification&&u.backgroundCheck.verification.sha256) hashes.add(u.backgroundCheck.verification.sha256);
+    for(const d of (u.documents||[])){ if(d.verification&&d.verification.sha256) hashes.add(d.verification.sha256); }
+    for(const h of (u.documentHashes||[])) hashes.add(h);
+    return hashes;
+  };
+  for(const u of (db.users||[])){
+    if(u.id===exceptUserId||u.deletedAt) continue;
+    if(stored(u).has(hash)) return true;
+    const files=[u.photo,u.certPhoto,u.cnhPhoto,u.backgroundCheck&&u.backgroundCheck.dataUrl,
+      ...(u.documents||[]).map(d=>d.dataUrl)].filter(Boolean);
+    const known=stored(u);
+    if(files.length>known.size){
+      const computed=new Set(known);
+      for(const dataUrl of files){ const f=parseDataUrlFile(dataUrl,true); if(f) computed.add(f.sha256); }
+      u.documentHashes=[...computed];
+      if(computed.has(hash)) return true;
+    }
+  }
+  return false;
 }
 const DOCUMENT_LABELS={background:'atestado de bons antecedentes',certificate:'certificado de cuidador(a)',identity:'RG ou CNH',cnh:'CNH',cnpj:'comprovante/cartão do CNPJ ou alvará'};
 async function validateRegistrationDocument(kind,dataUrl,ctx){
@@ -2218,7 +2334,7 @@ async function validateRegistrationDocument(kind,dataUrl,ctx){
       :'O CNPJ desse documento não confere com o CNPJ digitado. Confira o número e envie o documento da própria loja.';
   }
   if(!ok) return {ok:false,error:reason};
-  return {ok:true,file,meta:{status:'verified',method:file.mime==='application/pdf'?'pdf-texto-ou-ocr':'ocr-foto',checkedAt:Date.now(),sha256:file.sha256,nameMatched:!!nameOk,numberMatched:!!(cpfOk||(ctx&&ctx.cnpj&&docNumberMatches(raw,ctx.cnpj))||(ctx&&ctx.cnh&&docNumberMatches(raw,ctx.cnh)))}};
+  return {ok:true,file,meta:{status:'verified',method:file.mime==='application/pdf'?'pdf-texto-ou-ocr':'ocr-foto',checkedAt:Date.now(),sha256:file.sha256,nameMatched:!!nameOk,numberMatched:!!(cpfOk||(ctx&&ctx.cnpj&&docNumberMatches(raw,ctx.cnpj))||(ctx&&ctx.cnh&&docNumberMatches(raw,ctx.cnh))),needsVisualReview:file.mime==='application/pdf'}};
 }
 function validateLiveSelfie(photo,proof,exceptUserId){
   const file=parseDataUrlFile(photo,false);
@@ -2234,7 +2350,7 @@ function validateLiveSelfie(photo,proof,exceptUserId){
   if(!capturedAt||capturedAt<session.createdAt-5000||capturedAt>Date.now()+60000) return {ok:false,error:'A foto do rosto precisa ser tirada agora pela câmera. Capture de novo.'};
   if(proof.faceDetected===false) return {ok:false,error:'Não reconheci um rosto na câmera. Fique de frente, com boa luz, e tire de novo.'};
   if(documentHashInUse(file.sha256,exceptUserId)) return {ok:false,error:'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.'};
-  return {ok:true,file,nonce,meta:{status:'live-camera',method:proof.faceDetected?'camera-ao-vivo-rosto-detectado':'camera-ao-vivo',checkedAt:Date.now(),capturedAt,sha256:file.sha256}};
+  return {ok:true,file,nonce,meta:{status:'live-camera',method:proof.faceDetected?'camera-ao-vivo-rosto-detectado':'camera-ao-vivo',checkedAt:Date.now(),capturedAt,sha256:file.sha256,faceDetected:proof.faceDetected===true,needsVisualReview:proof.faceDetected!==true}};
 }
 function consumeLiveSelfie(check){ const s=identityCaptureSessions.get(check&&check.nonce); if(s) s.usedAt=Date.now(); }
 
@@ -2560,7 +2676,7 @@ function preferredCaregiverName(order) {
 const PREFERRED_RELEASE_TEXT = {
   busy: 'já está em outro plantão neste horário',
   refused: 'não pôde aceitar este plantão',
-  timeout: 'não respondeu em 30 minutos',
+  timeout: 'não respondeu a tempo',
   unavailable: 'não está disponível agora',
 };
 function releasePreferredOrder(order, reason, dispatch) {
@@ -2588,11 +2704,16 @@ function preparePreferredDispatch(order) {
   if (cg && cg.name) order.preferredCaregiverName = cg.name;
   if ((order.refusedBy || []).includes(order.preferredCaregiverId)) return releasePreferredOrder(order, 'refused', false);
   if (!cg || cg.role !== 'caregiver' || cg.deletedAt || isBlocked(cg)) return releasePreferredOrder(order, 'unavailable', false);
+  if (!matchesService(cg, order) || !caregiverCanWork(cg)) return releasePreferredOrder(order, 'unavailable', false);
   if (caregiverShiftConflict(cg.id, order)) return releasePreferredOrder(order, 'busy', false);
   order.preferredStatus = 'waiting';
   order.preferredReleasedAt = null;
   order.preferredReleaseReason = null;
-  order.preferredUntil = Date.now() + 30 * 60000;
+  // Agendamento antecipado (ex.: paga hoje p/ Natal): favorito tem ate 12h
+  // antes do inicio p/ aceitar; pedido imediato continua 30 min.
+  const win = orderPlannedWindow(order);
+  order.preferredUntil = Math.max(Date.now() + 30 * 60000, Math.min(win.startsAt - 12 * 3600000, win.startsAt - 30 * 60000));
+  if (win.startsAt - Date.now() <= 12 * 3600000) order.preferredUntil = Date.now() + 30 * 60000;
   return false;
 }
 function processPreferredReleases(now) {
@@ -2604,7 +2725,7 @@ function processPreferredReleases(now) {
     const cg = findUserById(order.preferredCaregiverId);
     let reason = null;
     if ((order.refusedBy || []).includes(order.preferredCaregiverId)) reason = 'refused';
-    else if (!cg || cg.deletedAt || isBlocked(cg)) reason = 'unavailable';
+    else if (!cg || cg.deletedAt || isBlocked(cg) || !matchesService(cg, order) || !caregiverCanWork(cg)) reason = 'unavailable';
     else if (caregiverShiftConflict(cg.id, order)) reason = 'busy';
     else if (order.preferredUntil && at >= order.preferredUntil) reason = 'timeout';
     if (reason && releasePreferredOrder(order, reason, true)) changed = true;
@@ -2740,6 +2861,54 @@ function processOrderAutomations() {
           db.messages.push({ id: nextId('m'), orderId: o.id, toUserId: id, fromUserId: 'manager', fromRole: 'manager', text, kind: 'overrun_alert', createdAt: Date.now() });
         }
         sendPushToUsers([o.familyId, ...managerIds()], { title: '⚠️ ' + rotulo + ' além do horário', body: text, tag: 'overrun-' + o.id, url: '/?abrir=pedido:' + o.id, kind: 'overrun_alert', orderId: o.id }, { urgency: 'high', ttl: 86400 });
+      }
+    } catch (e) { /* alerta nunca quebra a automacao */ }
+  }
+  // Extra nao pago expira em 30 min: devolve credito abatido, apaga a
+  // cobranca e destrava a corrida original (bonus/troca/espera).
+  for (const o of (db.deliveryOrders || [])) {
+    const e = o.extraPayment;
+    if (e && !e.appliedAt && ['pending','declined','overdue'].includes(e.status)
+        && Date.now() > (e.expiresAt || (e.createdAt || 0) + 30 * 60000)) {
+      e.status = 'expired'; e.expiredAt = Date.now();
+      restoreAppCredit(e, o.familyId, 'Crédito devolvido: valor extra não pago');
+      if (pagamentoReal() && e.chargeId) asaasRequest('DELETE', '/payments/' + e.chargeId).catch(() => {});
+      o.history = o.history || [];
+      o.history.push({ status: o.status, at: Date.now(), note: 'Valor extra não pago expirou; corrida segue pelo valor já pago.' });
+      changed = true;
+      if (o.status === 'waiting_courier' && !o.courierId) pushDeliveryToCouriers(o);
+    }
+  }
+  // Gorjeta nao paga expira em 24h: credito abatido volta p/ familia.
+  for (const t of (db.tips || [])) {
+    if (['pending','declined','overdue'].includes(t.status) && !t.credited
+        && Date.now() > (t.createdAt || 0) + 24 * 3600000) {
+      t.status = 'expired'; t.expiredAt = Date.now();
+      restoreAppCredit(t, t.familyId, 'Crédito devolvido: gorjeta não paga');
+      if (pagamentoReal() && t.chargeId) asaasRequest('DELETE', '/payments/' + t.chargeId).catch(() => {});
+      changed = true;
+    }
+  }
+  // Plantao/faxina PAGO sem aceite perto do inicio: alerta familia+Gestora
+  // 2h antes (e no inicio, se ainda sem aceite) e rechama profissionais.
+  for (const o of (db.orders || [])) {
+    try {
+      if (o.status !== 'pending' || o.caregiverId || !(o.payment && o.payment.status === 'paid')) continue;
+      const win = orderPlannedWindow(o);
+      const arrivalAt = o.arrivalTime ? spTimeMs(o.date, o.arrivalTime) : null;
+      const startsAt = arrivalAt && arrivalAt > win.startsAt - 12 * 3600000 && arrivalAt < win.endsAt ? arrivalAt : win.startsAt;
+      const rotulo = isCleaningOrder(o) ? 'faxina' : 'plantão';
+      const alertStage = Date.now() >= startsAt ? 'inicio' : (Date.now() >= startsAt - 2 * 3600000 ? 'antes' : null);
+      if (alertStage && o.noAcceptAlertStage !== alertStage && Date.now() < win.endsAt) {
+        o.noAcceptAlertStage = alertStage; changed = true;
+        const text = alertStage === 'inicio'
+          ? '⚠️ URGENTE: o horário deste ' + rotulo + ' pago chegou e ainda ninguém aceitou. A Gestora foi avisada e estamos chamando de novo quem está online. Se ninguém aceitar até o fim do turno, você escolhe estorno total ou crédito.'
+          : '⚠️ Atenção: este ' + rotulo + ' pago começa em até 2 horas e ainda ninguém aceitou. A Gestora foi avisada e estamos chamando de novo quem está online.';
+        for (const id of [o.familyId, ...managerIds()]) {
+          db.messages.push({ id: nextId('m'), orderId: o.id, toUserId: id, fromUserId: 'manager', fromRole: 'manager', text, kind: 'no_accept_alert', createdAt: Date.now() });
+        }
+        sendPushToUsers([o.familyId, ...managerIds()], { title: '⚠️ ' + rotulo + ' pago sem aceite', body: text, tag: 'no-accept-' + o.id + '-' + alertStage, url: '/?abrir=pedido:' + o.id, kind: 'no_accept_alert', orderId: o.id }, { urgency: 'high', ttl: 86400 });
+        pushNewOrder(o);
       }
     } catch (e) { /* alerta nunca quebra a automacao */ }
   }
@@ -3079,7 +3248,7 @@ async function executeManagerCancel(order, manager, opts) {
 }
 
 function orderView(order, viewer) {
-  const o = { ...order, durationLabel: durationLabel(order) };
+  const o = { ...order, durationLabel: durationLabel(order) }; delete o._prevChargeIds; delete o.duplicateCredits;
   if (!viewer || viewer.role !== 'manager') delete o.managerCancel; // detalhe interno da Gestora
   if (o.payment) { o.payment = { ...o.payment }; delete o.payment.invoiceUrl; }
   if (viewer) {
@@ -3156,6 +3325,7 @@ function caregiverVerified(u) {
 function publicCaregiver(u) {
   if (!u) return null;
   return { id: u.id, name: u.name, photo: u.photo || null, experienceYears: u.experienceYears,
+    professionalType: u.professionalType || null,
     verified: caregiverVerified(u), online: !!u.online };
 }
 function bonusForOrder(date, shift, duration, addr) {
@@ -3324,11 +3494,27 @@ function shareView(x) {
     createdAt: x.createdAt, valid: shareValid(x) };
 }
 function canViewOrder(order, u) {
-  return u && (u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id
-    || !!shareForOrder(order.id, u.id)
-    || (u.role === 'caregiver' && order.status === 'pending'));
+  if (!u) return false;
+  if (u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id
+    || !!shareForOrder(order.id, u.id)) return true;
+  // Pendente: mesmos filtros da lista de disponiveis (servico, recusado,
+  // favorito, leva de genero) — nao vaza bairro/valor p/ quem nao pode aceitar.
+  if (u.role !== 'caregiver' || order.status !== 'pending') return false;
+  if (!matchesService(u, order) || (order.refusedBy || []).includes(u.id)) return false;
+  if (order.preferredCaregiverId && order.preferredStatus === 'waiting'
+      && order.preferredUntil && Date.now() < order.preferredUntil
+      && order.preferredCaregiverId !== u.id) return false;
+  if (sexWaveActive(order) && normalizeSex(u.sex) !== order.caregiverSexPreference) return false;
+  return true;
 }
+let recurrenceLock = Promise.resolve();
 async function materializeRecurrences(familyId) {
+  // Serializa: duas aberturas simultaneas nao duplicam pedido/credito/cobranca.
+  const run = recurrenceLock.then(() => materializeRecurrencesInner(familyId));
+  recurrenceLock = run.catch(() => {});
+  return run;
+}
+async function materializeRecurrencesInner(familyId) {
   const today = saoPauloParts(nowMs()).date;
   let changed = false;
   for (const rec of (db.recurrences || [])) {
@@ -3341,6 +3527,10 @@ async function materializeRecurrences(familyId) {
       const key = rec.id + ':' + date;
       if (db.orders.some(o => o.recurrenceKey === key)) continue;
       if (shiftTimeLockError(date, rec.duration, rec.shift)) continue;
+      const occStartsAt = rec.duration === 24 ? spDateMs(date, 7)
+        : spDateMs(date, rec.shift === 'night' ? 19 : 7);
+      // Ocorrencia que ja comecou nao nasce cobrando periodo parcial/passado.
+      if (occStartsAt && occStartsAt <= Date.now()) continue;
       const baseTotal = computePrice(db.settings, rec.place, rec.duration, rec.level, rec.shift);
       if (baseTotal == null) continue;
       const dynP = applyDynamic(baseTotal, date, rec.shift, rec.duration);
@@ -3372,7 +3562,8 @@ async function materializeRecurrences(familyId) {
         sexPreferenceUntil: null, sexFallbackReason: null, sexFallbackAt: null,
         medicationReminders: [],
         recurrenceId: rec.id, recurrenceKey: key,
-        status: 'awaiting_payment', paymentExpiresAt: Date.now() + 7 * 86400000,
+        status: 'awaiting_payment',
+        paymentExpiresAt: Math.min(Date.now() + 7 * 86400000, occStartsAt || Date.now() + 7 * 86400000),
         dispatchedAt: null, paidAt: null, refundChoice: null,
         lat: rec.lat != null ? rec.lat : null, lng: rec.lng != null ? rec.lng : null, geocoded: rec.lat != null,
         startedAtReal: null, endsAt: null, completedAt: null, caregiverLat: null, caregiverLng: null, caregiverLocAt: null,
@@ -3384,13 +3575,19 @@ async function materializeRecurrences(familyId) {
       if (recGeo) { order.lat = recGeo.lat; order.lng = recGeo.lng; order.geocoded = true; rec.lat = recGeo.lat; rec.lng = recGeo.lng; }
       const medMade = materializeMedicationReminders(rec.medicationReminderTemplates || [], order, rec.familyId);
       order.medicationReminders = medMade.reminders || [];
+      if (db.orders.some(o => o.recurrenceKey === key)) continue;
+      const creditNow = round2(Math.min(fam ? familyCreditBalance(fam.id) : 0, listTotal));
+      if (creditNow !== creditApplied) {
+        order.creditApplied = creditNow;
+        order.chargeAmount = round2(listTotal - creditNow);
+      }
       db.orders.push(order);
-      if (creditApplied > 0) db.walletEntries.push({ id: nextId('w'), userId: rec.familyId, orderId: order.id, type: 'debit', amount: creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
-      if (chargeAmount <= 0) { order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null }; markOrderPaid(order, 'credito'); }
+      if (order.creditApplied > 0) db.walletEntries.push({ id: nextId('w'), userId: rec.familyId, orderId: order.id, type: 'debit', amount: order.creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
+      if (order.chargeAmount <= 0) { order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null }; markOrderPaid(order, 'credito'); }
       else if (pagamentoReal()) {
         try { await createOrderCharge(order); }
         catch (e) { if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; } else order.paymentError = 'Cobrança não gerada: ' + e.message; }
-      } else order.payment = { provider: 'simulado', status: 'pending', amount: chargeAmount, createdAt: Date.now(), paidAt: null };
+      } else order.payment = { provider: 'simulado', status: 'pending', amount: order.chargeAmount, createdAt: Date.now(), paidAt: null };
       db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: rec.familyId, fromUserId: 'manager', fromRole: 'manager',
         text: '🔁 Lembrete do plantão recorrente de ' + date.split('-').reverse().join('/') + ': pague para liberar o chamado aos cuidadores.', kind: 'system', createdAt: Date.now() });
       changed = true;
@@ -3452,7 +3649,8 @@ function nearbyCaregivers(lat, lng) {
   const freshMs = 10 * 60 * 1000;
   const dists = [];
   for (const u of db.users) {
-    if (u.role !== 'caregiver' || u.deletedAt || !u.online || !caregiverCanWork(u)) continue;
+    if (u.role !== 'caregiver' || u.deletedAt || !u.online || !caregiverCanWork(u) || isCleaner(u)) continue;
+    if (activeOrderForCaregiver(u.id)) continue; // ocupado em plantao nao conta como disponivel
     const loc = u.lastLocation;
     if (!loc || loc.lat == null || loc.lng == null || !loc.at || Date.now() - loc.at > freshMs) continue;
     const d = haversineKm(lat, lng, loc.lat, loc.lng);
@@ -3628,7 +3826,7 @@ const SHOP_STATUS_LABEL = {
 };
 function shopOrderView(o, viewer) {
   if (!o) return null;
-  const out = { ...o, statusLabel: SHOP_STATUS_LABEL[o.status] || o.status };
+  const out = { ...o, statusLabel: SHOP_STATUS_LABEL[o.status] || o.status }; delete out._prevChargeIds; delete out.duplicateCredits;
   if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl; }
   if (viewer && viewer.role === 'manager') {
     const buyer = findUserById(o.userId);
@@ -4038,7 +4236,7 @@ const DELIVERY_STATUS_LABEL = {
 };
 function deliveryOrderView(o, viewer) {
   if (!o) return null;
-  const out = { ...o, items: (o.items || []).map(it => ({ ...it })), statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status };
+  const out = { ...o, items: (o.items || []).map(it => ({ ...it })), statusLabel: DELIVERY_STATUS_LABEL[o.status] || o.status }; delete out._prevChargeIds; delete out.duplicateCredits;
   if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl;
     if (!viewer || (viewer.id !== o.familyId && viewer.role !== 'manager')) { delete out.payment.pixPayload; delete out.payment.pixQrImage; delete out.payment.chargeId; } }
   if (out.extraPayment) { out.extraPayment = { ...out.extraPayment }; delete out.extraPayment.invoiceUrl;
@@ -4203,6 +4401,17 @@ function markDeliveryOrderPaid(order, via) {
       deliveryNotify(order, managerIds(), '⚠️ Pagamento de entrega confirmado após cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família, sem reviver o pedido nem baixar estoque.', '⚠️ Entrega: pagamento após cancelamento');
     });
   }
+  // Farmacia expirada sem estoque p/ reviver: credito, sem baixar estoque
+  // nem mandar motoqueiro coletar o que nao existe (igual lojinha).
+  if (order.status === 'expired_unpaid' && order.kind === 'pharmacy' && (order.items || []).some(it => {
+    const pr = (db.pharmacyProducts || []).find(x => x.id === it.productId);
+    return !pr || (it.quantity || 0) > pharmacyStockAvailable(pr);
+  })) {
+    return creditLatePaidOrder(order, order.familyId, via, (amount) => {
+      deliveryNotify(order, [order.familyId], '💳 Seu pagamento foi confirmado, mas o produto acabou no estoque da farmácia. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para o próximo pedido.', '💳 Pagamento virou crédito (sem estoque)');
+      deliveryNotify(order, managerIds(), '⚠️ Pagamento de farmácia confirmado após expirar, sem estoque: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família.', '⚠️ Farmácia: pagamento sem estoque');
+    });
+  }
   if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
     const re = reserveAppCredit(order.familyId, order.creditApplied, { deliveryOrderId: order.id });
     order.creditApplied = re.creditApplied; order.creditRestored = false;
@@ -4253,6 +4462,7 @@ function markDeliveryOrderPaid(order, via) {
 function pushDeliveryToCouriers(order) {
   const radius = order.searchRadiusKm || deliveryConfig().acceptRadiusKm;
   const ids = db.users.filter(x => canDrive(x, order.vehicleType || 'moto') && !x.deletedAt && !x.disabledAt && x.online
+    && !(order.refusedCourierIds || []).includes(x.id)
     && x.approvalStatus === 'approved' && hasBackgroundCheck(x)
     && !(x.lastLocation && order.pickupAddress && order.pickupAddress.lat != null
       && haversineKm(x.lastLocation.lat, x.lastLocation.lng, order.pickupAddress.lat, order.pickupAddress.lng) > radius)).map(x => x.id);
@@ -4295,7 +4505,7 @@ async function createDeliveryExtraCharge(order, user, amount, method, purpose, d
   const extra = { chargeId: null, amount: round2(amount), creditApplied: credit.creditApplied,
     chargeAmount: credit.chargeAmount, creditRestored: false, method, purpose,
     status: 'pending', invoiceUrl: null, pixPayload: null, pixQrImage: null,
-    createdAt: Date.now(), paidAt: null };
+    createdAt: Date.now(), paidAt: null, expiresAt: Date.now() + 30 * 60000 };
   if (credit.chargeAmount <= 0) {
     extra.provider = 'credito';
     return extra;
@@ -4338,6 +4548,27 @@ function applyDeliveryExtra(order, extra) {
       deliveryNotify(order, [order.familyId], '💳 O valor extra foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.', '💳 Pagamento após cancelamento virou crédito');
       deliveryNotify(order, managerIds(), '⚠️ Valor extra de entrega confirmado após cancelamento: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família.', '⚠️ Entrega: extra após cancelamento');
     } catch (e) { /* aviso nao desfaz o credito */ }
+    return true;
+  }
+  // Extra confirmado tarde demais p/ valer (corrida entregue/retirada,
+  // espera ja encerrada, troca de carro apos aceite): vira credito, nunca
+  // aumenta total que ninguem recebe.
+  const incompatible =
+    order.settledAt || ['delivered','ready_pickup'].includes(order.status)
+    || (extra.purpose === 'waiting_extension' && !['collected','waiting_destination'].includes(order.status))
+    || (extra.purpose === 'switch_car' && order.status !== 'waiting_courier');
+  if (incompatible) {
+    const amount = round2(extra.chargeAmount != null ? extra.chargeAmount : (extra.amount || 0));
+    extra.latePaidAt = Date.now(); extra.lateCreditedAt = extra.latePaidAt;
+    extra.status = 'credited'; extra.paidAt = extra.paidAt || Date.now();
+    restoreAppCredit(extra, order.familyId, 'Crédito devolvido: valor extra confirmado tarde demais');
+    if (amount > 0) addFamilyCredit(order.familyId, amount, order.id, 'Valor extra confirmado tarde demais');
+    order.history = order.history || [];
+    order.history.push({ status: order.status, at: Date.now(), note: 'Valor extra confirmado tarde demais para valer na corrida: R$ ' + round2(amount + (extra.creditApplied || 0)).toFixed(2).replace('.', ',') + ' voltaram como crédito no app.' });
+    try {
+      deliveryNotify(order, [order.familyId], '💳 O valor extra foi confirmado tarde demais para valer nesta corrida. O valor voltou como crédito no app.', '💳 Valor extra virou crédito');
+      deliveryNotify(order, managerIds(), '⚠️ Valor extra de entrega confirmado tarde demais: devolvido como crédito à família.', '⚠️ Entrega: extra tardio');
+    } catch (e) { /* aviso nao desfaz */ }
     return true;
   }
   extra.appliedAt = Date.now(); extra.status = 'paid'; extra.paidAt = extra.paidAt || Date.now();
@@ -4503,7 +4734,9 @@ function staticEntry(file) {
 function serveStatic(req, res, pathname, search) {
   const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
-  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodeURIComponent(cleanPath).replace(/^\/+/, '');
+  let decodedPath = cleanPath;
+  try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -4515,7 +4748,7 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'cuidago.apk') headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
@@ -4582,8 +4815,8 @@ async function handleApi(req, res, pathname, body) {
     for (const [k,v] of identityCaptureSessions) if (v.expiresAt < Date.now()-60000) identityCaptureSessions.delete(k);
     const nonce = crypto.randomBytes(24).toString('hex');
     const now = Date.now();
-    identityCaptureSessions.set(nonce, { createdAt: now, expiresAt: now + 5*60*1000, usedAt: null });
-    return sendJson(res, 201, { nonce, expiresAt: now + 5*60*1000 });
+    identityCaptureSessions.set(nonce, { createdAt: now, expiresAt: now + 25*60*1000, usedAt: null });
+    return sendJson(res, 201, { nonce, expiresAt: now + 25*60*1000 });
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
@@ -4597,6 +4830,8 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
     if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro ou loja/farmácia.');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim()) || String(email).length > 160) return sendErr(res, 400, 'E-mail inválido. Confira o e-mail — é com ele que você entra e recupera a senha.');
+    if (String(phone).replace(/\D/g, '').length < 10 || String(phone).length > 40) return sendErr(res, 400, 'Telefone inválido. Informe DDD + número.');
     if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
@@ -4633,7 +4868,7 @@ async function handleApi(req, res, pathname, body) {
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
-      id: nextId('u'), role, professionalType, name, email, phone, cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
+      id: nextId('u'), role, professionalType, name: String(name).trim().slice(0, 160), email: String(email).trim().slice(0, 160), phone: String(phone).trim().slice(0, 40), cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
       passwordHash: hashPassword(password, salt), salt,
       photo: photo || null,
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
@@ -4671,6 +4906,10 @@ async function handleApi(req, res, pathname, body) {
     if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
     if (role === 'pharmacy') user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
     ensureUserExtras(user);
+    // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
+    // mesmo e-mail/documento nao criam duas contas (houve await de OCR).
+    if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
+    if (documentHashInUse(selfieCheck.meta.sha256, null)) return sendErr(res, 409, 'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.');
     if (role === 'family' && referralCode && db.settings.referral && db.settings.referral.enabled) {
       const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
       if (referrer) user.referredBy = referrer.id;
@@ -4819,7 +5058,11 @@ async function handleApi(req, res, pathname, body) {
         ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
     if (shopOrder) {
       const state = shopOrder.payment ? syncAsaasPayment(shopOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
-      if (state === 'confirmed') markShopOrderPaid(shopOrder, 'webhook');
+      if (state === 'confirmed') {
+        if (shopOrder.payment.status === 'paid' && shopOrder.payment.paidChargeId && pay.id !== shopOrder.payment.paidChargeId) {
+          if (creditDuplicateCharge(shopOrder, shopOrder.userId, pay)) deliveryNotify(shopOrder, [shopOrder.userId, ...managerIds()], '💳 Pagamento duplicado da lojinha confirmado: o valor extra virou crédito no app.', '💳 Pagamento duplicado virou crédito');
+        } else { shopOrder.payment.paidChargeId = shopOrder.payment.paidChargeId || pay.id; markShopOrderPaid(shopOrder, 'webhook'); }
+      }
       else if (state === 'declined') { shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([shopOrder.userId], shopOrder); }
       else if (state === 'risk_analysis') shopOrder.paymentExpiresAt = Math.max(shopOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
@@ -4828,17 +5071,22 @@ async function handleApi(req, res, pathname, body) {
     const deliveryOrder = pay && ((db.deliveryOrders || []).find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference && String(pay.externalReference).startsWith('delivery:')
         ? (db.deliveryOrders || []).find(o => o.id === String(pay.externalReference).slice(9)) : null));
-    const extraOrder = pay && (db.deliveryOrders || []).find(o => o.extraPayment && o.extraPayment.chargeId === pay.id);
+    const extraOrder = pay && (db.deliveryOrders || []).find(o => allDeliveryExtras(o).some(e => e.chargeId === pay.id));
     if (extraOrder) {
-      const state = syncAsaasPayment(extraOrder.extraPayment, pay, event, !!ASAAS_WEBHOOK_TOKEN);
-      if (state === 'confirmed') applyDeliveryExtra(extraOrder, extraOrder.extraPayment);
+      const extra = allDeliveryExtras(extraOrder).find(e => e.chargeId === pay.id);
+      const state = syncAsaasPayment(extra, pay, event, !!ASAAS_WEBHOOK_TOKEN);
+      if (state === 'confirmed') applyDeliveryExtra(extraOrder, extra);
       else if (state === 'declined') notifyCardDeclined([extraOrder.familyId], extraOrder);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
     if (deliveryOrder) {
       const state = deliveryOrder.payment ? syncAsaasPayment(deliveryOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
-      if (state === 'confirmed') markDeliveryOrderPaid(deliveryOrder, 'webhook');
+      if (state === 'confirmed') {
+        if (deliveryOrder.payment.status === 'paid' && deliveryOrder.payment.paidChargeId && pay.id !== deliveryOrder.payment.paidChargeId) {
+          if (creditDuplicateCharge(deliveryOrder, deliveryOrder.familyId, pay)) deliveryNotify(deliveryOrder, [deliveryOrder.familyId, ...managerIds()], '💳 Pagamento duplicado confirmado: o valor extra virou crédito no app.', '💳 Pagamento duplicado virou crédito');
+        } else { deliveryOrder.payment.paidChargeId = deliveryOrder.payment.paidChargeId || pay.id; markDeliveryOrderPaid(deliveryOrder, 'webhook'); }
+      }
       else if (state === 'declined') { deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([deliveryOrder.familyId], deliveryOrder); }
       else if (state === 'risk_analysis') deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
@@ -4850,18 +5098,24 @@ async function handleApi(req, res, pathname, body) {
     if (tip) {
       const state = syncAsaasPayment(tip, pay, event, !!ASAAS_WEBHOOK_TOKEN);
       if (state === 'confirmed') {
-        tip.status = 'paid'; tip.paidAt = Date.now();
-        await creditTipIfPaid(tip);
+        if (tip.status === 'paid' && tip.paidChargeId && pay.id !== tip.paidChargeId) {
+          creditDuplicateCharge(tip, tip.familyId, pay, 'Gorjeta duplicada devolvida como crédito');
+        } else {
+          tip.status = 'paid'; tip.paidAt = Date.now(); tip.paidChargeId = tip.paidChargeId || pay.id;
+          await creditTipIfPaid(tip);
+        }
       } else if (state === 'declined') notifyCardDeclined([tip.familyId], { id: tip.orderId });
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
-    const primeUser = pay && (db.users.find(x => x.prime && x.prime.payment && x.prime.payment.chargeId === pay.id)
+    const primeUser = pay && (db.users.find(x => x.prime && x.prime.payment && (x.prime.payment.chargeId === pay.id || (x.prime.payment.previousChargeIds || []).includes(pay.id)))
       || (pay.externalReference && String(pay.externalReference).startsWith('prime:')
         ? db.users.find(x => x.id === String(pay.externalReference).slice(6)) : null));
     if (primeUser && primeUser.prime && primeUser.prime.payment) {
-      const state = syncAsaasPayment(primeUser.prime.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN);
-      if (state === 'confirmed') activatePrimePaid(primeUser);
+      const state = primeUser.prime.payment.chargeId === pay.id
+        ? syncAsaasPayment(primeUser.prime.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN)
+        : (['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status) ? 'confirmed' : 'pending');
+      if (state === 'confirmed') activatePrimePaid(primeUser, pay.id);
       else if (state === 'refunded') { primeUser.prime.paidUntil = Math.min(primeUser.prime.paidUntil || Date.now(), Date.now()); primeUser.prime.active = primeIsActive(primeUser); }
       await saveDb();
       return sendJson(res, 200, { ok: true });
@@ -4871,6 +5125,16 @@ async function handleApi(req, res, pathname, body) {
     if (order) {
       const state = order.payment ? syncAsaasPayment(order.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') {
+        if (order.payment.status === 'paid' && order.payment.paidChargeId && pay.id !== order.payment.paidChargeId) {
+          if (creditDuplicateCharge(order, order.familyId, pay)) {
+            db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId, fromUserId: 'manager', fromRole: 'manager', kind: 'duplicate_credit',
+              text: '💳 Pagamento duplicado confirmado neste plantão: o valor extra virou crédito no app para o próximo pedido.', createdAt: Date.now() });
+            sendPushToUsers([order.familyId, ...managerIds()], { title: '💳 Pagamento duplicado virou crédito', body: 'O valor pago a mais neste plantão virou crédito no app.', tag: 'dup-credit-' + order.id, url: '/', kind: 'duplicate_credit', orderId: order.id }, { urgency: 'high', ttl: 86400 });
+          }
+          await saveDb();
+          return sendJson(res, 200, { ok: true });
+        }
+        order.payment.paidChargeId = order.payment.paidChargeId || pay.id;
         const dispatch = markOrderPaid(order, 'webhook');
         await saveDb();
         if (dispatch) pushNewOrder(order);
@@ -5563,7 +5827,8 @@ async function handleApi(req, res, pathname, body) {
       const dup = (db.managerLeads || []).some((x,i) => i !== idx && (x.service === 'faxina' ? 'faxina' : 'cuidador') === lead.service && (
         (lead.phone && x.phone && lead.phone.replace(/\D/g,'')===String(x.phone).replace(/\D/g,'')) ||
         (lead.email && x.email && lead.email.toLowerCase()===x.email.toLowerCase()) ||
-        (lead.instagram && x.instagram && lead.instagram.toLowerCase()===String(x.instagram).toLowerCase())));
+        (lead.instagram && x.instagram && lead.instagram.toLowerCase()===String(x.instagram).toLowerCase()) ||
+        (lead.threads && x.threads && lead.threads.toLowerCase()===String(x.threads).toLowerCase())));
       if (dup) return sendErr(res, 409, 'Esse contato já está no radar.');
       const deletedKeys = new Set(db.managerLeadsDeleted || []);
       if (leadIdentityKeys(lead).some(k => deletedKeys.has(k) && !leadIdentityKeys(db.managerLeads[idx]).includes(k)))
@@ -5795,6 +6060,10 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/prime/renew-pix') {
     const u = needRole(['caregiver']); if (!u) return;
+    const lockKey = 'prime-renew:' + u.id;
+    if (paymentLocks.has(lockKey)) return sendErr(res, 409, 'Renovação do Prime já em processamento — aguarde e confira antes de pagar de novo.');
+    paymentLocks.add(lockKey);
+    try {
     const price = round2(db.settings.primePrice || 9.90);
     if (!u.prime) u.prime = { active: false, trialEndsAt: null, method: null };
     // Reaproveita cobranca Pix pendente do mesmo valor; nao duplica.
@@ -5804,6 +6073,15 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendJson(res, 200, { ...primeStatusView(u), message: 'QR Pix do Prime pronto. Pague e toque em Já paguei — conferir.' });
     }
+    // Cobranca anterior (cartao pendente/recusado, Pix vencido): reconsultar
+    // antes de gerar outra; se ja paga, ativa com ela sem cobrar de novo.
+    if (pay && pay.chargeId && pay.status !== 'paid') {
+      try {
+        const g = await guardChargeReplacement(pay);
+        if (g.confirmed) { activatePrimePaid(u, pay.chargeId); await saveDb(); return sendJson(res, 200, { ...primeStatusView(u), message: '✅ Prime já estava pago — período ativado, sem pagar de novo.' }); }
+      } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+    }
+    const prevPrimeChargeIds = pay && pay.chargeId ? [...new Set([...(pay.previousChargeIds || []), pay.chargeId])] : [];
     u.prime.method = 'pix';
     if (!pagamentoReal()) {
       if (!pagamentoSimuladoPermitido()) return sendErr(res, 503, 'Pagamento indisponível no momento. Fale com a Prepara Téc.');
@@ -5817,10 +6095,12 @@ async function handleApi(req, res, pathname, body) {
     const charge = await asaasRequest('POST', '/payments', { customer, billingType: 'PIX', value: price, dueDate: due,
       description: 'CuidaGo — Plantão Prime (30 dias)', externalReference: 'prime:' + u.id });
     u.prime.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending', amount: price,
+      previousChargeIds: prevPrimeChargeIds,
       invoiceUrl: charge.invoiceUrl || null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
     await ensurePixQr(u.prime.payment);
     await saveDb();
     return sendJson(res, 200, { ...primeStatusView(u), message: 'QR Pix do Prime pronto. Pague e toque em Já paguei — conferir.' });
+    } finally { paymentLocks.delete(lockKey); }
   }
   if (method === 'GET' && pathname === '/api/prime/library') {
     const u = needRole(['caregiver']); if (!u) return;
@@ -6402,13 +6682,23 @@ async function handleApi(req, res, pathname, body) {
       }
       const wantMethod = body && ['pix','card'].includes(body.method) ? body.method : null;
       if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
-        if (order.payment && order.payment.chargeId && pagamentoReal()) {
-          try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* antiga expira */ }
-        }
+        try {
+          const g = await guardChargeReplacement(order.payment);
+          if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markShopOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: shopOrderView(order, u), note: '✅ Pagamento já estava confirmado — pedido liberado, sem pagar de novo.' }); }
+        } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+        const prevPayment = order.payment;
         order.payment = null;
+        if (prevPayment && prevPayment.chargeId) order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), prevPayment.chargeId])];
         if (wantMethod) order.paymentMethod = wantMethod;
       }
       if (order.creditRestored) {
+        if (order.payment && order.payment.chargeId) {
+          try {
+            const g = await guardChargeReplacement(order.payment);
+            if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markShopOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: shopOrderView(order, u), note: '✅ Pagamento já estava confirmado — pedido liberado, sem pagar de novo.' }); }
+          } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+          order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
+        }
         const credit = reserveAppCredit(order.userId, order.total, { shopOrderId: order.id });
         order.creditApplied = credit.creditApplied; order.chargeAmount = credit.chargeAmount; order.creditRestored = false;
         order.payment = null;
@@ -6422,7 +6712,7 @@ async function handleApi(req, res, pathname, body) {
       } else if (!pagamentoReal()) {
         if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
       } else if (!order.payment || !order.payment.chargeId) {
-        try { await createShopCharge(order, findUserById(order.userId) || u); }
+        try { await createShopCharge(order, findUserById(order.userId) || u); if (order.payment && order._prevChargeIds) { order.payment.previousChargeIds = order._prevChargeIds; delete order._prevChargeIds; } }
         catch (e) {
           if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
           else order.paymentError = 'Não foi possível gerar a cobrança: ' + e.message + ' Tente de novo ou pague com cartão.';
@@ -6598,7 +6888,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'courier' || u.role === 'driver') {
       mine = (db.deliveryOrders || []).filter(o => o.courierId === u.id);
       if (u.approvalStatus === 'approved' && u.online && !transportBackgroundCheckError(u)) {
-        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && !(o.extraPayment && !o.extraPayment.appliedAt) && canDrive(u, o.vehicleType || 'moto')
+        available = (db.deliveryOrders || []).filter(o => o.status === 'waiting_courier' && !o.courierId && !extraBlocking(o) && canDrive(u, o.vehicleType || 'moto')
           && !(u.lastLocation && o.pickupAddress && o.pickupAddress.lat != null
             && haversineKm(u.lastLocation.lat, u.lastLocation.lng, o.pickupAddress.lat, o.pickupAddress.lng) > (o.searchRadiusKm || cfg.acceptRadiusKm)));
         // Perto primeiro quando há GPS; sem limitar cidade.
@@ -6649,6 +6939,20 @@ async function handleApi(req, res, pathname, body) {
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: valor estimado por distância maior. Confira rua, número, bairro e cidade ou toque numa sugestão para pagar o valor certo.' : 'Valor estimado pela distância.' });
+  }
+  if (method === 'POST' && pathname === '/api/delivery/pharmacy-quote') {
+    const u = needRole(['family','caregiver']); if (!u) return;
+    const pharmacy = (db.pharmacies || []).find(ph => ph.id === (body && body.pharmacyId) && ph.status === 'approved' && !ph.deletedAt);
+    if (!pharmacy) return sendErr(res, 404, 'Farmácia não encontrada ou ainda não aprovada pela Gestora.');
+    const fulfillment = ['pharmacy_own','car'].includes(body && body.fulfillment) ? body.fulfillment : 'moto';
+    if (fulfillment === 'pharmacy_own') return sendJson(res, 200, { deliveryFee: 0, fulfillment, note: 'Entrega da loja: sem taxa de entrega do CuidaGo.' });
+    const pickup = await ensureAddressGeo({ ...pharmacy.address, lat: null, lng: null });
+    const dropoff = await ensureAddressGeo(cleanAddress(body && body.dropoffAddress));
+    if (!dropoff) return sendErr(res, 400, 'Informe rua e cidade de entrega para ver a taxa.');
+    const distanceKm = deliveryDistanceKm(pickup, dropoff);
+    const deliveryFee = deliveryFeeFor(distanceKm, fulfillment === 'car' ? 'car' : 'moto');
+    return sendJson(res, 200, { deliveryFee, distanceKm, fulfillment,
+      note: distanceKm == null ? 'Não localizamos um dos endereços no mapa: taxa estimada por distância maior. Confira o endereço.' : 'Taxa pela distância, separada do preço dos produtos.' });
   }
   if (method === 'POST' && pathname === '/api/delivery/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
@@ -6853,7 +7157,7 @@ async function handleApi(req, res, pathname, body) {
         ? 'Pago com crédito da carteira. ' + (order.vehicleType === 'car' ? 'Motoristas' : 'Motoqueiros') + ' perto da coleta já foram avisados.'
         : 'Pague para liberar. Só depois do pagamento o pedido é liberado para quem vai atender.') });
   }
-  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead|wait-start|wait-end|wait-extend|messages|rate))?$/);
+  const mDelivery = pathname.match(/^\/api\/delivery\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|courier-withdraw|collect|deliver|ready|own-out|location|wait-more|increase-delivery|switch-car|pickup-instead|wait-start|wait-end|wait-extend|messages|rate))?$/);
   if (mDelivery && (method === 'POST' || (method === 'GET' && mDelivery[2] === 'messages'))) {
     const u = needAuth(); if (!u) return;
     const order = (db.deliveryOrders || []).find(o => o.id === mDelivery[1]);
@@ -6898,12 +7202,21 @@ async function handleApi(req, res, pathname, body) {
       }
       const wantMethod = body && ['pix','card'].includes(body.method) ? body.method : null;
       if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
-        if (order.payment && order.payment.chargeId && pagamentoReal()) {
-          try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* antiga expira */ }
-        }
+        try {
+          const g = await guardChargeReplacement(order.payment);
+          if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markDeliveryOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: deliveryOrderView(order, u), note: '✅ Pagamento já estava confirmado — pedido liberado, sem pagar de novo.' }); }
+        } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+        if (order.payment && order.payment.chargeId) order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
         order.payment = null; if (wantMethod) order.paymentMethod = wantMethod;
       }
       if (order.creditRestored) {
+        if (order.payment && order.payment.chargeId) {
+          try {
+            const g = await guardChargeReplacement(order.payment);
+            if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markDeliveryOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: deliveryOrderView(order, u), note: '✅ Pagamento já estava confirmado — pedido liberado, sem pagar de novo.' }); }
+          } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+          order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
+        }
         const credit = reserveAppCredit(order.familyId, order.total, { deliveryOrderId: order.id });
         order.creditApplied = credit.creditApplied; order.chargeAmount = credit.chargeAmount; order.creditRestored = false;
         order.payment = null;
@@ -6917,7 +7230,7 @@ async function handleApi(req, res, pathname, body) {
       } else if (!pagamentoReal()) {
         if (!order.payment) order.payment = { provider: 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
       } else if (!order.payment || !order.payment.chargeId) {
-        try { await createDeliveryCharge(order, findUserById(order.familyId) || u); }
+        try { await createDeliveryCharge(order, findUserById(order.familyId) || u); if (order.payment && order._prevChargeIds) { order.payment.previousChargeIds = order._prevChargeIds; delete order._prevChargeIds; } }
         catch (e) {
           if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
           else order.paymentError = 'Não foi possível gerar a cobrança: ' + e.message;
@@ -6946,30 +7259,55 @@ async function handleApi(req, res, pathname, body) {
         }
       }
       const wasPaid = order.payment && order.payment.status === 'paid';
-      if (wasPaid && order.payment.provider === 'carteira') {
+      // Cada estorno e marcado e SALVO antes do proximo: se um falhar no
+      // meio, repetir o cancelamento nao estorna de novo o que ja saiu.
+      if (wasPaid && order.payment.provider === 'carteira' && !order.payment.refundedAt) {
         db.walletEntries.push({ id: nextId('w'), userId: order.familyId, orderId: null, deliveryOrderId: order.id,
           type: 'credit', amount: round2(order.walletPaidAmount != null ? order.walletPaidAmount : payableAmount(order)), status: 'available', kind: 'caregiver_ride_refund', createdAt: Date.now() });
-      } else if (wasPaid && pagamentoReal() && order.payment.chargeId && payableAmount(order) > 0) {
+        order.payment.refundedAt = Date.now();
+        await saveDb();
+      } else if (wasPaid && pagamentoReal() && order.payment.chargeId && payableAmount(order) > 0 && !order.payment.refundedAt) {
         try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund', { value: payableAmount(order), description: 'CuidaGo Entrega: cancelado antes da coleta' }); }
         catch (e) { return sendErr(res, 502, 'Estorno não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+        order.payment.refundedAt = Date.now();
+        await saveDb();
+      } else if (wasPaid && order.kind === 'shop' && order.shopOrderId && !order.payment.refundedAt) {
+        // Corrida da lojinha: a taxa foi paga na cobranca da lojinha.
+        const shopOrder = (db.shopOrders || []).find(o => o.id === order.shopOrderId);
+        const fee = round2(order.deliveryFee || 0);
+        const creditPart = shopOrder ? round2(Math.min(shopOrder.creditApplied || 0, fee)) : 0;
+        const cashPart = round2(fee - creditPart);
+        if (cashPart > 0 && pagamentoReal() && shopOrder && shopOrder.payment && shopOrder.payment.chargeId) {
+          try { await asaasRequest('POST', '/payments/' + shopOrder.payment.chargeId + '/refund', { value: cashPart, description: 'CuidaGo lojinha: entrega cancelada antes da coleta' }); }
+          catch (e) { return sendErr(res, 502, 'Estorno da entrega não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+        }
+        if (creditPart > 0) addFamilyCredit(order.familyId, creditPart, order.id, 'Crédito devolvido: entrega da lojinha cancelada');
+        if (shopOrder) { shopOrder.deliveryFee = 0; shopOrder.total = round2(Math.max(0, (shopOrder.total || 0) - fee)); shopOrder.fulfillment = 'pickup'; }
+        order.payment.refundedAt = Date.now();
+        await saveDb();
       }
-      if (order.extraPayment && order.extraPayment.status === 'paid' && pagamentoReal() && order.extraPayment.chargeId
-          && (order.extraPayment.chargeAmount != null ? order.extraPayment.chargeAmount : order.extraPayment.amount) > 0) {
-        try { await asaasRequest('POST', '/payments/' + order.extraPayment.chargeId + '/refund',
-          { value: round2(order.extraPayment.chargeAmount != null ? order.extraPayment.chargeAmount : order.extraPayment.amount), description: 'CuidaGo Entrega: valor extra cancelado antes da coleta' }); }
-        catch (e) { return sendErr(res, 502, 'Estorno do valor extra não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+      for (const extra of allDeliveryExtras(order)) {
+        if (extra.status === 'paid' && pagamentoReal() && extra.chargeId && !extra.refundedAt
+            && (extra.chargeAmount != null ? extra.chargeAmount : extra.amount) > 0) {
+          try { await asaasRequest('POST', '/payments/' + extra.chargeId + '/refund',
+            { value: round2(extra.chargeAmount != null ? extra.chargeAmount : extra.amount), description: 'CuidaGo Entrega: valor extra cancelado antes da coleta' }); }
+          catch (e) { return sendErr(res, 502, 'Estorno do valor extra não concluído no Asaas: ' + e.message + ' O que já foi estornado não será estornado de novo; tente cancelar outra vez.'); }
+          extra.refundedAt = Date.now(); extra.status = 'refunded';
+          await saveDb();
+        }
       }
       // Apaga cobrancas nao pagas (principal/extra) p/ nao confirmarem
       // depois; se confirmar mesmo assim, vira credito (applyDeliveryExtra).
       if (pagamentoReal() && !wasPaid && order.payment && order.payment.chargeId) {
         try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch (e) { /* best-effort */ }
       }
-      if (pagamentoReal() && order.extraPayment && order.extraPayment.chargeId
-          && !['paid', 'credited', 'refunded'].includes(order.extraPayment.status)) {
-        try { await asaasRequest('DELETE', '/payments/' + order.extraPayment.chargeId); } catch (e) { /* best-effort */ }
+      for (const extra of allDeliveryExtras(order)) {
+        if (pagamentoReal() && extra.chargeId && !['paid', 'credited', 'refunded'].includes(extra.status)) {
+          try { await asaasRequest('DELETE', '/payments/' + extra.chargeId); } catch (e) { /* best-effort */ }
+        }
       }
       restoreAppCredit(order, order.familyId, 'Crédito devolvido: entrega cancelada');
-      if (order.extraPayment) restoreAppCredit(order.extraPayment, order.familyId, 'Crédito devolvido: valor extra cancelado');
+      for (const extra of allDeliveryExtras(order)) restoreAppCredit(extra, order.familyId, 'Crédito devolvido: valor extra cancelado');
       if (order.stockDecremented) {
         for (const it of (order.items || [])) {
           const pr = (db.pharmacyProducts || []).find(x => x.id === it.productId);
@@ -7034,8 +7372,9 @@ async function handleApi(req, res, pathname, body) {
         const amount = round2(Number(body && body.amount));
         if (!(amount >= 1 && amount <= 500)) return sendErr(res, 400, 'Informe o bônus entre R$ 1 e R$ 500. Ele vai 100% para o motoqueiro/motorista.');
         const method = body && body.method === 'card' ? 'card' : 'pix';
-        if (order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
+        if (order.extraPayment && order.extraPayment.status === 'pending' && !order.extraPayment.appliedAt)
           return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
+        try { await prepareReplaceDeliveryExtra(order); } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
         recordFamilyChoice(order, 'aumentar entrega', 'bônus R$ ' + amount.toFixed(2).replace('.', ','));
         try {
           order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, amount, method, 'bonus', 'bônus para atrair motoqueiro');
@@ -7055,7 +7394,7 @@ async function handleApi(req, res, pathname, body) {
         if (order.kind === 'elderly_ride') return sendErr(res, 409, 'Idoso já vai de carro.');
         const newFee = deliveryFeeFor(order.distanceKm, 'car');
         const diff = round2(newFee - (order.deliveryFee - (order.bonusAmount || 0)));
-        if (diff > 0 && order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
+        if (diff > 0 && order.extraPayment && order.extraPayment.status === 'pending' && !order.extraPayment.appliedAt)
           return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
         recordFamilyChoice(order, 'trocar moto por carro', diff > 0 ? 'diferença R$ ' + diff.toFixed(2).replace('.', ',') : 'sem diferença');
         // Veiculo so vira carro DEPOIS de pagar a diferenca
@@ -7067,8 +7406,7 @@ async function handleApi(req, res, pathname, body) {
           (order.searchRadiusKm || cfg.acceptRadiusKm) + cfg.courierRadiusExpandKm);
         order.lastRadiusExpandAt = Date.now();
         if (diff > 0) {
-          if (order.extraPayment && ['pending','declined'].includes(order.extraPayment.status) && !order.extraPayment.appliedAt)
-            return sendErr(res, 409, 'Já existe um valor extra aguardando pagamento. Confira ele primeiro.');
+          try { await prepareReplaceDeliveryExtra(order); } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
           const method = body && body.method === 'card' ? 'card' : 'pix';
           try {
             order.extraPayment = await createDeliveryExtraCharge(order, findUserById(order.familyId) || u, diff, method, 'switch_car', 'diferença moto para carro');
@@ -7097,20 +7435,72 @@ async function handleApi(req, res, pathname, body) {
       }
       if (action === 'pickup-instead') {
         if (!['pharmacy','shop'].includes(order.kind)) return sendErr(res, 409, 'Retirar no local só vale para farmácia ou lojinha.');
+        const pickupLock = 'delivery-pickup:' + order.id;
+        if (paymentLocks.has(pickupLock)) return sendErr(res, 409, 'Retirada no local já em processamento — aguarde.');
+        paymentLocks.add(pickupLock);
+        try {
+        if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta opção só vale enquanto nenhum motoqueiro/motorista aceitou.');
         recordFamilyChoice(order, 'retirar no local');
-        // Preco do produto e fixo tambem na retirada: estorna so a entrega.
-        const productRefund = 0;
-        const refundFee = round2((order.deliveryFee || 0) + productRefund);
-        const creditRefund = round2(Math.min(order.creditApplied || 0, refundFee));
-        const cashRefund = round2(refundFee - creditRefund);
-        if (cashRefund > 0 && pagamentoReal() && order.payment && order.payment.chargeId && order.payment.status === 'paid') {
-          try { await asaasRequest('POST', '/payments/' + order.payment.chargeId + '/refund',
-            { value: cashRefund, description: 'CuidaGo Entrega: família retira no local, estorno da entrega' }); }
-          catch (e) { return sendErr(res, 502, 'Estorno da entrega não concluído no Asaas: ' + e.message + ' O pedido continua como estava.'); }
+        // Preco do produto e fixo tambem na retirada: estorna so a entrega,
+        // em cada cobranca de origem (principal, extras, lojinha), nunca
+        // mais do que cada cobranca recebeu. Bonus extra entra na taxa.
+        const refundFee = round2(order.deliveryFee || 0);
+        const shopOrder = order.kind === 'shop' && order.shopOrderId
+          ? (db.shopOrders || []).find(o => o.id === order.shopOrderId) : null;
+        const creditBase = shopOrder ? (shopOrder.creditApplied || 0) : (order.creditApplied || 0);
+        let creditRefund = round2(Math.min(creditBase, refundFee));
+        let cashLeft = round2(refundFee - creditRefund);
+        const refundFrom = async (chargeId, maxValue, alreadyRefunded) => {
+          const value = round2(Math.min(cashLeft, Math.max(0, maxValue || 0)));
+          if (value <= 0 || alreadyRefunded) return 0;
+          if (pagamentoReal() && chargeId) {
+            await asaasRequest('POST', '/payments/' + chargeId + '/refund',
+              { value, description: 'CuidaGo: família retira no local, estorno da entrega' });
+          }
+          cashLeft = round2(cashLeft - value);
+          return value;
+        };
+        try {
+          if (shopOrder) {
+            const done = await refundFrom(shopOrder.payment && shopOrder.payment.chargeId,
+              payableAmount(shopOrder), order.payment && order.payment.refundedAt);
+            if (done > 0 || cashLeft <= 0) { if (order.payment) order.payment.refundedAt = Date.now(); }
+          } else if (order.payment && order.payment.status === 'paid') {
+            const done = await refundFrom(order.payment.chargeId, payableAmount(order), order.payment.refundedAt);
+            if (done > 0) order.payment.refundedAt = Date.now();
+          }
+          for (const extra of allDeliveryExtras(order)) {
+            if (cashLeft <= 0) break;
+            if (extra.status !== 'paid' || extra.refundedAt) continue;
+            const done = await refundFrom(extra.chargeId,
+              extra.chargeAmount != null ? extra.chargeAmount : extra.amount, extra.refundedAt);
+            if (done > 0) { extra.refundedAt = Date.now(); extra.status = 'refunded'; }
+          }
+        } catch (e) {
+          await saveDb();
+          return sendErr(res, 502, 'Estorno da entrega não concluído no Asaas: ' + e.message + ' O pedido continua como estava; o que já saiu não sai de novo.');
+        }
+        if (cashLeft > 0 && pagamentoReal()) {
+          // Sem cobranca de origem suficiente: nao promete estorno que nao
+          // saiu — devolve como credito e avisa a Gestora.
+          addFamilyCredit(order.familyId, cashLeft, order.id, 'Entrega devolvida como crédito: retirada no local');
+          deliveryNotify(order, managerIds(), '⚠️ Retirada no local: R$ ' + cashLeft.toFixed(2).replace('.', ',') + ' da entrega voltaram como crédito (sem cobrança de origem para estornar).', '⚠️ Retirada: crédito');
+          cashLeft = 0;
         }
         if (creditRefund > 0) {
           addFamilyCredit(order.familyId, creditRefund, order.id, 'Crédito devolvido: retirada no local');
-          order.creditApplied = round2((order.creditApplied || 0) - creditRefund);
+          if (shopOrder) shopOrder.creditApplied = round2(Math.max(0, (shopOrder.creditApplied || 0) - creditRefund));
+          else order.creditApplied = round2((order.creditApplied || 0) - creditRefund);
+        }
+        if (shopOrder) {
+          shopOrder.deliveryFee = 0;
+          shopOrder.total = round2(Math.max(0, (shopOrder.total || 0) - refundFee));
+          shopOrder.fulfillment = 'pickup';
+          shopOrder.deliveryVehicle = null;
+          // Status continua paid/preparing: a Gestora separa e marca pronto
+          // para retirada (transicao ja liberada pelo fulfillment pickup).
+          shopOrder.history = shopOrder.history || [];
+          shopOrder.history.push({ status: shopOrder.status, at: Date.now(), note: 'Família trocou entrega por retirada no local; taxa estornada/creditada.' });
         }
         order.total = round2(order.total - refundFee);
         order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
@@ -7122,7 +7512,8 @@ async function handleApi(req, res, pathname, body) {
         deliveryNotify(order, managerIds(), '🏪 Família trocou entrega por retirada no local. Entrega estornada.');
         await saveDb();
         return sendJson(res, 200, { order: deliveryOrderView(order, u),
-          note: 'Combinado: retire no local. O valor de R$ ' + refundFee.toFixed(2).replace('.', ',') + ' foi estornado.' });
+          note: 'Combinado: retire no local. O valor de R$ ' + refundFee.toFixed(2).replace('.', ',') + ' foi estornado/creditado.' });
+        } finally { paymentLocks.delete(pickupLock); }
       }
     }
     if (action === 'accept') {
@@ -7131,7 +7522,7 @@ async function handleApi(req, res, pathname, body) {
       const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr);
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
-      if (order.extraPayment && !order.extraPayment.appliedAt)
+      if (extraBlocking(order))
         return sendErr(res, 409, 'A família ainda não pagou o valor extra desta corrida. Aguarde a confirmação para aceitar.');
       if (order.scheduledAt && order.scheduledAt > Date.now() + 30 * 60000)
         return sendErr(res, 409, 'Esta corrida é agendada e ainda não chegou a hora de aceitar.');
@@ -7148,6 +7539,25 @@ async function handleApi(req, res, pathname, body) {
       }
       await saveDb();
       return sendJson(res, 200, { order: deliveryOrderView(order, u) });
+    }
+    if (action === 'courier-withdraw') {
+      if (!isCourier) return sendErr(res, 403, 'Só o motoqueiro/motorista da corrida pode desistir dela.');
+      if (order.status !== 'courier_accepted') return sendErr(res, 409, 'Depois da coleta não dá para desistir pelo app. Fale com a Gestora.');
+      const reason = String((body && body.reason) || '').trim().slice(0, 300);
+      if (!reason) return sendErr(res, 400, 'Escreva o motivo da desistência para a Gestora avaliar.');
+      order.withdrawals = [...(order.withdrawals || []), { courierId: u.id, courierName: u.name, reason, at: Date.now() }];
+      order.refusedCourierIds = [...new Set([...(order.refusedCourierIds || []), u.id])];
+      order.courierId = null;
+      order.acceptedAt = null;
+      order.status = 'waiting_courier';
+      order.courierDispatchAt = Date.now();
+      order.nextCourierAlertAt = Date.now() + deliveryConfig().courierAcceptAlertMinutes * 60000;
+      order.history.push({ status: order.status, at: Date.now(), note: 'Motoqueiro/motorista desistiu antes da coleta (' + reason + '); corrida reaberta.' });
+      deliveryNotify(order, [order.familyId], '⚠️ O motoqueiro/motorista que tinha aceitado não poderá ir. Já reabrimos a corrida para outro, sem você pagar de novo.');
+      deliveryNotify(order, managerIds(), '⚠️ Desistência de corrida antes da coleta: ' + (u.name || u.id) + ' — ' + reason);
+      await saveDb();
+      pushDeliveryToCouriers(order);
+      return sendJson(res, 200, { ok: true, note: 'Desistência registrada. A corrida foi reaberta para outro motoqueiro/motorista.' });
     }
     if (action === 'location') {
       if (!isCourier) return sendErr(res, 403, 'Só o motoqueiro da corrida envia localização.');
@@ -7186,8 +7596,9 @@ async function handleApi(req, res, pathname, body) {
       const cfg = deliveryConfig();
       if ((order.waitEstimatedMinutes || 0) + 60 > (order.waitCapMinutes || cfg.waitCapMinutes))
         return sendErr(res, 409, 'Teto de espera atingido. Fale com a Gestora pelo suporte.');
-      if (order.extraPayment && order.extraPayment.status === 'pending')
+      if (order.extraPayment && order.extraPayment.status === 'pending' && !order.extraPayment.appliedAt)
         return sendErr(res, 409, 'Já existe uma extensão aguardando pagamento. Confira o pagamento primeiro.');
+      try { await prepareReplaceDeliveryExtra(order); } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
       const amount = round2(60 * (order.waitPerMinute != null ? order.waitPerMinute : cfg.waitPerMinute));
       const method = body && body.method;
       if (!['pix','card'].includes(method)) return sendErr(res, 400, 'Escolha pagar a extensão com Pix ou cartão, antes de continuar esperando.');
@@ -7372,7 +7783,11 @@ async function handleApi(req, res, pathname, body) {
     if (!['approve','reject'].includes(decision)) return sendErr(res, 400, 'Decida: aprovar ou recusar.');
     if (decision === 'approve' && transportBackgroundCheckError(target)) return sendErr(res, 400, 'Não dá para liberar motorista/motoqueiro sem CNH e atestado conferidos. Peça para enviar na aba Conta.');
     target.approvalStatus = decision === 'approve' ? 'approved' : 'rejected';
-    if (decision === 'reject') target.online = false;
+    if (decision === 'approve') target.disabledAt = null;
+    if (decision === 'reject') {
+      target.online = false;
+      db.sessions = (db.sessions || []).filter(sx => sx.userId !== target.id);
+    }
     if (target.role === 'pharmacy') {
       const ph = pharmacyOf(target);
       if (ph) ph.status = target.approvalStatus;
@@ -7498,6 +7913,7 @@ async function handleApi(req, res, pathname, body) {
     if (preferredCaregiverId && !isCleaning) {
       const cg = findUserById(preferredCaregiverId);
       if (!cg || cg.role !== 'caregiver' || cg.deletedAt) return sendErr(res, 400, 'Cuidador favorito não encontrado.');
+      if (isCleaner(cg)) return sendErr(res, 400, 'Esse favorito é faxineiro(a) e não faz plantão de cuidador. Escolha outro favorito ou peça sem favorito.');
       if (!u.favoriteCaregiverIds.includes(cg.id)) return sendErr(res, 403, 'Favorite este cuidador antes de pedir direto para ele.');
       preferred = cg;
     }
@@ -7555,8 +7971,13 @@ async function handleApi(req, res, pathname, body) {
       paymentMethod, refusedBy: [], vitals: [], report: null,
       ratings: {}, createdAt: Date.now(),
     };
-    const medMade = materializeMedicationReminders(medClean.templates, order, u.id);
+    const medMade = materializeMedicationReminders(medClean.templates, order, u.id, { requireFuture: true });
     if (medMade.error) return sendErr(res, 400, medMade.error);
+    if (arrival) {
+      const arrivalAt = spTimeMs(orderDate, arrival);
+      const early = (medMade.reminders || []).find(r => arrivalAt && r.scheduledAt < arrivalAt);
+      if (early) return sendErr(res, 400, 'O lembrete das ' + early.time + ' é antes da chegada combinada (' + arrival + '). Escolha um horário depois que o cuidador chegar.');
+    }
     order.medicationReminders = medMade.reminders;
     // Revalida voucher/cupom SINCRONAMENTE (houve await de geocode acima):
     // sem await entre revalidar e consumir, o 2o pedido concorrente perde.
@@ -7618,7 +8039,7 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // Order sub-routes /:id/...
-  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share-revoke|share|favorite|tip|tip-check|medication-reminders|medication-given|medication-cancel))?$/);
+  const mOrder = pathname.match(/^\/api\/orders\/([^/]+)(?:\/(accept|refuse|withdraw|arrive|start|location|vitals|report|end|rate|messages|sos|cancel|payment-check|payment-retry|refund-choice|share-revoke|share|favorite|tip|tip-check|medication-reminders|medication-given|medication-cancel))?$/);
   if (mOrder) {
     const orderId = mOrder[1];
     const action = mOrder[2];
@@ -7799,9 +8220,17 @@ async function handleApi(req, res, pathname, body) {
       // cartão imediato, ou tentar Pix de novo. Pedido nunca trava.
       const wantMethod = body && ['pix', 'card'].includes(body.method) ? body.method : null;
       if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
-        if (order.payment && order.payment.chargeId && pagamentoReal()) {
-          try { await asaasRequest('DELETE', '/payments/' + order.payment.chargeId); } catch { /* cobrança antiga expira sozinha */ }
-        }
+        try {
+          const g = await guardChargeReplacement(order.payment);
+          if (g.confirmed) {
+            order.payment.paidChargeId = order.payment.chargeId;
+            const dispatch = markOrderPaid(order, 'conferencia');
+            await saveDb();
+            if (dispatch) pushNewOrder(order);
+            return sendJson(res, 200, orderView(order, u));
+          }
+        } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+        if (order.payment && order.payment.chargeId) order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
         order.payment = null;
         if (wantMethod) order.paymentMethod = wantMethod;
       }
@@ -7812,7 +8241,7 @@ async function handleApi(req, res, pathname, body) {
         if (dispatch) pushNewOrder(order);
         return sendJson(res, 200, orderView(order, u));
       }
-      try { order.paymentError = null; await createOrderCharge(order); }
+      try { order.paymentError = null; await createOrderCharge(order); if (order.payment && order._prevChargeIds) { order.payment.previousChargeIds = order._prevChargeIds; delete order._prevChargeIds; } }
       catch (e) {
         // Não trava o pedido: devolve a tela com a explicação e as opções.
         if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
@@ -7869,8 +8298,11 @@ async function handleApi(req, res, pathname, body) {
           return sendErr(res, 400, 'Confirme que o(a) idoso(a) não vai ficar sozinho(a) ao cancelar durante o plantão.', { needsElderConfirm: true, cancelPreview: preview });
         }
         const kept = preview.phase === 'antes_chegada' ? preview.fee : preview.proportional;
-        const pct = db.settings.caregiverPct || 78;
-        const caregiverPart = round2(kept * pct / 100);
+        // Mesma regra da Gestora: parte do cuidador proporcional a parte
+        // dele no plantao (inclui bonus; voucher total 0 paga proporcional
+        // bancado pela casa, nao R$ 0 pelo tempo trabalhado).
+        const mgrPreview = managerCancelPreview(order, true);
+        const caregiverPart = mgrPreview ? mgrPreview.caregiverPart : 0;
         const manager = db.users.find(x => x.role === 'manager');
         order.cancelledBy = 'family';
         order.cancelPhase = preview.phase;
@@ -7881,6 +8313,7 @@ async function handleApi(req, res, pathname, body) {
           await resolveNoCaregiver(order, choice, preview.refundable,
             preview.phase === 'antes_chegada' ? 'cancelamento antes da chegada (taxa de atendimento retida)' : 'cancelamento durante o plantão (proporcional retido)');
         } catch (e) { return sendErr(res, 502, 'Não foi possível concluir: ' + e.message + ' Tente de novo ou escolha crédito no app.'); }
+        releaseOrderBenefits(order); // voucher volta, cupom libera (igual Gestora)
         // Parte retida é dividida: cuidador (deslocamento/tempo) + Gestora.
         if (caregiverPart > 0) await payoutCaregiver(order, caregiverPart, preview.phase === 'antes_chegada' ? 'cancel_fee' : 'proportional');
         if (kept - caregiverPart > 0) db.walletEntries.push({ id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: round2(kept - caregiverPart), status: 'available', createdAt: Date.now() });
@@ -7941,6 +8374,33 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { ok: true, preferredReleased: wasPreferred && order.preferredStatus === 'released' });
     }
 
+    if (method === 'POST' && action === 'withdraw') {
+      // Desistencia ANTES da chegada: reabre o chamado na hora p/ substituto,
+      // sem taxa p/ familia e sem repasse p/ quem desistiu. Registra motivo
+      // p/ Gestora avaliar (regra: justificativa + substituto imediato).
+      const u = needRole(['caregiver']); if (!u) return;
+      if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
+      if (order.status !== 'accepted') return sendErr(res, 409, 'Depois de chegar/iniciar, fale com a Gestora para não deixar o idoso sozinho.');
+      const reason = String((body && body.reason) || '').trim().slice(0, 300);
+      if (!reason) return sendErr(res, 400, 'Escreva o motivo da desistência para a Gestora avaliar.');
+      order.withdrawals = [...(order.withdrawals || []), { caregiverId: u.id, caregiverName: u.name, reason, at: Date.now() }];
+      order.refusedBy = [...new Set([...(order.refusedBy || []), u.id])];
+      order.caregiverId = null;
+      order.acceptedAt = null;
+      order.status = 'pending';
+      order.dispatchedAt = Date.now();
+      if (order.preferredCaregiverId === u.id) order.preferredStatus = 'released';
+      order.sexPreferenceStatus = ['female','male'].includes(order.caregiverSexPreference) ? 'awaiting_favorite' : order.sexPreferenceStatus;
+      prepareSexPreferenceDispatch(order);
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId, fromUserId: 'manager', fromRole: 'manager', kind: 'caregiver_withdraw',
+        text: '⚠️ O profissional que tinha aceitado não poderá ir. Já reabrimos o chamado para outro profissional, sem você pagar de novo. A Gestora foi avisada.', createdAt: Date.now() });
+      db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: null, fromUserId: u.id, fromRole: 'caregiver', kind: 'caregiver_withdraw_manager',
+        text: '⚠️ Desistência antes da chegada: ' + (u.name || u.id) + ' — motivo: ' + reason + '. Chamado reaberto para substituto.', createdAt: Date.now() });
+      sendPushToUsers([order.familyId, ...managerIds()], { title: '⚠️ Profissional desistiu — chamando outro', body: 'O chamado foi reaberto na hora, sem novo pagamento.', tag: 'withdraw-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'caregiver_withdraw', orderId: order.id }, { urgency: 'high', ttl: 86400 });
+      await saveDb();
+      pushNewOrder(order);
+      return sendJson(res, 200, { ok: true, note: 'Desistência registrada. O chamado foi reaberto para outro profissional.' });
+    }
     if (method === 'POST' && action === 'location') {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
@@ -7958,7 +8418,10 @@ async function handleApi(req, res, pathname, body) {
       const u = needRole(['caregiver']); if (!u) return;
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
-      if (Date.now() < orderPlannedWindow(order).startsAt - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora. A chegada só pode ser marcada perto do horário combinado.');
+      const arriveWin = orderPlannedWindow(order);
+      const arriveAt = order.arrivalTime ? spTimeMs(order.date, order.arrivalTime) : null;
+      const arriveRef = arriveAt && arriveAt > arriveWin.startsAt && arriveAt < arriveWin.endsAt ? arriveAt : arriveWin.startsAt;
+      if (Date.now() < arriveRef - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora. A chegada só pode ser marcada perto do horário combinado.');
       if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já passou do horário. Fale com a Gestora.');
       const alat = Number(body && body.lat), alng = Number(body && body.lng);
       const near = await requireNearAddress(order, alat, alng, 'marcar a chegada');
