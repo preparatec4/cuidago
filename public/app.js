@@ -303,7 +303,7 @@ function cacheUserSnapshot(u){
       online:u.online, approvalStatus:u.approvalStatus, certReview:u.certReview,
       renewalDeadline:u.renewalDeadline, experienceYears:u.experienceYears, city:u.city,
       plate:u.plate, vehicle:u.vehicle, vehicles:u.vehicles, pharmacyName:u.pharmacyName,
-      savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto),
+      savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto), needsFacePhoto:!!u.needsFacePhoto,
       hasCertPhoto:!!(u.certPhoto||u.hasCertPhoto) };
     localStorage.setItem('cuidago_user', JSON.stringify(snap));
   } catch(e){}
@@ -536,6 +536,28 @@ function clearDeliveryDraft(prefix){
   A._draftCleared = A._draftCleared || {};
   A._draftCleared[prefix.replace(/-$/,'')] = true;
 }
+/* Foto do rosto (Bruno 2026-12-22): quem está sem foto vê alerta
+   VERMELHO no topo de toda tela, com botão direto para tirar a foto
+   pela câmera ao vivo. Some sozinho quando a foto é colocada. */
+function userNeedsFacePhoto(u){
+  if (!u || u.role==='manager') return false;
+  if (typeof u.needsFacePhoto==='boolean' && (u.photo || u.hasPhoto || u.needsFacePhoto)) return u.needsFacePhoto && !u.photo && !u.hasPhoto;
+  return !u.photo && !u.hasPhoto;
+}
+function facePhotoAlertHtml(){
+  if (!userNeedsFacePhoto(A.user)) return '';
+  return `<div class="face-photo-alert" role="alert">
+    <div class="face-photo-alert-title">⚠️ Favor colocar a foto do seu rosto</div>
+    <p>Seu cadastro está <b>sem a foto do rosto</b>, que é obrigatória por segurança. Sem a foto, você <b>não consegue pedir nem aceitar serviço</b>.</p>
+    <button type="button" class="face-photo-alert-btn" onclick="A.openFacePhoto()">📷 Tirar foto do rosto agora</button>
+    <p class="face-photo-alert-note">Foto tirada na hora pela câmera. Foto da galeria não é aceita.</p>
+  </div>`;
+}
+A.openFacePhoto = function(){
+  A.screen='app'; A.tab='account'; A.currentOrder=null; A.currentChat=null; A.err=''; A.msg='';
+  render(); ensureFullProfile();
+  setTimeout(()=>{ const el=document.getElementById('account-photo-card'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },80);
+};
 function render(preserveScroll){
   captureDeliveryDraft();
   if (A.screen==='app' && A.tab==='order' && typeof captureOrderFields==='function') captureOrderFields();
@@ -550,13 +572,13 @@ function render(preserveScroll){
   const installUi = sosOverlay ? '' : installBannerHtml() + installHelpHtml();
   if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); finish(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + viewChat() + voiceHelp; finish(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewChat() + voiceHelp; finish(); return; }
   if (!A.user) { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
-  if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + viewFamily() + voiceHelp;
-  else if (A.user.role === 'caregiver') app.innerHTML = installUi + viewCaregiver();
-  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + viewCourier();
-  else if (A.user.role === 'pharmacy') app.innerHTML = installUi + viewPharmacy();
+  if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewFamily() + voiceHelp;
+  else if (A.user.role === 'caregiver') app.innerHTML = installUi + facePhotoAlertHtml() + viewCaregiver();
+  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + facePhotoAlertHtml() + viewCourier();
+  else if (A.user.role === 'pharmacy') app.innerHTML = installUi + facePhotoAlertHtml() + viewPharmacy();
   else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
   finish();
@@ -2433,9 +2455,10 @@ function viewWalletGeneric(title){
   return h;
 }
 function accountPhotoCardHtml(){
-  return `<div class="card"><h3>Foto do rosto</h3>
-  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="muted small">Sem foto.</p>'}
-  ${liveSelfieHtml('account','Trocar foto do rosto ao vivo')}
+  const missing = userNeedsFacePhoto(A.user);
+  return `<div class="card" id="account-photo-card" style="${missing?'border:3px solid var(--red)':''}"><h3>${missing?'⚠️ Foto do rosto — falta colocar':'Foto do rosto'}</h3>
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="small" style="color:var(--red-dark)"><b>Sem foto do rosto.</b> Tire agora pela câmera para liberar seu cadastro.</p>'}
+  ${liveSelfieHtml('account', missing?'Colocar foto do rosto ao vivo':'Trocar foto do rosto ao vivo')}
   <button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Salvar foto tirada agora</button></div>`;
 }
 function accountDocumentCardHtml(){
@@ -3574,7 +3597,7 @@ A.saveElderProfile = async function(){
 };
 A.uploadPhoto = async function(){
   if (!A.accountSelfie || !A.accountSelfie.dataUrl) { A.err='Abra a câmera e tire a foto do rosto agora. Foto da galeria não é aceita.'; render(); return; }
-  try { const data=await api('POST','/me/photo',{photo:A.accountSelfie.dataUrl,identityCapture:A.accountSelfie.identityCapture}); A.user=data.user||A.user; A.accountSelfie=null; A.msg='Foto do rosto atualizada e conferida.'; render(); } catch(e){ A.err=e.message; render(); }
+  try { const data=await api('POST','/me/photo',{photo:A.accountSelfie.dataUrl,identityCapture:A.accountSelfie.identityCapture}); A.user=data.user||A.user; if(A.user){A.user.needsFacePhoto=false;A.user.hasPhoto=true;} cacheUserSnapshot(A.user); A.accountSelfie=null; A.msg='✅ Foto do rosto colocada e conferida. Cadastro liberado!'; render(); } catch(e){ A.err=e.message; render(); }
 };
 A.uploadAccountDocument = async function(type,inputId,label){
   const inp = document.getElementById(inputId);
@@ -5993,10 +6016,26 @@ function verificationPillsHtml(u){
   if(u.identityVerification&&u.identityVerification.status==='live-camera'&&u.identityVerification.needsVisualReview) pills.push('<span class="pill amber">📸 rosto ao vivo — conferir foto</span>');
   else if(u.identityVerification&&u.identityVerification.status==='live-camera') pills.push('<span class="pill green">📸 rosto ao vivo</span>');
   else if(u.photo) pills.push('<span class="pill amber">foto antiga/sem prova ao vivo</span>');
+  else pills.push('<span class="pill red">⚠️ SEM FOTO DO ROSTO</span>');
   Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push(v[k].needsVisualReview?'<span class="pill amber">📄 '+labels[k]+' em PDF — conferir</span>':'<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
   return pills.length?'<div class="person-status">'+pills.join(' ')+'</div>':'';
 }
 function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }
+function managerNotifyPhotoButton(u){
+  if (!u || u.photo) return '';
+  const last = u.photoNotifiedAt ? `<span class="pill amber">notificado(a) em ${dt(u.photoNotifiedAt)}${u.photoNotifyCount>1?' ('+u.photoNotifyCount+'x)':''}</span>` : '';
+  return `<button type="button" class="btn btn-red btn-sm" onclick="A.notifyFacePhoto('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔔 Notificar: falta foto do rosto</button>${last}`;
+}
+A.notifyFacePhoto = async function(userId, name){
+  if (!confirm('Notificar ' + (name||'esta pessoa') + ' agora?\n\nVai aparecer um ALERTA VERMELHO no topo do app dela: “Favor colocar a foto do seu rosto”, com botão para tirar a foto pela câmera. Também chega mensagem e push no celular, se ela tiver ativado.')) return;
+  try {
+    const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/notify-photo',{});
+    A.msg = r.note || ('Notificação enviada para ' + (name||'a pessoa') + '.');
+    A.err='';
+    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+};
 function viewManagerPeople(){
   const allPeople = A.manager.people || [];
   const people = allPeople.filter(managerPersonMatches);
@@ -6019,7 +6058,7 @@ function viewManagerPeople(){
   caregivers.forEach(u=>{
     const hasBg = !!(u.backgroundCheck && u.backgroundCheck.dataUrl);
     const hasCert = !!u.certPhoto;
-    const missing = [!hasCert?'certificado':null, !hasBg?'atestado de bons antecedentes':null].filter(Boolean);
+    const missing = [!u.photo?'foto do rosto':null, !hasCert?'certificado':null, !hasBg?'atestado de bons antecedentes':null].filter(Boolean);
     const blocked = !!(u.disabledAt || u.approvalStatus==='rejected' || u.certReview==='blocked');
     const status = blocked
       ? '<span class="pill red">🚫 Bloqueado(a) — não fica online</span>'
@@ -6038,6 +6077,7 @@ function viewManagerPeople(){
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
     </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
+    ${managerNotifyPhotoButton(u)}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${managerEditPersonHtml(u)}</div>`;
@@ -6049,7 +6089,7 @@ function viewManagerPeople(){
     const hasBg=!!(u.backgroundCheck&&u.backgroundCheck.dataUrl);
     const blocked=!!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked');
     const status=blocked?'<span class="pill red">🚫 Bloqueado(a) — não fica online</span>'
-      :!hasBg?'<span class="pill amber">⏳ Pendente: falta atestado de bons antecedentes — não fica online nem aceita faxina</span>'
+      :(!u.photo||!hasBg)?`<span class="pill amber">⏳ Pendente: falta ${[!u.photo?'foto do rosto':null,!hasBg?'atestado de bons antecedentes':null].filter(Boolean).join(' e ')} — não fica online nem aceita faxina</span>`
       :`<span class="pill green">✅ Liberado(a)${u.online?' e online':' (offline)'}</span>`;
     h+=`<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
     <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
@@ -6057,7 +6097,7 @@ function viewManagerPeople(){
     <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}</div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -6071,8 +6111,8 @@ function viewManagerPeople(){
     const blocked = !!(u.disabledAt || u.approvalStatus==='rejected');
     const status = blocked
       ? '<span class="pill red">🚫 Bloqueado — não fica online</span>'
-      : (!hasBg || !hasCnh)
-        ? `<span class="pill amber">⏳ Pendente: falta ${[!hasCnh?'foto da CNH':null,!hasBg?'atestado de bons antecedentes':null].filter(Boolean).join(' e ')} — confira antes de liberar</span>`
+      : (!u.photo || !hasBg || !hasCnh)
+        ? `<span class="pill amber">⏳ Pendente: falta ${[!u.photo?'foto do rosto':null,!hasCnh?'foto da CNH':null,!hasBg?'atestado de bons antecedentes':null].filter(Boolean).join(' e ')} — não fica online nem aceita corrida</span>`
         : `<span class="pill green">✅ Liberado${u.online?' e online':' (offline)'}</span>`;
     h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
     <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>
@@ -6087,6 +6127,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'&&hasBg&&!blocked?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
+    ${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
@@ -6102,17 +6143,19 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
+    ${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('family');
   h += `<h2>Clientes / Famílias (${families.length})</h2>`;
   if (!families.length) h += `<div class="empty">Nenhum cliente cadastrado ainda.</div>`;
   families.forEach(u=>{
-    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
-    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div>
+    h += `<div class="card person-card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}">
+    <div class="person-head">${personAvatarHtml(u)}<div><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
+    <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div></div></div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('RG/CNH', (managerDocumentOf(u,'rg-cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','rg-cnh')`, 'sem documento')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
@@ -6321,7 +6364,8 @@ async function applyDeepLink(){
   if (!abrir || !A.user) return;
   A.pendingDeepLink = '';
   try {
-    if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; render(); }
+    if (abrir==='conta-foto' && A.user.role!=='manager') { A.openFacePhoto(); }
+    else if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; render(); }
     else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; render(); }
     else if (abrir==='sos' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; A.msg='🚨 SOS Família acionado — veja os SOS abertos no Painel.'; render(); if(A.refreshManagerDashboard) A.refreshManagerDashboard(true); }
     else if (abrir.startsWith('pedido:')) { const id=abrir.slice(7); if (id) await A.openOrder(id); }

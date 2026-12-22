@@ -2246,6 +2246,8 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   if (rest.savedCard) { const { token, customerId, ...cardMeta } = rest.savedCard; rest.savedCard = { hasSavedCard: !!token, ...cardMeta }; if (!token) rest.savedCard = null; }
   delete rest.asaasCustomerId;
   if (rest.prime !== undefined) rest.prime = primeStatusView(u);
+  rest.needsFacePhoto = needsFacePhoto(u);
+  rest.hasPhoto = !!u.photo;
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
@@ -2485,12 +2487,26 @@ function validateLiveSelfie(photo,proof,exceptUserId){
 function consumeLiveSelfie(check){ const s=identityCaptureSessions.get(check&&check.nonce); if(s) s.usedAt=Date.now(); }
 
 function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroundCheck.dataUrl); }
+// Foto do rosto (Bruno 2026-12-22): cadastro novo já exige selfie ao vivo,
+// mas conta manual/antiga sem foto precisa ser cobrada dentro do app:
+// alerta vermelho no topo, botão na Gestora para notificar, e sem foto
+// não pede nem aceita serviço (família não pede; profissional não fica
+// online nem aceita). Some sozinho quando a foto é colocada.
+function needsFacePhoto(u) { return !!(u && u.role !== 'manager' && !u.deletedAt && !u.photo); }
+const FACE_PHOTO_TITLE = '⚠️ Favor colocar a foto do seu rosto';
+const FACE_PHOTO_MESSAGE = 'Seu cadastro no CuidaGo está sem a foto do rosto, que é obrigatória por segurança. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço. Obrigado! — Equipe Prepara Téc/CuidaGo';
+function facePhotoError(u) {
+  return needsFacePhoto(u)
+    ? 'Falta a foto do seu rosto. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço.'
+    : null;
+}
 // Cuidador só trabalha com certificado E atestado (Bruno 2026-12-15, foto da
 // Gestora): pendente de documento não fica online, não recebe chamado e não
 // aceita plantão. Renovação dentro do prazo continua liberada.
 function caregiverDocumentError(u) {
   if (!u || u.role !== 'caregiver') return null;
   const missing = [];
+  if (!u.photo) missing.push('foto do rosto tirada ao vivo');
   if (!isCleaner(u) && !u.certPhoto) missing.push('certificado');
   if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
   return missing.length
@@ -2505,6 +2521,7 @@ function caregiverCanWork(u) {
 function transportBackgroundCheckError(u) {
   if (!['courier','driver'].includes(u && u.role)) return null;
   const missing=[];
+  if (!u.photo) missing.push('foto do rosto tirada ao vivo');
   if (!u.cnhPhoto && !(u.documents||[]).some(d=>d.type==='cnh'&&d.dataUrl)) missing.push('foto da CNH conferida');
   if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
   return missing.length ? 'Envie na aba Conta: ' + missing.join(' e ') + '. Sem documento conferido, motorista/motoqueiro não fica online nem recebe corridas.' : null;
@@ -5531,6 +5548,7 @@ async function handleApi(req, res, pathname, body) {
     if (!check.ok) return sendErr(res, 422, check.error, { field: 'photo' });
     consumeLiveSelfie(check);
     u.photo = body.photo; u.identityVerification = check.meta;
+    u.photoAlertResolvedAt = Date.now();
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
@@ -6701,6 +6719,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/shop/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
+    if (facePhotoError(u)) return sendErr(res, 403, facePhotoError(u), { field: 'photo', needsFacePhoto: true });
     if (expireShopOrders()) await saveDb();
     const cfg = shopConfig();
     if (!cfg.enabled) return sendErr(res, 409, 'A lojinha ainda não está aberta. Quando a Gestora cadastrar produtos, ela abre aqui.');
@@ -7107,6 +7126,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/delivery/checkout') {
     const u = needRole(['family','caregiver']); if (!u) return;
+    if (facePhotoError(u)) return sendErr(res, 403, facePhotoError(u), { field: 'photo', needsFacePhoto: true });
     if (expireDeliveryOrders()) await saveDb();
     const b = body || {};
     const kind = ['pharmacy','errand','caregiver_ride','elderly_ride','person_ride'].includes(b.kind) ? b.kind : null;
@@ -7960,6 +7980,7 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
+    if (facePhotoError(u)) return sendErr(res, 403, facePhotoError(u), { field: 'photo', needsFacePhoto: true });
     const { place: rawPlace, duration: rawDuration, level, address, hospital, elder, paymentMethod, shift: rawShift, date, arrivalTime, h24Mode, couponCode, referralCode, voucherId, preferredCaregiverId, caregiverSexPreference: rawSexPreference, medicationReminders, saveAddress, saveElder, serviceType: rawServiceType, cleaningSize, observation } = body || {};
     const isCleaning = rawServiceType === 'cleaning';
     const place = isCleaning ? 'home' : rawPlace;
@@ -8992,6 +9013,38 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     const list = (db.managerNotifications || []).slice(0, 100);
     return sendJson(res, 200, { ok:true, notifications:list, unread:list.filter(n=>!n.readAt).length });
+  }
+  // Gestora clica no perfil da pessoa sem foto e notifica dali mesmo
+  // (Bruno 2026-12-22): push + mensagem na caixa dela + alerta vermelho
+  // no topo do app dela até colocar a foto do rosto ao vivo.
+  const mNotifyPhoto = pathname.match(/^\/api\/manager\/people\/([^/]+)\/notify-photo$/);
+  if (method === 'POST' && mNotifyPhoto) {
+    const u = needRole(['manager']); if (!u) return;
+    const target = findUserById(decodeURIComponent(mNotifyPhoto[1]));
+    if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
+    if (target.disabledAt) return sendErr(res, 409, 'Esta conta está desativada/bloqueada. Libere a conta antes de notificar.');
+    if (!needsFacePhoto(target)) return sendErr(res, 409, (target.name || 'Esta pessoa') + ' já tem foto do rosto no cadastro. Não precisa notificar.');
+    const now = Date.now();
+    const alert = { id: nextId('al'), kind: 'face_photo_required',
+      title: FACE_PHOTO_TITLE, message: FACE_PHOTO_MESSAGE,
+      target: 'person', targetLabel: 'Individual: ' + (target.name || 'Pessoa cadastrada') + ' (foto do rosto)',
+      recipientName: target.name || '', recipientRoleLabel: messageRoleLabel(target),
+      recipientIds: [target.id], recipientCount: 1,
+      pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: now };
+    db.alerts.push(alert);
+    db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager',
+      title: FACE_PHOTO_TITLE, text: FACE_PHOTO_MESSAGE, kind: 'face_photo_required', broadcastId: alert.id, createdAt: now });
+    target.photoNotifiedAt = now;
+    target.photoNotifyCount = (target.photoNotifyCount || 0) + 1;
+    await saveDb();
+    const push = await sendPushToUsers([target.id], {
+      title: FACE_PHOTO_TITLE, body: FACE_PHOTO_MESSAGE, tag: 'foto-rosto-' + target.id,
+      url: '/?abrir=conta-foto', kind: 'face_photo_required', requireInteraction: true,
+    }, { urgency: 'high', ttl: 86400 });
+    alert.pushSent = push.sent; alert.pushFailed = push.failed;
+    await saveDb();
+    return sendJson(res, 201, { ok: true, alert, person: sanitizeUser(target, true),
+      note: 'Notificação enviada para ' + (target.name || 'a pessoa') + ': alerta vermelho no topo do app dela, mensagem na caixa de entrada' + (push.sent ? ' e push no celular.' : ' (push não entregue — o alerta aparece quando ela abrir o app).') });
   }
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;

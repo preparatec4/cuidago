@@ -306,3 +306,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .elderly-check{flex:0 0 auto;width:24px;height:24px;border-radius:50%;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:800;background:#fff}
 .elderly-choice.on .elderly-check{background:var(--blue);border-color:var(--blue);color:#fff}
 @media(max-width:420px){.elderly-choices{grid-template-columns:1fr}}
+
+/* Alerta vermelho foto do rosto (Bruno 2026-12-22) */
+.face-photo-alert{background:linear-gradient(135deg,#b91c1c,#dc2626);color:#fff;border:3px solid #7f1d1d;border-radius:16px;padding:16px;margin:10px 0 14px;box-shadow:0 8px 24px rgba(185,28,28,.35)}
+.face-photo-alert-title{font-size:21px;font-weight:900;line-height:1.2}
+.face-photo-alert p{margin:8px 0;font-size:15px;line-height:1.45}
+.face-photo-alert-btn{display:block;width:100%;background:#fff;color:#b91c1c;border:0;border-radius:12px;padding:15px 12px;font-size:17px;font-weight:900;cursor:pointer;margin-top:10px}
+.face-photo-alert-btn:active{transform:scale(.99)}
+.face-photo-alert-note{font-size:13px;opacity:.92;text-align:center}
