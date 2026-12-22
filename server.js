@@ -353,7 +353,8 @@ function managerDashboardData() {
       supportOpen:(db.supportTickets||[]).filter(t=>t.status==='open').length,
       withdrawalsPending:(db.withdrawRequests||[]).filter(t=>t.status==='pending').length,
       payoutsPending:(db.walletEntries||[]).filter(e=>e.type==='credit'&&e.status==='pending').length,
-      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')).length },
+      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')).length,
+      passwordPending:passwordPendencyList().pending.length },
     push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
       totalDevices:(db.pushSubs||[]).length },
     notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers,
@@ -2624,6 +2625,53 @@ function clearProvisional(user) {
   user.mustChangePassword = false;
   user.provisionalSetAt = null;
   user.provisionalExpiresAt = null;
+}
+// Senhas pendentes (Bruno 2026-12-22): o automático é a regra — código de
+// recuperação e provisória vão direto ao celular da pessoa. Só vira
+// pendência manual quando o push NÃO entrega (sem notificação ativa no
+// aparelho dela). Aí a pessoa entra na lista da aba "Senhas pendentes" da
+// Gestora — e só ela, não a lista de todos — para o Bruno enviar dali.
+function resolvePasswordHelp(user, how) {
+  if (!user) return;
+  if (user.passwordHelp && user.passwordHelp.status === 'pending') {
+    user.passwordHelp = { ...user.passwordHelp, status: 'resolved', resolvedAt: Date.now(), resolvedHow: how || 'resolvido' };
+  }
+  for (const n of (db.managerNotifications || [])) {
+    if (n.kind === 'password_reset' && n.userId === user.id && !n.readAt) n.readAt = Date.now();
+  }
+}
+function passwordPendencyList() {
+  const byUser = new Map();
+  const entry = (u, requestedAt) => ({
+    userId: u.id, name: u.name || 'Pessoa cadastrada', email: u.email || '', phone: u.phone || '',
+    city: u.city || null, role: u.role, professionalType: u.professionalType || null,
+    vehicleTypes: u.vehicleTypes || [], requestedAt: requestedAt || null,
+    reason: 'sem_push',
+    reasonLabel: 'O código automático não chegou no celular dela (sem notificação ativa no aparelho). Envie a senha provisória daqui: se o push falhar de novo, a tela mostra a provisória para você repassar conferindo a identidade.',
+  });
+  for (const u of (db.users || [])) {
+    if (!u || u.deletedAt || u.disabledAt || u.role === 'manager') continue;
+    if (u.passwordHelp && u.passwordHelp.status === 'pending') byUser.set(u.id, entry(u, u.passwordHelp.requestedAt));
+  }
+  // Pendências anteriores a este registro: avisos de recuperação já no
+  // Painel contam, salvo se a pessoa já trocou a senha depois do pedido.
+  for (const n of (db.managerNotifications || [])) {
+    if (n.kind !== 'password_reset' || !n.userId || byUser.has(n.userId)) continue;
+    const u = (db.users || []).find(x => x.id === n.userId);
+    if (!u || u.deletedAt || u.disabledAt || u.role === 'manager') continue;
+    if (u.passwordChangedAt && n.createdAt && u.passwordChangedAt > n.createdAt) continue;
+    if (u.passwordHelp && u.passwordHelp.status === 'resolved' && (u.passwordHelp.resolvedAt || 0) > (n.createdAt || 0)) continue;
+    byUser.set(u.id, entry(u, n.createdAt));
+  }
+  const pending = [...byUser.values()].sort((a, b) => (b.requestedAt || 0) - (a.requestedAt || 0));
+  const awaitingChange = (db.users || [])
+    .filter(u => u && !u.deletedAt && !u.disabledAt && u.role !== 'manager' && u.mustChangePassword && !byUser.has(u.id))
+    .map(u => ({ userId: u.id, name: u.name || 'Pessoa cadastrada', email: u.email || '', phone: u.phone || '',
+      city: u.city || null, role: u.role, professionalType: u.professionalType || null,
+      vehicleTypes: u.vehicleTypes || [], provisionalSetAt: u.provisionalSetAt || null,
+      provisionalExpiresAt: u.provisionalExpiresAt || null }))
+    .sort((a, b) => (b.provisionalSetAt || 0) - (a.provisionalSetAt || 0));
+  return { pending, awaitingChange, generatedAt: Date.now() };
 }
 
 // --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
@@ -5217,15 +5265,24 @@ async function handleApi(req, res, pathname, body) {
         body: 'Digite este código na tela "Esqueci minha senha" e crie sua senha nova. Vale 15 minutos e só pode ser usado uma vez.',
         tag: 'reset-code-' + u.id, url: '/', kind: 'password_reset_code', requireInteraction: true,
       }, { urgency: 'high', ttl: 900 });
-      if (!push.sent) {
+      if (push.sent) {
+        // Automático entregou: nenhuma pendência manual para a Gestora.
+        resolvePasswordHelp(u, 'codigo_automatico');
+        await saveDb();
+      } else {
+        // Único caso manual: sem notificação ativa no celular dela. Vira
+        // pendência na aba "Senhas pendentes" (só quem precisa), e tocar
+        // no aviso abre direto nessa aba, na pessoa certa.
+        u.passwordHelp = { status: 'pending', requestedAt: Date.now(), reason: 'sem_push' };
         if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
+        db.managerNotifications = db.managerNotifications.filter(n => !(n.kind === 'password_reset' && n.userId === u.id));
         db.managerNotifications.unshift({ id: nextId('mn'), kind: 'password_reset', userId: u.id,
-          title: '🔑 Recuperação de senha sem push',
-          body: (u.name || 'Pessoa cadastrada') + ' (' + cleanEmail + ') pediu recuperação, mas o código não chegou no celular dela (sem notificação ativa). Código válido por 15 minutos: ' + code + '. Confira a identidade antes de passar o código.',
+          title: '🔑 Senha pendente: ' + (u.name || 'Pessoa cadastrada'),
+          body: (u.name || 'Pessoa cadastrada') + ' (' + cleanEmail + ') pediu recuperação, mas o código automático não chegou no celular dela (sem notificação ativa). Toque para abrir Senhas pendentes e enviar a provisória para ela.',
           createdAt: Date.now(), readAt: null });
         db.managerNotifications = db.managerNotifications.slice(0, 200);
         const manager = db.users.find(x => x.role === 'manager' && !x.deletedAt);
-        if (manager) sendPushToUsers([manager.id], { title: '🔑 Recuperação de senha no CuidaGo', body: (u.name || cleanEmail) + ' pediu recuperação e o código não chegou no celular dela. Abra a Gestora para ver o código.', tag: 'reset-' + u.id, url: '/', kind: 'password_reset' }, { urgency: 'high', ttl: 3600 });
+        if (manager) sendPushToUsers([manager.id], { title: '🔑 Senha pendente no CuidaGo', body: (u.name || cleanEmail) + ' pediu recuperação e o código não chegou no celular dela. Toque para enviar a provisória.', tag: 'reset-' + u.id, url: '/?abrir=senhas:' + u.id, kind: 'password_reset', requireInteraction: true }, { urgency: 'high', ttl: 86400 });
         await saveDb();
       }
     }
@@ -5252,6 +5309,7 @@ async function handleApi(req, res, pathname, body) {
     u.passwordHash = hashPassword(newPassword, u.salt);
     u.passwordChangedAt = Date.now();
     clearProvisional(u);
+    resolvePasswordHelp(u, 'codigo');
     db.sessions = db.sessions.filter(x => x.userId !== u.id);
     delete db.resetCodes[cleanEmail];
     await saveDb();
@@ -5274,6 +5332,7 @@ async function handleApi(req, res, pathname, body) {
     u.passwordHash = hashPassword(newPassword, u.salt);
     u.passwordChangedAt = Date.now();
     clearProvisional(u);
+    resolvePasswordHelp(u, 'troca_obrigatoria');
     const myToken = (req.headers.authorization || '').replace(/^Bearer\s+/, '');
     db.sessions = db.sessions.filter(x => x.userId !== u.id || x.token === myToken);
     notifyPersonInbox(u, '🔑 Senha trocada',
@@ -9160,6 +9219,14 @@ async function handleApi(req, res, pathname, body) {
     const list = (db.managerNotifications || []).slice(0, 100);
     return sendJson(res, 200, { notifications:list, unread:list.filter(n=>!n.readAt).length });
   }
+  // Aba "Senhas pendentes" (Bruno 2026-12-22): SOMENTE quem está aguardando
+  // envio manual de senha (automático não entregou), cada um com botão de
+  // enviar no próprio cartão. Provisórias já enviadas aguardando a pessoa
+  // trocar vêm separadas, sem misturar com a lista de todos.
+  if (method === 'GET' && pathname === '/api/manager/password-pendencies') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, passwordPendencyList());
+  }
   if (method === 'POST' && pathname === '/api/manager/notifications/read') {
     const u = needRole(['manager']); if (!u) return;
     const id = body && body.id;
@@ -9223,8 +9290,12 @@ async function handleApi(req, res, pathname, body) {
       body: 'Entre com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.',
       tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
     }, { urgency: 'high', ttl: 172800 });
+    // Enviou da aba de pendências (ou do perfil): sai da lista na hora.
+    // Se o push falhou, a nota abaixo mostra a provisória para repassar.
+    resolvePasswordHelp(target, push.sent ? 'provisoria_automatica' : 'provisoria_repassada_gestora');
+    await saveDb();
     const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
-    return sendJson(res, 201, { ok: true, pushSent: push.sent,
+    return sendJson(res, 201, { ok: true, pushSent: push.sent, passwordPendencies: passwordPendencyList(),
       // Sem push entregue, a Gestora recebe a provisória para repassar
       // conferindo a identidade (mesmo fallback da recuperação).
       provisional: push.sent ? undefined : provisional,

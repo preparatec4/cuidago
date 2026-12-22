@@ -16,7 +16,7 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null },
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
@@ -382,15 +382,16 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
-  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}</button>`).join('');
+  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}</button>`).join('');
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
   if (tab==='account') ensureFullProfile();
   if (tab==='monitoring') A.refreshMonitoring(true);
   if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
   if (A.user && A.user.role==='manager' && tab==='orders') A.refreshManagerOrders(true);
+  if (A.user && A.user.role==='manager' && tab==='passwords') A.refreshPasswordPendencies(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; A.manager.messagePeople=v.people||[]; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
@@ -1212,7 +1213,7 @@ async function loadCommon(){
   if (A.user && A.user.role === 'manager') {
     // Pessoas/Finanças/Anúncios carregam só ao abrir a aba (são as respostas
     // mais pesadas, com fotos e documentos). A abertura é o Monitoramento.
-    job(api('GET','/manager/dashboard'), v => { A.manager.dashboard = v; A.manager.notifications = v.notifications || []; if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set((v.notifications||[]).map(n=>n.id)); });
+    job(api('GET','/manager/dashboard'), v => { A.manager.dashboard = v; A.manager.notifications = v.notifications || []; A.managerPasswordPending=(v.attention&&v.attention.passwordPending)||0; if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set((v.notifications||[]).map(n=>n.id)); });
     job(api('GET','/manager/monitoring'), v => { A.manager.monitoring = v; A.monitorSignature = monitoringSignature(v); });
     job(api('GET','/manager/orders'), v => { A.manager.orders = v; });
   }
@@ -1327,6 +1328,8 @@ async function pollOnce(){
           }
         }
         A.manager.dashboard = dash; A.manager.notifications = notes;
+        const pwPending=(dash.attention&&dash.attention.passwordPending)||0;
+        if (pwPending !== A.managerPasswordPending) { A.managerPasswordPending=pwPending; setTabbar(); if (A.tab==='passwords' && !isEditing()) await A.refreshPasswordPendencies(true); }
         if (!isEditing() && A.screen==='app' && A.tab==='dashboard') render(true);
       } catch(e){}
       if (A.screen==='app' && A.tab==='orders' && !isEditing()) {
@@ -4969,6 +4972,7 @@ A.sendChat = async function(ev){
 function viewManager(){
   if (A.tab==='dashboard' || A.tab==='home') return viewManagerDashboard();
   if (A.tab==='orders') return viewManagerOrders();
+  if (A.tab==='passwords') return viewManagerPasswords();
   if (A.tab==='monitoring') return viewManagerMonitoring();
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
@@ -4980,6 +4984,7 @@ function viewManager(){
 
 A.refreshManagerDashboard = async function(renderAfter){
   try { const v=await api('GET','/manager/dashboard'); A.manager.dashboard=v; A.manager.notifications=v.notifications||[];
+    A.managerPasswordPending=(v.attention&&v.attention.passwordPending)||0;
     if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds=new Set((v.notifications||[]).map(n=>n.id));
     if (renderAfter && A.tab==='dashboard' && !isEditing()) render();
   } catch(e){ if(renderAfter){A.err=e.message;render();} }
@@ -5069,6 +5074,51 @@ function viewManagerOrders(){
   return h;
 }
 
+// Aba Senhas pendentes (Bruno 2026-12-22): o envio é AUTOMÁTICO — código
+// de recuperação e provisória vão direto ao celular da pessoa. Só aparece
+// aqui quem o automático não alcançou (sem notificação ativa no aparelho
+// dela). Clicar na notificação/pendência cai direto nesta aba, na pessoa
+// certa — nunca na lista de todos. Enviou, sai da lista.
+A.refreshPasswordPendencies = async function(renderAfter){
+  try { const v=await api('GET','/manager/password-pendencies'); A.manager.passwordPendencies=v;
+    A.managerPasswordPending=(v.pending||[]).length;
+    if (renderAfter && A.tab==='passwords' && !isEditing()) render();
+  } catch(e){ if(renderAfter){A.err=e.message;render();} }
+};
+A.openPasswordPendencies = async function(userId){
+  A.highlightPasswordUserId=userId||'';
+  A.screen='app'; A.tab='passwords'; A.currentOrder=null; A.currentChat=null; A.err=''; A.msg='';
+  render();
+  await A.refreshPasswordPendencies(false);
+  render();
+  if (userId) setTimeout(()=>{ const el=document.getElementById('password-pending-'+userId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },120);
+};
+function viewManagerPasswords(){
+  const data=A.manager.passwordPendencies;
+  let h=`<h1>🔑 Senhas pendentes</h1>${banner()}`;
+  h+=`<p class="muted small">O envio é <b>automático</b>: quem toca em “Esqueci minha senha” recebe o código direto no celular e cria a senha nova na hora, sem você fazer nada. Só aparece aqui quem o automático <b>não alcançou</b> — sem notificação ativa no aparelho dela. Toque em enviar e a pessoa sai desta lista.</p>`;
+  if(!data) return h+`<div class="empty">Carregando quem está aguardando senha…</div><button class="btn btn-blue" onclick="A.refreshPasswordPendencies(true)">Atualizar agora</button>`;
+  const pending=data.pending||[], awaiting=data.awaitingChange||[];
+  h+=`<h2>⏳ Aguardando você enviar (${pending.length})</h2>`;
+  h+=pending.length?pending.map(u=>`<div class="card" id="password-pending-${esc(u.userId)}" style="${A.highlightPasswordUserId===u.userId?'border:3px solid #dc2626':''}">
+    <h3 style="margin:0">🔑 ${esc(u.name)}</h3>
+    <div class="meta">${managerRoleLabel(u)}${u.city?' · '+esc(u.city):''} · pediu ${dt(u.requestedAt)}</div>
+    <div class="meta">✉️ ${esc(u.email||'—')}${u.phone?' · 📱 '+esc(u.phone):''}</div>
+    <p class="small">${esc(u.reasonLabel||'')}</p>
+    <button type="button" class="btn btn-blue" onclick="A.sendProvisional('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória para ${esc(String(u.name||'').trim().split(/\s+/)[0]||'ela')}</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="A.talkToPerson('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">💬 Falar com ela</button>
+  </div>`).join('')
+    :`<div class="empty">✅ Ninguém aguardando envio. O automático está dando conta: código e provisória chegam direto no celular de quem pede.</div>`;
+  if(awaiting.length){
+    h+=`<h2>🕐 Provisória enviada, aguardando a pessoa trocar (${awaiting.length})</h2><p class="small muted">Estas já receberam. Ao entrar com a provisória, o app obriga criar a senha nova na hora. Só reenvie se ela perdeu.</p>`;
+    h+=awaiting.map(u=>`<div class="card"><h3 style="margin:0">${esc(u.name)}</h3>
+      <div class="meta">${managerRoleLabel(u)}${u.city?' · '+esc(u.city):''} · provisória enviada ${dt(u.provisionalSetAt)}${u.provisionalExpiresAt?' · vale até '+dt(u.provisionalExpiresAt):''}</div>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="A.sendProvisional('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Reenviar provisória</button>
+    </div>`).join('');
+  }
+  h+=`<button class="btn btn-ghost btn-sm" onclick="A.refreshPasswordPendencies(true)">↻ Atualizar lista</button>`;
+  return h;
+}
 function viewManagerDashboard(){
   const d=A.manager.dashboard;
   let h=`<h1>▦ Painel da Gestora</h1>${banner()}`;
@@ -5101,12 +5151,13 @@ function viewManagerDashboard(){
     <button class="btn btn-red btn-sm" onclick="A.goTab('radar')">◎ Radar de famílias</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">✉ Mensagens</button>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
+    ${at.passwordPending>0?`<div class="cert-banner" style="background:#fee2e2;border:2px solid #dc2626"><b>🔑 ${at.passwordPending} pessoa(s) aguardando envio de senha.</b> O automático não alcançou o celular dela(s). Toque para abrir só quem precisa e enviar daqui.<br><button type="button" class="btn btn-red btn-sm" onclick="A.openPasswordPendencies('')">🔑 Abrir Senhas pendentes</button></div>`:''}
     ${at.pharmaciesPending>0?`<div class="cert-banner" style="background:#fef3c7;border:2px solid #f59e0b"><b>🏪 ${at.pharmaciesPending} loja(s)/farmácia(s) aguardando sua aprovação.</b> Cliente só consegue pedir depois que você aprovar e a loja cadastrar produtos.<br><button type="button" class="btn btn-green btn-sm" onclick="A.managerQuickPeople('pharmacy','pending')">✅ Ver e aprovar lojas</button></div>`:''}
     <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
   const notes=d.notifications||[];
   h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
   if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
-  h+=notes.length?notes.slice(0,50).map(n=>`<div class="card" onclick="A.openManagerNotification('${esc(n.id)}')" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>Toque para abrir ›</b></div></div>`).join('')
+  h+=notes.length?notes.slice(0,50).map(n=>`<div class="card" onclick="${n.kind==='password_reset'&&n.userId?`A.openPasswordPendencies('${esc(n.userId)}')`:`A.openManagerNotification('${esc(n.id)}')`}" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>${n.kind==='password_reset'?'Toque para enviar a senha ›':'Toque para abrir ›'}</b></div></div>`).join('')
     :'<div class="empty">Nenhum aviso registrado ainda. Quando alguém se cadastrar ou pedir recuperação de senha, aparece aqui e vibra no seu celular.</div>';
   const openNote=notes.find(n=>n.id===A.openManagerNotificationId);
   if(openNote){
@@ -6263,7 +6314,9 @@ A.sendProvisional = async function(userId, name){
     const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/send-provisional',{});
     A.msg = r.note || ('Senha provisória enviada para ' + (name||'a pessoa') + '.');
     A.err='';
+    if (r.passwordPendencies) { A.manager.passwordPendencies=r.passwordPendencies; A.managerPasswordPending=(r.passwordPendencies.pending||[]).length; }
     try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+    if (A.tab==='passwords') await A.refreshPasswordPendencies(false);
   } catch(e){ A.err=e.message; A.msg=''; }
   render();
 };
@@ -6617,6 +6670,8 @@ async function applyDeepLink(){
       await reloadShop(); render();
       setTimeout(()=>{ const el=document.getElementById('shop-order-'+A.highlightShopOrderId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80);
     }
+    else if (abrir.startsWith('senhas:') && A.user.role==='manager') { await A.openPasswordPendencies(abrir.slice(7)); }
+    else if (abrir==='senhas' && A.user.role==='manager') { await A.openPasswordPendencies(''); }
     else if (abrir.startsWith('pessoa:') && A.user.role==='manager') { await A.openManagerPerson(abrir.slice(7)); }
     else if (abrir==='painel' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; await A.refreshManagerDashboard(false); render(); }
     else if (abrir.startsWith('compra-lojinha:') && A.user.role==='manager') {
