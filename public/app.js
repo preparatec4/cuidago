@@ -20,7 +20,7 @@ const A = {
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
-  messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
+  messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messagePersonName: '', messageTitle: '', messageBody: '', unreadMessages: 0, orderMsgDraft: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
@@ -384,7 +384,7 @@ function setTabbar(){
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
-  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
+  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}</button>`).join('');
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
   if (tab==='account') ensureFullProfile();
@@ -394,10 +394,10 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; A.manager.messagePeople=v.people||[]; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
-  if (A.user && A.user.role!=='manager' && tab==='messages') Promise.all([
+  if (A.user && A.user.role!=='manager' && tab==='messages') { A.unreadMessages=0; api('POST','/messages/read',{}).catch(()=>{}); Promise.all([
       api('GET','/messages').then(v=>{ A.inbox=v||[]; }).catch(()=>{}),
       api('GET','/alerts').then(v=>{ A.alerts=(v&&v.alerts)||v||[]; }).catch(()=>{})
-    ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); });
+    ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); }); }
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
@@ -544,6 +544,14 @@ function userNeedsFacePhoto(u){
   if (typeof u.needsFacePhoto==='boolean' && (u.photo || u.hasPhoto || u.needsFacePhoto)) return u.needsFacePhoto && !u.photo && !u.hasPhoto;
   return !u.photo && !u.hasPhoto;
 }
+/* Mensagem nova da Prepara Téc piscando (Bruno 2026-12-22): faixa pulsante
+   no topo + selo piscando na aba Mensagens, até a pessoa abrir e ler. */
+function unreadMessageAlertHtml(){
+  if (!A.user || A.user.role==='manager' || !(A.unreadMessages>0) || A.tab==='messages') return '';
+  return `<div class="unread-msg-alert blink-slow" role="alert" onclick="A.goTab('messages')">
+    <b>💬 Você tem ${A.unreadMessages} mensagem(ns) nova(s) da Prepara Téc!</b>
+    <span>Toque aqui para ler agora ›</span></div>`;
+}
 function facePhotoAlertHtml(){
   if (!userNeedsFacePhoto(A.user)) return '';
   return `<div class="face-photo-alert" role="alert">
@@ -572,13 +580,13 @@ function render(preserveScroll){
   const installUi = sosOverlay ? '' : installBannerHtml() + installHelpHtml();
   if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); finish(); return; }
-  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
-  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewChat() + voiceHelp; finish(); return; }
+  if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
+  if (A.screen === 'chat' && A.currentChat) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewChat() + voiceHelp; finish(); return; }
   if (!A.user) { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
-  if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + viewFamily() + voiceHelp;
-  else if (A.user.role === 'caregiver') app.innerHTML = installUi + facePhotoAlertHtml() + viewCaregiver();
-  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + facePhotoAlertHtml() + viewCourier();
-  else if (A.user.role === 'pharmacy') app.innerHTML = installUi + facePhotoAlertHtml() + viewPharmacy();
+  if (A.user.role === 'family') app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewFamily() + voiceHelp;
+  else if (A.user.role === 'caregiver') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewCaregiver();
+  else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewCourier();
+  else if (A.user.role === 'pharmacy') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewPharmacy();
   else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
   finish();
@@ -1016,6 +1024,7 @@ A.submitRegister = async function(ev){
       if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
       body.docPhoto = await documentFileToDataURL(doc,'RG ou CNH');
     }
+    body.origin = captureOrigin();
     const data = await api('POST','/auth/register', body);
     A.registrationSelfie = null;
     await afterLogin(data);
@@ -1173,6 +1182,11 @@ function orderPollSignature(o){
 }
 async function pollOnce(){
   if (!A.user || !A.token) return;
+  if (A.user.role !== 'manager') {
+    try { const v = await api('GET','/messages/unread'); const n = (v && v.unread) || 0;
+      if (n !== A.unreadMessages) { A.unreadMessages = n; setTabbar(); if (!isEditing() && A.screen==='app') render(true); }
+    } catch(e){}
+  }
   refreshSavedCard(false);
   try {
     if (A.user.role !== 'manager' && A.screen === 'app' && A.tab === 'messages') {
@@ -4883,7 +4897,12 @@ function viewManagerOrders(){
       <div class="kv"><span>Pedido feito em</span><b>${dt(open.createdAt)}</b></div>
       <div class="kv"><span>Valor</span><b>${BRL(open.total)}</b></div>
       ${(open.detail||[]).map(d=>`<div class="kv"><span>${esc(d[0])}</span><b>${esc(d[1])}</b></div>`).join('')}
-      ${open.familyId ? `<button class="btn btn-green" onclick="A.talkToPerson('${esc(open.familyId)}','${esc(String(open.familyName||'').replace(/'/g,''))}')">💬 Falar com ${esc(String(open.familyName||'quem pediu').trim().split(/\s+/)[0])}</button>` : ''}
+      <h3 style="margin:14px 0 6px">💬 Mensagem para ${esc(String(open.familyName||'quem pediu').trim().split(/\s+/)[0])}</h3>
+      ${(open.thread&&open.thread.length)?open.thread.map(m=>`<div class="card" style="margin:6px 0;padding:10px"><p style="margin:0">${esc(m.text)}</p><div class="small muted">${dt(m.createdAt)} · ${m.readAt?'✅ lida':'⏳ ainda não lida — está piscando no app dela'}</div></div>`).join(''):'<p class="small muted">Nenhuma mensagem neste pedido ainda. Se o pedido não foi concluído, fale com ela daqui mesmo.</p>'}
+      ${open.familyId ? `<form onsubmit="return A.sendOrderMessage(event,'${esc(open.id)}','${esc(open.source||'')}','${esc(open.familyId)}','${esc(String(open.familyName||'').replace(/'/g,''))}','${esc(String(open.categoryLabel+' — '+open.title).replace(/'/g,''))}')">
+        <textarea name="message" required maxlength="2000" placeholder="Ex.: Olá! Vi seu pedido e ele ficou aguardando pagamento. Quer que eu te ajude a concluir?" oninput="A.orderMsgDraft=this.value">${esc(A.orderMsgDraft||'')}</textarea>
+        <button class="btn btn-green" type="submit">💬 Enviar mensagem neste pedido</button></form>
+      <button class="btn btn-ghost btn-sm" onclick="A.talkToPerson('${esc(open.familyId)}','${esc(String(open.familyName||'').replace(/'/g,''))}')">Abrir em Mensagens</button>` : ''}
       <button class="btn btn-ghost" onclick="A.closeManagerOrder()">Fechar</button>
     </div></div>`;
   }
@@ -4933,8 +4952,11 @@ function viewManagerDashboard(){
     const kindLabel=openNote.kind==='password_reset'?'Recuperação de senha':openNote.type==='registration'?'Novo cadastro':'Aviso';
     h+=`<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Aviso da Gestora" onclick="if(event.target===this)A.closeManagerNotification()"><div class="install-panel"><h2 style="margin-top:0">${esc(openNote.title)}</h2><p>${esc(openNote.body)}</p><div class="kv"><span>Tipo</span><b>${esc(kindLabel)}</b></div><div class="kv"><span>Quando</span><b>${dt(openNote.createdAt)}</b></div><div class="kv"><span>Situação</span><b>${openNote.readAt?'Lido':'Novo'}</b></div>${openNote.userId?`<button class="btn btn-blue" onclick="A.closeManagerNotification();A.openManagerPerson('${esc(openNote.userId)}','${esc(openNote.id)}')">Ver cadastro da pessoa</button>`:''}<button class="btn btn-ghost" onclick="A.closeManagerNotification()">Fechar</button></div></div>`;
   }
+  const origins=d.origins||{};
+  const originLine=(label,map)=>{ const e=Object.entries(map||{}).sort((a,b)=>b[1]-a[1]); return e.length?`<div class="kv"><span>${label}</span><b>${e.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''; };
+  if (originLine('Hoje',origins.today) || originLine('7 dias',origins.week)) h+=`<div class="card"><h3 style="margin-top:0">🧭 De onde vieram os cadastros</h3>${originLine('Hoje',origins.today)}${originLine('7 dias',origins.week)}<p class="small muted">Para saber a origem dos próximos, compartilhe o link com marca: cuidagoapp.com.br/baixar?ref=instagram, ?ref=whatsapp, ?ref=panfleto, ?ref=google.</p></div>`;
   const recent=d.recentUsers||[];
-  h+=`<h2>🆕 Cadastros recentes</h2>`+(recent.length?recent.map(u=>`<div class="card"><h3 style="margin:0">${esc(u.name||'')}</h3><div class="meta">${managerRoleLabel(u)} · ${esc(u.email||'')} · ${esc(u.phone||'')} · ${dt(u.createdAt)}</div><span class="pill ${u.online?'green':'grey'}">${u.online?'online':'offline'}</span>${u.approvalStatus==='pending'?'<span class="pill amber">aguardando aprovação</span>':''}${u.disabledAt?'<span class="pill red">bloqueado/desativado</span>':''}<div style="margin-top:8px"><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${u.id}')">Editar / bloquear / excluir</button></div></div>`).join(''):'<div class="empty">Nenhum cadastro ainda.</div>');
+  h+=`<h2>🆕 Cadastros recentes</h2>`+(recent.length?recent.map(u=>`<div class="card"><h3 style="margin:0">${esc(u.name||'')}</h3><div class="meta">${managerRoleLabel(u)}${u.city?' · '+esc(u.city):''} · ${dt(u.createdAt)} · veio de: <b>${esc(u.createdManuallyByManager?'cadastro manual da Gestora':(u.origin||'sem origem registrada'))}</b></div><span class="pill ${u.online?'green':'grey'}">${u.online?'online':'offline'}</span>${u.approvalStatus==='pending'?'<span class="pill amber">aguardando aprovação</span>':''}${u.disabledAt?'<span class="pill red">bloqueado/desativado</span>':''}<div style="margin-top:8px"><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${u.id}')">Editar / bloquear / excluir</button></div></div>`).join(''):'<div class="empty">Nenhum cadastro ainda.</div>');
   return h;
 }
 
@@ -5674,10 +5696,10 @@ A.setMessagePersonSearch=function(v){
   if(el){ el.focus(); el.setSelectionRange(el.value.length,el.value.length); }
 };
 A.selectMessagePerson=function(id){
-  A.messagePersonId=id; A.err=''; render();
+  A.messagePersonId=id; const p=(A.manager.messagePeople||[]).find(x=>x.id===id); A.messagePersonName=p?p.name:''; A.err=''; render();
   const el=document.getElementById('message-title'); if(el) el.focus();
 };
-A.clearMessagePerson=function(){ A.messagePersonId=''; A.messagePersonSearch=''; render(); const el=document.getElementById('message-person-search'); if(el) el.focus(); };
+A.clearMessagePerson=function(){ A.messagePersonId=''; A.messagePersonName=''; A.messagePersonSearch=''; render(); const el=document.getElementById('message-person-search'); if(el) el.focus(); };
 
 /* ---------- Radar da Gestora: só famílias precisando de cuidador ---------- */
 A.refreshManagerLeads = async function(){
@@ -5839,7 +5861,10 @@ function viewManagerAlerts(){
   const counts=A.manager.broadcastCounts||{};
   const people=A.manager.messagePeople||[];
   const options=[['person','👤 Uma pessoa (individual)'],['all','📣 Todos os cadastrados'],['caregiver','🧑‍⚕️ Cuidadores'],['moto','🛵 Motoqueiros'],['driver','🚗 Motoristas'],['pharmacy','🏪 Lojas/farmácias'],['family','👨‍👩‍👧 Famílias/clientes']];
-  const selected=people.find(p=>p.id===A.messagePersonId);
+  // Quem veio do botão "Falar com ela" já está selecionado pelo id, mesmo
+  // se a lista de pessoas ainda não carregou — antes o botão Enviar ficava
+  // travado/desabilitado e a mensagem não ia (Bruno 2026-12-22).
+  const selected=people.find(p=>p.id===A.messagePersonId) || (A.messagePersonId ? { id:A.messagePersonId, name:A.messagePersonName||'Pessoa selecionada', roleLabel:'', city:'', phone:'', email:'' } : null);
   let personHtml='';
   if (A.messageTarget==='person') {
     if (selected) {
@@ -5887,6 +5912,24 @@ A.deleteAlert = async function(id){
     A.manager.alerts=(A.manager.alerts||[]).filter(x=>x.id!==id);
     A.msg='Mensagem apagada. Ela sumiu daqui e da tela de quem recebeu.'; A.err=''; render(); }
   catch(e){ A.err=e.message; render(); }
+};
+A.sendOrderMessage = async function(ev, orderId, source, familyId, familyName, label){
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const message = String(f.get('message') || '').trim();
+  if (!message) return false;
+  const btn = ev.target.querySelector('button[type="submit"]'); if (btn) { btn.disabled = true; btn.textContent = 'Enviando…'; }
+  try {
+    const r = await api('POST','/manager/alerts',{ target:'person', recipientId:familyId,
+      title:'Sobre seu pedido no CuidaGo', message,
+      orderRef:{ source, id:orderId, label } });
+    A.orderMsgDraft = '';
+    A.msg = 'Mensagem enviada para ' + (r.recipientName || familyName || 'a cliente') + '. Está piscando no app dela até ela ler.';
+    A.err = '';
+    await A.refreshManagerOrders(false);
+  } catch(e){ A.err = e.message; }
+  render();
+  return false;
 };
 A.sendAlert = async function(ev){
   ev.preventDefault();
@@ -6034,11 +6077,14 @@ A.talkToPerson = function(id, name){
   A.openManagerOrderId = '';
   A.messageTarget = 'person';
   A.messagePersonId = id;
+  A.messagePersonName = name || '';
   A.messagePersonSearch = '';
   if (!A.messageTitle) A.messageTitle = 'Sobre seu pedido no CuidaGo';
-  A.msg = 'Escreva a mensagem para ' + (name || 'esta pessoa') + ' e toque em Enviar. Chega na aba Mensagens dela e como notificação no celular, se ela permitiu alertas.';
-  A.err = '';
   A.goTab('alerts');
+  // goTab limpa msg/err: a orientação entra depois, senão some (Bruno 22/12).
+  A.msg = 'Escreva a mensagem para ' + (name || 'esta pessoa') + ' e toque em Enviar. Chega piscando na aba Mensagens dela e como notificação no celular, se ela permitiu alertas.';
+  A.err = '';
+  render();
 };
 function managerTalkButton(u){
   if (!u || !u.id) return '';
@@ -6383,7 +6429,8 @@ async function applyDeepLink(){
   if (!abrir || !A.user) return;
   A.pendingDeepLink = '';
   try {
-    if (abrir==='conta-foto' && A.user.role!=='manager') { A.openFacePhoto(); }
+    if (abrir==='mensagens' && A.user.role!=='manager') { A.screen='app'; A.goTab('messages'); }
+    else if (abrir==='conta-foto' && A.user.role!=='manager') { A.openFacePhoto(); }
     else if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; render(); }
     else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; render(); }
     else if (abrir==='sos' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; A.msg='🚨 SOS Família acionado — veja os SOS abertos no Painel.'; render(); if(A.refreshManagerDashboard) A.refreshManagerDashboard(true); }
@@ -6422,6 +6469,31 @@ async function applyDeepLink(){
     };
   });
 })();
+
+/* Origem do cadastro (Bruno 2026-12-22): ?ref=instagram, ?utm_source=google
+   etc. no link (/baixar, panfleto, status) fica guardado e vai no cadastro,
+   para a Gestora saber de onde cada pessoa veio. Sem parâmetro, usa o site
+   de onde a pessoa clicou (referrer), se houver. */
+function captureOrigin(){
+  try {
+    const q = new URLSearchParams(location.search);
+    const tagged = q.get('ref') || q.get('utm_source') || q.get('origem');
+    const campaign = q.get('utm_campaign');
+    if (tagged) {
+      const value = (tagged + (campaign ? ' / ' + campaign : '')).slice(0, 120);
+      localStorage.setItem('cuidago_origin', value);
+      return value;
+    }
+    const saved = localStorage.getItem('cuidago_origin');
+    if (saved) return saved;
+    if (document.referrer) {
+      const host = new URL(document.referrer).hostname.replace(/^www\./,'');
+      if (host && !/cuidagoapp\.com\.br|onrender\.com/.test(host)) return 'site: ' + host;
+    }
+  } catch(e){}
+  return '';
+}
+captureOrigin();
 
 /* ---------- boot ---------- */
 window.A = A;

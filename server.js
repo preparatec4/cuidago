@@ -212,6 +212,12 @@ function managerAddrText(a) {
 }
 function managerAllOrdersData() {
   const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
+  // Conversa da Gestora dentro do pedido (Bruno 2026-12-22): mensagens
+  // enviadas do detalhe do pedido ficam ligadas a ele (orderRef).
+  const threadOf = orderId => (db.messages || [])
+    .filter(m => m.orderRef && m.orderRef.id === orderId && m.kind === 'manager_broadcast')
+    .sort((a,b)=>a.createdAt-b.createdAt)
+    .map(m => ({ id:m.id, title:m.title || '', text:m.text, createdAt:m.createdAt, readAt:m.readAt || null }));
   const payLabel = o => !o.payment ? 'sem cobrança gerada'
     : o.payment.status === 'paid' ? 'pago' + (o.payment.paidAt ? ' em ' + new Date(o.payment.paidAt).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo' }) : '')
     : o.payment.status === 'pending' ? 'aguardando pagamento' : String(o.payment.status || '');
@@ -227,7 +233,7 @@ function managerAllOrdersData() {
     ];
     if (o.observation) detail.push(['Observação da família', o.observation]);
     if (o.elder && (o.elder.name || o.elder.age)) detail.push(['Idoso(a)', [o.elder.name, o.elder.age ? o.elder.age + ' anos' : ''].filter(Boolean).join(' · ')]);
-    out.push({ id:o.id, source:'plantao', category: cleaning ? 'faxina' : 'cuidador',
+    out.push({ id:o.id, thread: threadOf(o.id), source:'plantao', category: cleaning ? 'faxina' : 'cuidador',
       categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
       title: cleaning ? 'Faxina ' + (CLEANING_SIZES[o.cleaningSize] || '') : 'Plantão ' + durationLabel(o),
       familyId: o.familyId || null, familyName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
@@ -255,7 +261,7 @@ function managerAllOrdersData() {
       ['Agendado para', o.scheduledAt ? new Date(o.scheduledAt).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo' }) : ''],
       ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
     ];
-    out.push({ id:o.id, source:'entrega', category, categoryLabel:kindLabel,
+    out.push({ id:o.id, thread: threadOf(o.id), source:'entrega', category, categoryLabel:kindLabel,
       title: kindLabel.replace(/^\S+\s/, '') + (items ? ' · ' + items.slice(0, 60) : ''),
       familyId: o.familyId || null, familyName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
       professionalLabel: car ? 'Motorista' : 'Motoqueiro',
@@ -272,7 +278,7 @@ function managerAllOrdersData() {
       ['Entrega', managerAddrText(o.address || o.dropoffAddress)],
       ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
     ];
-    out.push({ id:o.id, source:'lojinha', category:'lojinha', categoryLabel:'🛒 Lojinha',
+    out.push({ id:o.id, thread: threadOf(o.id), source:'lojinha', category:'lojinha', categoryLabel:'🛒 Lojinha',
       title: 'Lojinha · ' + items.slice(0, 60),
       familyId: o.userId || null, familyName: nameOf(o.userId), professionalName: null, professionalLabel:'Entrega',
       status:o.status, statusGroup:st.group, statusLabel:st.label,
@@ -325,8 +331,9 @@ function managerDashboardData() {
   const recentUsers = [...users].sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)).slice(0,12).map(x=>({
     id:x.id, role:x.role, professionalType:x.professionalType||null, name:x.name, email:x.email, phone:x.phone, city:x.city||null,
     vehicleTypes:x.vehicleTypes||[], online:!!x.online, approvalStatus:x.approvalStatus||null,
-    disabledAt:x.disabledAt||null, createdAt:x.createdAt||null, createdManuallyByManager:!!x.createdManuallyByManager,
+    disabledAt:x.disabledAt||null, createdAt:x.createdAt||null, createdManuallyByManager:!!x.createdManuallyByManager, origin:x.origin||null, referredBy:x.referredBy||null,
     hasBackgroundCheck:!!(x.backgroundCheck&&x.backgroundCheck.dataUrl), hasCertificate:!!x.certPhoto }));
+  const originCounts = since => { const c = {}; for (const x of users) if ((x.createdAt||0) >= since) { const k = x.createdManuallyByManager ? 'cadastro manual da Gestora' : (x.origin || 'sem origem registrada'); c[k] = (c[k]||0)+1; } return c; };
   const notifications = (db.managerNotifications || []).slice(0,50);
   byRole.transportBoth = users.filter(x => vehicleTypesOf(x).includes('moto') && vehicleTypesOf(x).includes('car')).length;
   return { generatedAt:now, byRole,
@@ -349,7 +356,8 @@ function managerDashboardData() {
       documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')).length },
     push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
       totalDevices:(db.pushSubs||[]).length },
-    notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers };
+    notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers,
+    origins:{ today:originCounts(dayStart), week:originCounts(weekStart) } };
 }
 
 // Preferência homem/mulher (Bruno 2026-12-16): a família escolhe mulher,
@@ -4982,7 +4990,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5046,6 +5054,9 @@ async function handleApi(req, res, pathname, body) {
       documents: [],
       prime: { active: false, trialEndsAt: null, method: null },
       online: false,
+      // De onde veio o cadastro (Bruno 2026-12-22): link com ?ref=/?utm_source=
+      // ou site de origem, capturado no app. Sem isso, fica null (direto).
+      origin: rawOrigin ? String(rawOrigin).replace(/[<>"']/g,'').trim().slice(0, 120) || null : null,
       createdAt: Date.now(),
       // Cuidador/motorista/motoqueiro: liberação imediata após cadastro e
       // documentos obrigatórios completos, sem OK da Gestora (Bruno 2026-12-15).
@@ -5804,6 +5815,8 @@ async function handleApi(req, res, pathname, body) {
     const message = String((body && body.message) || '').trim().slice(0, 2000);
     const target = String((body && body.target) || 'all');
     const recipientId = String((body && body.recipientId) || '').trim();
+    const orderRefRaw = (body && body.orderRef) || null;
+    const orderRef = orderRefRaw && orderRefRaw.id ? { source:String(orderRefRaw.source||'').slice(0,30), id:String(orderRefRaw.id).slice(0,80), label:String(orderRefRaw.label||'').slice(0,160) } : null;
     if (!title || !message) return sendErr(res, 400, 'título e mensagem são obrigatórios');
     if (target !== 'person' && !broadcastTargets[target]) return sendErr(res, 400, 'escolha para quem enviar');
     let recipients;
@@ -5821,17 +5834,17 @@ async function handleApi(req, res, pathname, body) {
       recipients = broadcastRecipients(target);
       targetLabel = broadcastTargets[target].label;
     }
-    const alert = { id: nextId('al'), title, message, target, targetLabel, recipientName, recipientRoleLabel,
+    const alert = { id: nextId('al'), title, message, target, targetLabel, recipientName, recipientRoleLabel, orderRef,
       recipientIds: recipients.map(x => x.id), recipientCount: recipients.length,
       pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: Date.now() };
     db.alerts.push(alert);
     for (const recipient of recipients) {
-      db.messages.push({ id: nextId('m'), orderId: null, toUserId: recipient.id, fromUserId: u.id, fromRole: 'manager',
-        title, text: message, kind: 'manager_broadcast', broadcastId: alert.id, createdAt: alert.createdAt });
+      db.messages.push({ id: nextId('m'), orderId: null, orderRef, toUserId: recipient.id, fromUserId: u.id, fromRole: 'manager',
+        title, text: message, kind: 'manager_broadcast', broadcastId: alert.id, createdAt: alert.createdAt, readAt: null });
     }
     await saveDb();
     const push = await sendPushToUsers(alert.recipientIds, {
-      title, body: message, tag: 'alerta-' + alert.id, url: '/', kind: 'alert',
+      title, body: message, tag: 'alerta-' + alert.id, url: '/?abrir=mensagens', kind: 'alert',
     }, { urgency: 'high', ttl: 86400 });
     alert.pushSent = push.sent; alert.pushFailed = push.failed;
     await saveDb();
@@ -8849,6 +8862,21 @@ async function handleApi(req, res, pathname, body) {
       (m.toUserId === u.id || m.fromUserId === u.id ||
       (m.orderId && myOrderIds.includes(m.orderId) && !m.toUserId)));
     return sendJson(res, 200, list.sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  // Mensagem nova da Gestora piscando no app da pessoa (Bruno 2026-12-22):
+  // conta as não lidas; abrir a aba Mensagens marca como lidas.
+  if (method === 'GET' && pathname === '/api/messages/unread') {
+    const u = needAuth(); if (!u) return;
+    const unread = (db.messages || []).filter(m => m.toUserId === u.id && m.kind === 'manager_broadcast' && !m.readAt).length;
+    return sendJson(res, 200, { unread });
+  }
+  if (method === 'POST' && pathname === '/api/messages/read') {
+    const u = needAuth(); if (!u) return;
+    let marked = 0;
+    for (const m of (db.messages || [])) if (m.toUserId === u.id && m.kind === 'manager_broadcast' && !m.readAt) { m.readAt = Date.now(); marked++; }
+    if (marked) await saveDb();
+    return sendJson(res, 200, { ok:true, marked, unread:0 });
   }
 
   // ---- Gestora --------------------------------------------------------------
