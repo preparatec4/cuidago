@@ -4355,6 +4355,14 @@ function pharmacyOf(user) {
   if (!user || user.role !== 'pharmacy') return null;
   return (db.pharmacies || []).find(ph => ph.ownerUserId === user.id && !ph.deletedAt) || null;
 }
+// Foto do produto da loja: imagem comprimida embutida ou link https.
+function cleanProductPhoto(v) {
+  const photo = String(v || '').trim();
+  if (!photo) return '';
+  if (/^https:\/\/[^\s]{1,500}$/i.test(photo)) return photo;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(photo) && photo.length <= 1500 * 1024) return photo;
+  return null;
+}
 // Logotipo/foto da loja: imagem pequena embutida ou link https.
 function cleanStoreLogo(v) {
   const logo = String(v || '').trim();
@@ -8043,10 +8051,10 @@ async function handleApi(req, res, pathname, body) {
     const name = String(b.name || '').trim().slice(0, 160);
     const price = round2(Number(b.netPrice != null ? b.netPrice : b.price));
     const stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
-    const photo = String(b.photo || '').trim();
+    const photo = cleanProductPhoto(b.photo);
     if (!name) return sendErr(res, 400, 'Informe o nome do produto.');
     if (!(price > 0)) return sendErr(res, 400, 'Informe quanto você quer receber pelo produto.');
-    if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
+    if (photo === null) return sendErr(res, 400, 'Foto do produto inválida ou muito grande. Envie uma foto menor.');
     const pr = { id: nextId('phprod'), pharmacyId: ph.id, name, size: String(b.size || '').trim().slice(0, 80), packageSize: cleanPackageSize(b.packageSize), weightKg: cleanWeightKg(b.weightKg),
       price, netPrice: price, netPriceV1: true, stock, photo: photo || null, description: String(b.description || '').slice(0, 600),
       active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
@@ -8073,8 +8081,8 @@ async function handleApi(req, res, pathname, body) {
       if (b.stock != null) pr.stock = Math.max(0, Math.min(100000, Math.round(Number(b.stock) || 0)));
       if (b.active != null) pr.active = !!b.active;
       if (b.photo != null) {
-        const photo = String(b.photo || '').trim();
-        if (photo && !(/^(https:\/\/|data:image\/)/i.test(photo)) || photo.length > 3 * 1024 * 1024) return sendErr(res, 400, 'Foto inválida: use link https ou foto menor.');
+        const photo = cleanProductPhoto(b.photo);
+        if (photo === null) return sendErr(res, 400, 'Foto do produto inválida ou muito grande. Envie uma foto menor.');
         pr.photo = photo || null;
       }
     }

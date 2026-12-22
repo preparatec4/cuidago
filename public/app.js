@@ -1916,7 +1916,7 @@ function storesOnlyHtml(){
     const logoHtml = ph.logo
       ? `<img src="${esc(ph.logo)}" alt="Logotipo de ${esc(ph.name)}" style="width:64px;height:64px;border-radius:14px;object-fit:cover;flex:0 0 64px;background:#eef2ff">`
       : `<div style="width:64px;height:64px;border-radius:14px;flex:0 0 64px;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-size:32px">${ti.icon}</div>`;
-    h += `<div class="card"><div onclick="A.toggleStore('${ph.id}')" style="cursor:pointer;display:flex;gap:12px;align-items:center">${logoHtml}<div style="min-width:0"><h3 style="margin:0">${esc(ph.name)} <span class="pill blue">${ti.icon} ${ti.label}</span></h3><p class="small muted" style="margin:4px 0 0">📍 ${esc(addrText(ph.address))} · ${products.length?products.length+' produto(s)':'ainda sem produtos'} · <b>${open?'toque para fechar ▲':'toque para ver os produtos ›'}</b></p></div></div>`;
+    h += `<div class="card"><div onclick="A.toggleStore('${ph.id}')" style="cursor:pointer;display:flex;gap:12px;align-items:center">${logoHtml}<div style="min-width:0;flex:1"><h3 style="margin:0">${esc(ph.name)} <span class="pill blue">${ti.icon} ${ti.label}</span></h3><p class="small muted" style="margin:4px 0 0">📍 ${esc(addrText(ph.address))}</p><p class="small muted" style="margin:2px 0 0">${products.length?products.length+' produto(s)':'ainda sem produtos'} · <b>${open?'toque para fechar ▲':'toque para ver os produtos ›'}</b></p></div></div>`;
     if (!open) { h += `</div>`; return; }
     if (!products.length) h += `<p class="small muted">✅ Loja aprovada — ainda está cadastrando os produtos e preços. Volte daqui a pouco para pedir.</p>`;
     products.forEach(pr=>{
@@ -1924,10 +1924,19 @@ function storesOnlyHtml(){
       const avail = pr.stockAvailable!=null?pr.stockAvailable:pr.stock;
       const ownOk = ph.ownDelivery!==false, cuidagoOk = ph.motoDelivery!==false;
       const mainPrice = pharmacyCustomerPrice(pr);
-      h += `<div class="kv"><span><b>${esc(pr.name)}</b>${pr.size?' — '+esc(pr.size):''}${pr.packageSize==='grande'?' 📦 <b>pacote grande</b>':''}<br><span class="small muted">${avail>0?avail+' em estoque':'esgotado'}${' · preço fixo'}</span></span><b>${BRL(mainPrice)}</b></div>
-      <div class="row" style="align-items:center"><button class="btn btn-ghost" style="width:auto" ${qty<=0?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',-1)">−</button>
-      <b style="text-align:center">${qty} no carrinho</b>
-      <button class="btn btn-blue" style="width:auto" ${qty>=avail?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',1)">＋ Adicionar</button></div>`;
+      const photoHtml = pr.photo
+        ? `<img src="${esc(pr.photo)}" alt="Foto de ${esc(pr.name)}" style="width:112px;height:112px;border-radius:14px;object-fit:cover;flex:0 0 112px;background:#eef2ff">`
+        : `<div style="width:112px;height:112px;border-radius:14px;flex:0 0 112px;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-size:44px">${ti.icon}</div>`;
+      h += `<div style="display:flex;gap:12px;padding:14px 0;border-top:1px solid var(--line)">${photoHtml}<div style="min-width:0;flex:1">
+        <b style="font-size:16px">${esc(pr.name)}</b>${pr.size?' <span class="small muted">— '+esc(pr.size)+'</span>':''}${pr.packageSize==='grande'?' 📦 <b>pacote grande</b>':''}
+        ${pr.description?`<p class="small muted" style="margin:4px 0">${esc(pr.description)}</p>`:''}
+        <p class="small muted" style="margin:4px 0">${avail>0?avail+' em estoque':'<b style="color:#b91c1c">esgotado</b>'} · preço fixo</p>
+        <b style="font-size:18px">${BRL(mainPrice)}</b>
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px">
+          <button class="btn btn-ghost btn-sm" style="width:42px;margin:0" ${qty<=0?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',-1)" aria-label="Diminuir quantidade">−</button>
+          <b style="min-width:64px;text-align:center">${qty} no carrinho</b>
+          <button class="btn btn-blue btn-sm" style="width:auto;margin:0" ${qty>=avail?'disabled':''} onclick="A.pharmQty('${ph.id}','${pr.id}',1)">＋ Adicionar</button>
+        </div></div></div>`;
     });
     h += `</div>`;
   });
@@ -1943,7 +1952,7 @@ function storesOnlyHtml(){
     const subtotal = Math.round(cartItems.reduce((a,it)=>a+it.line,0)*100)/100;
     const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
     h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho${cartPharmacy?' — '+esc(cartPharmacy.name):''}</h3>
-    ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)} <span class="small muted">(${BRL(it.unit)} cada)</span></span><b>${BRL(it.line)}</b></div>`).join('')}
+    ${cartItems.map(it=>`<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)">${it.pr.photo?`<img src="${esc(it.pr.photo)}" alt="" style="width:52px;height:52px;border-radius:10px;object-fit:cover;flex:0 0 52px;background:#eef2ff">`:''}<div style="flex:1;min-width:0"><b>${esc(it.pr.name)}</b><br><span class="small muted">${BRL(it.unit)} cada</span><div style="display:flex;align-items:center;gap:6px;margin-top:4px"><button class="btn btn-ghost btn-sm" style="width:36px;margin:0" onclick="A.pharmQty('${cartPharmacy?cartPharmacy.id:''}','${it.pr.id}',-1)">−</button><b>${it.qty}</b><button class="btn btn-blue btn-sm" style="width:36px;margin:0" onclick="A.pharmQty('${cartPharmacy?cartPharmacy.id:''}','${it.pr.id}',1)">＋</button></div></div><b>${BRL(it.line)}</b></div>`).join('')}
     <div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
     <p class="small muted"><b>O preço dos produtos é fixo</b> e não muda conforme quem entrega. Na entrega CuidaGo, a taxa pela distância entra separada; na entrega da loja, não há taxa de entrega do CuidaGo.</p>
     ${cartSuggestion(cartItems.map(it=>({pr:it.pr,quantity:it.qty}))).suggestedVehicle==='car'
@@ -2513,23 +2522,31 @@ function viewPharmacy(){
     <div class="row"><div><label>Quanto você quer receber (R$)</label><input name="netPrice" type="number" min="0.01" step="0.01" required oninput="A.storePricePreview(this,'new')"></div>
     <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" required></div></div>
     <p class="small" id="store-preview-new">Preço fixo do cliente: <b>—</b>. Você recebe o valor digitado; a entrega é separada.</p>
-    <label>Descrição</label><input name="description" placeholder="Opcional">
+    <label>Descrição curta</label><input name="description" placeholder="Ex.: pacote com 30 fraldas, tamanho G">
+    <label>📷 Foto do produto</label><input name="photo" type="file" accept="image/*" onchange="A.productPhotoPreview(this,'new')">
+    <p class="small muted">Coloque a foto do produto (ex.: o pacote de fralda). É essa foto grande que o cliente vê, igual no iFood. A foto é comprimida no aparelho.</p>
+    <img id="product-photo-preview-new" alt="Prévia da foto do produto" style="display:none;width:160px;height:160px;border-radius:14px;object-fit:cover;background:#eef2ff">
     <button class="btn btn-green" type="submit">Cadastrar produto</button></form>`;
     const mine=(d.products||[]).filter(pr=>pr.pharmacyId===d.myPharmacy.id);
     h+=`<h2>Meus produtos (${mine.length})</h2>`;
     if(!mine.length) h+=`<div class="empty">Nenhum produto ainda. Cadastre o primeiro acima.</div>`;
-    mine.forEach(pr=>{ const net=pr.netPrice!=null?pr.netPrice:pr.price; h+=`<div class="card"><h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>
+    mine.forEach(pr=>{ const net=pr.netPrice!=null?pr.netPrice:pr.price; h+=`<div class="card">${pr.photo?`<img src="${esc(pr.photo)}" alt="Foto de ${esc(pr.name)}" style="width:140px;height:140px;border-radius:14px;object-fit:cover;background:#eef2ff">`:''}<h3>${esc(pr.name)}${pr.size?' — '+esc(pr.size):''}</h3>${pr.description?`<p class="small muted">${esc(pr.description)}</p>`:''}
       <div class="kv"><span>Você recebe</span><b>${BRL(net)}</b></div>
       <div class="kv"><span>Preço fixo do cliente</span><b>${BRL(pr.price)}</b></div>
       <div class="kv"><span>Estoque</span><b>${pr.stock} (${pr.stockAvailable} disponível)</b></div>
       <span class="pill ${pr.active?'green':'red'}">${pr.active?'ativo':'desativado'}</span>
       <form onsubmit="return A.updatePharmacyProduct(event,'${pr.id}')">
+      <label>Nome</label><input name="name" value="${esc(pr.name)}">
+      <label>Tamanho/apresentação</label><input name="size" value="${esc(pr.size||'')}" placeholder="Ex.: G, pacote com 30">
+      <label>Descrição curta</label><input name="description" value="${esc(pr.description||'')}">
+      <label>📷 ${pr.photo?'Trocar a foto do produto':'Colocar a foto do produto'}</label><input name="photo" type="file" accept="image/*" onchange="A.productPhotoPreview(this,'${pr.id}')">
+      <img id="product-photo-preview-${pr.id}" alt="Prévia da foto do produto" style="display:none;width:140px;height:140px;border-radius:14px;object-fit:cover;background:#eef2ff">
       <div class="row"><div><label>Pacote</label><select name="packageSize"><option value="pequeno" ${pr.packageSize!=='grande'?'selected':''}>Pequeno/leve (moto)</option><option value="grande" ${pr.packageSize==='grande'?'selected':''}>Grande/pesado (carro ⭐)</option></select></div>
       <div><label>Peso (kg)</label><input name="weightKg" type="number" min="0" step="0.1" value="${pr.weightKg||0}"></div></div>
       <div class="row"><div><label>Quanto você quer receber (R$)</label><input name="netPrice" type="number" min="0.01" step="0.01" value="${net}" oninput="A.storePricePreview(this,'${pr.id}')"></div>
       <div><label>Estoque</label><input name="stock" type="number" min="0" step="1" value="${pr.stock}"></div></div>
       <p class="small" id="store-preview-${pr.id}">Preço fixo do cliente: <b>${BRL(pr.price)}</b>. Você recebe <b>${BRL(net)}</b>; a entrega é separada.</p>
-      <button class="btn btn-blue btn-sm" type="submit">Salvar valor/estoque</button></form>
+      <button class="btn btn-blue btn-sm" type="submit">Salvar produto</button></form>
       <button class="btn btn-ghost btn-sm" onclick="A.togglePharmacyProduct('${pr.id}',${pr.active?'false':'true'})">${pr.active?'Desativar':'Ativar'}</button></div>`; });
     return h;
   }
@@ -2548,16 +2565,33 @@ A.storePricePreview = function(input,key){
     ? 'Preço fixo do cliente: <b>'+BRL(storeGrossPreview(net,storePct))+'</b> em qualquer entrega ou retirada. Você recebe <b>'+BRL(net)+'</b>; a entrega é separada.'
     : 'Preço fixo do cliente: <b>—</b>. Você recebe o valor digitado; a entrega é separada.';
 };
+A.productPhotoPreview = async function(input,key){
+  const file = input && input.files && input.files[0];
+  const img = document.getElementById('product-photo-preview-'+key);
+  if (!file || !img) return;
+  const dataUrl = await fileToDataURL(file, 900, 0.85);
+  if (dataUrl) { img.src = dataUrl; img.style.display = 'block'; input.dataset.dataUrl = dataUrl; }
+};
 A.addPharmacyProduct = async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),description:f.get('description')});
+  try {
+    const photoFile = f.get('photo');
+    const photoInput = ev.target.querySelector('input[name="photo"]');
+    const photo = (photoInput && photoInput.dataset && photoInput.dataset.dataUrl) || (photoFile && photoFile.size ? await fileToDataURL(photoFile, 900, 0.85) : '');
+    await api('POST','/pharmacy/products',{name:f.get('name'),size:f.get('size'),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0),netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),description:f.get('description'),photo});
     await reloadDelivery(); A.msg='Produto cadastrado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
 };
 A.updatePharmacyProduct = async function(ev,id){
   ev.preventDefault(); const f=new FormData(ev.target);
-  try { await api('POST','/pharmacy/products/'+id+'/update',{netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0)});
+  try {
+    const body = {name:f.get('name'),size:f.get('size'),description:f.get('description'),netPrice:Number(f.get('netPrice')),stock:Number(f.get('stock')),packageSize:f.get('packageSize'),weightKg:Number(f.get('weightKg')||0)};
+    const photoFile = f.get('photo');
+    const photoInput = ev.target.querySelector('input[name="photo"]');
+    const photo = (photoInput && photoInput.dataset && photoInput.dataset.dataUrl) || (photoFile && photoFile.size ? await fileToDataURL(photoFile, 900, 0.85) : '');
+    if (photo) body.photo = photo;
+    await api('POST','/pharmacy/products/'+id+'/update',body);
     await reloadDelivery(); A.msg='Produto atualizado.'; render(); }
   catch(e){ A.err=e.message; render(); }
   return false;
