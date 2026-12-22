@@ -5133,9 +5133,11 @@ function passwordRelayPanelHtml(){
       ? `<button type="button" class="btn btn-green" onclick="A.relayWhatsApp()">💬 Enviar pelo WhatsApp para ${esc(r.phone||first)}</button>
          <p class="small muted">Abre o <b>seu</b> WhatsApp com a mensagem pronta — confira e toque em enviar lá. Não é envio automático do sistema.</p>`
       : `<p class="small"><b>Sem WhatsApp nesse número</b> (${esc(r.phone||'sem telefone')}). Use SMS ou ligue para ela aqui embaixo.</p>`}
-    ${r.smsUrl?`<button type="button" class="btn btn-blue" onclick="A.relaySms()">✉️ Enviar SMS pelo seu celular</button>
-    <p class="small muted">Abre o app de mensagens do <b>seu</b> celular com o texto pronto — confira e toque em enviar lá. Sai do seu número, sem custo do sistema.</p>`:''}
-    ${r.telUrl?`<button type="button" class="btn btn-red" onclick="A.relayCall()">📞 Ligar para ${esc(first)} e falar a senha</button>
+    ${r.mailtoUrl?`<button type="button" class="btn btn-blue" onclick="A.relayEmail()">📧 Enviar por e-mail para ${esc(r.email)}</button>
+    <p class="small muted">Abre o <b>seu</b> e-mail com a mensagem pronta — confira e toque em enviar lá. Gratuito. ${r.autoEmail?'O e-mail automático também está ligado.':'E-mail 100% automático liga quando a conta gratuita de e-mail for configurada.'}</p>`:''}
+    ${r.smsUrl?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.relaySms()">✉️ SMS pelo seu celular (gratuito, se ela não tiver WhatsApp)</button>
+    <p class="small muted">Abre o app de mensagens do seu celular com o texto pronto. Sai do seu número, sem custo do sistema.</p>`:''}
+    ${r.telUrl?`<button type="button" class="btn btn-ghost btn-sm" onclick="A.relayCall()">📞 Ligar do seu celular e falar a senha (gratuito)</button>
     <p class="small muted">Abre o discador do seu celular. Fale a senha provisória aí de cima, devagar, e peça para ela entrar e criar a senha nova na hora. Depois toque em “Já liguei e falei”.</p>`:''}
     ${r.called?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('ligacao')">✅ Já liguei e falei — marcar resolvido</button>`:''}
     <button type="button" class="btn btn-blue" onclick="A.relayCopy()">📋 Copiar mensagem pronta</button>
@@ -5147,6 +5149,11 @@ A.relayWhatsApp = async function(){
   const r=A.passwordRelay; if(!r||!r.whatsappUrl) return;
   window.open(r.whatsappUrl,'_blank');
   await A.relayConfirm('whatsapp');
+};
+A.relayEmail = async function(){
+  const r=A.passwordRelay; if(!r||!r.mailtoUrl) return;
+  window.location.href=r.mailtoUrl;
+  await A.relayConfirm('email');
 };
 A.relaySms = async function(){
   const r=A.passwordRelay; if(!r||!r.smsUrl) return;

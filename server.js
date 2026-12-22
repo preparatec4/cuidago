@@ -9302,6 +9302,8 @@ function provisionalRelay(target, provisional) {
     provisional, message,
     whatsappUrl: digits ? 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message) : null,
     smsUrl: digits ? 'sms:+' + digits + '?&body=' + encodeURIComponent(smsText) : null,
+    mailtoUrl: target.email ? 'mailto:' + encodeURIComponent(target.email) + '?subject=' + encodeURIComponent('Sua nova senha do CuidaGo') + '&body=' + encodeURIComponent(message) : null,
+    autoEmail: !!process.env.RESEND_API_KEY,
     telUrl: digits ? 'tel:+' + digits : null,
     autoSms: !!process.env.SMS_PROVIDER_TOKEN, autoVoice: !!process.env.VOICE_PROVIDER_TOKEN };
 }
@@ -9313,6 +9315,24 @@ function provisionalRelay(target, provisional) {
 // Provedor recomendado: Zenvia (SMS R$0,10 pacote R$100) + Zenvia Voice/
 // TotalVoice (TTS/ligação pré-pago por chamada). Não prometer automático
 // sem provedor contratado.
+
+// E-mail AUTOMÁTICO gratuito (Bruno 2026-12-22): integração pronta com
+// Resend (plano gratuito 3.000 e-mails/mês). Só liga quando Bruno criar
+// a conta, verificar o domínio cuidagoapp.com.br e guardar a chave no
+// Render como RESEND_API_KEY (e EMAIL_FROM, ex.: CuidaGo <senha@cuidagoapp.com.br>).
+// Sem chave, nada é enviado nem prometido — plano B é o botão mailto.
+async function sendEmailAutomatic(to, subject, text) {
+  const key = process.env.RESEND_API_KEY;
+  if (!key || !to) return { sent: 0, reason: 'sem_provedor' };
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: process.env.EMAIL_FROM || 'CuidaGo <onboarding@resend.dev>', to: [to], subject, text }),
+    });
+    return { sent: r.ok ? 1 : 0, reason: r.ok ? '' : 'provedor_recusou_' + r.status };
+  } catch (e) { return { sent: 0, reason: 'falha_rede' }; }
+}
 async function sendPasswordSmsAutomatic(target, provisional) {
   if (!process.env.SMS_PROVIDER_TOKEN) return { sent: 0, reason: 'sem_provedor' };
   return { sent: 0, reason: 'provedor_nao_configurado' };
@@ -9342,12 +9362,14 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       tag: 'provisoria-' + target.id, url: '/?senha=' + provisional + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
     }, { urgency: 'high', ttl: 172800 });
     const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
-    if (push.sent) {
+    const emailAuto = push.sent ? { sent: 0 } : await sendEmailAutomatic(target.email, 'Sua nova senha do CuidaGo',
+      'Olá, ' + first + '! Aqui é a Prepara Téc, do CuidaGo. Sua senha provisória é: ' + provisional + '. Entre em https://cuidagoapp.com.br com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.');
+    if (push.sent || emailAuto.sent) {
       // Chegou no celular dela: resolve e o contador diminui na hora.
       resolvePasswordHelp(target, 'provisoria_automatica');
       await saveDb();
       return sendJson(res, 201, { ok: true, pushSent: push.sent, passwordPendencies: passwordPendencyList(),
-        note: 'Senha provisória enviada automaticamente para o celular de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.' });
+        note: 'Senha provisória enviada automaticamente ' + (push.sent ? 'para o celular' : 'para o e-mail') + ' de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.' });
     }
     // Push NÃO chegou: a pendência CONTINUA aberta (contador não cai à
     // toa) até o Bruno repassar pelo WhatsApp/copiar e confirmar. A
@@ -9368,7 +9390,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
     const u = needRole(['manager']); if (!u) return;
     const target = findUserById(decodeURIComponent(mConfirmRelay[1]));
     if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
-    const channel = ['whatsapp', 'copiar', 'sms', 'ligacao'].includes(body && body.channel) ? body.channel : 'manual';
+    const channel = ['whatsapp', 'copiar', 'sms', 'ligacao', 'email'].includes(body && body.channel) ? body.channel : 'manual';
     resolvePasswordHelp(target, 'provisoria_repassada_' + channel);
     await saveDb();
     const list = passwordPendencyList();
