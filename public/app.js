@@ -304,7 +304,7 @@ function cacheUserSnapshot(u){
       renewalDeadline:u.renewalDeadline, experienceYears:u.experienceYears, city:u.city,
       plate:u.plate, vehicle:u.vehicle, vehicles:u.vehicles, pharmacyName:u.pharmacyName,
       savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto), needsFacePhoto:!!u.needsFacePhoto, mustChangePassword:!!u.mustChangePassword,
-      hasCertPhoto:!!(u.certPhoto||u.hasCertPhoto) };
+      hasCertPhoto:!!(u.certPhoto||u.hasCertPhoto), hasSecurityQuestion:!!u.hasSecurityQuestion, securityQuestion:u.securityQuestion||null };
     localStorage.setItem('cuidago_user', JSON.stringify(snap));
   } catch(e){}
 }
@@ -616,6 +616,11 @@ function banner(){
   let h = '';
   if (A.err) h += `<div class="err">${esc(A.err)}</div>`;
   if (A.msg) h += `<div class="ok">${esc(A.msg)}</div>`;
+  // Quem ainda não definiu a pergunta de segurança é convidado a definir
+  // na Conta, sem travar o uso (Bruno 2026-12-22).
+  if (A.user && A.user.role!=='manager' && A.user.hasSecurityQuestion===false && !A.user.mustChangePassword && A.tab!=='account') {
+    h += `<div class="cert-banner renewal">🔑 <b>Defina sua pergunta de segurança</b> para refazer a senha sozinho(a) se esquecer, sem depender de ninguém. <button type="button" class="btn btn-blue btn-sm" onclick="A.goTab('account')">Definir agora</button></div>`;
+  }
   return h;
 }
 function adsStrip(){
@@ -906,12 +911,19 @@ function viewAuth(){
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
     <button class="btn btn-ghost" onclick="A.setAuthMode('forgot')">Esqueci minha senha</button>`;
   } else if (mode === 'forgot') {
-    h += `<p class="muted">Informe seu e-mail. Enviamos um <b>código de 6 números como notificação para o celular cadastrado</b> — digite o código abaixo e crie sua senha nova na hora. O código vale 15 minutos. Se não chegar, fale com a Prepara Téc.</p>
+    h += `<p class="muted">Informe seu e-mail. Enviamos um <b>código de 6 números para o alerta do seu celular e para o seu e-mail</b> — digite o código abaixo e crie sua senha nova na hora. O código vale 15 minutos. <b>Ou responda sua pergunta de segurança</b> e crie a senha nova sem código nenhum.</p>
     <form onsubmit="return A.submitForgot(event)">
-      <label>E-mail</label><input name="email" type="email" required value="${esc(A.pushPassword&&A.pushPassword.email||'')}">
+      <label>E-mail</label><input name="email" id="forgot-email" type="email" required value="${esc(A.pushPassword&&A.pushPassword.email||'')}">
       <button class="btn btn-blue" type="submit">Enviar código</button>
     </form>
     <div id="forgot-code"></div>
+    <div class="card">
+      <h3>🔑 Ou responda sua pergunta de segurança</h3>
+      <p class="small muted">A pergunta que você definiu no cadastro. Respondendo certo, você cria a senha nova na hora — sem código e sem depender de ninguém.</p>
+      <div id="forgot-question-box">
+        <button type="button" class="btn btn-green" onclick="A.loadSecurityQuestion()">Responder minha pergunta de segurança</button>
+      </div>
+    </div>
     <form onsubmit="return A.submitReset(event)" class="${A.pushPassword&&A.pushPassword.kind==='codigo'?'':'hidden'}" id="reset-form">
       <label>Código</label><input name="code" required placeholder="Código recebido" value="${esc(A.pushPassword&&A.pushPassword.kind==='codigo'?A.pushPassword.value:'')}">
       <label>Nova senha</label><input name="newPassword" type="password" required minlength="6">
@@ -925,6 +937,18 @@ function viewAuth(){
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
       <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres">
+      <label>Pergunta de segurança <span class="pill red">obrigatório</span></label>
+      <input name="securityQuestion" required maxlength="140" list="security-question-options" placeholder="Ex.: Qual o nome da sua mãe?">
+      <datalist id="security-question-options">
+        <option value="Qual o nome da sua mãe?"></option>
+        <option value="Em que cidade você nasceu?"></option>
+        <option value="Qual o nome do seu primeiro animal de estimação?"></option>
+        <option value="Qual era o nome da sua primeira escola?"></option>
+        <option value="Qual o nome da rua onde você cresceu?"></option>
+      </datalist>
+      <label>Resposta da pergunta de segurança <span class="pill red">obrigatório</span></label>
+      <input name="securityAnswer" required maxlength="140" placeholder="Só você sabe — guarde bem" autocomplete="off">
+      <p class="small muted">🔑 Se um dia esquecer a senha, você responde essa pergunta e cria a senha nova na hora, sozinho(a). A resposta fica guardada protegida, nunca aparece para ninguém.</p>
       ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='cleaner' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
@@ -1049,7 +1073,7 @@ A.submitLogin = async function(ev){
 A.submitRegister = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
   const f = new FormData(ev.target);
-  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
+  const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), securityQuestion: f.get('securityQuestion'), securityAnswer: f.get('securityAnswer'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
   try {
     if (!A.registrationSelfie || !A.registrationSelfie.dataUrl) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
     if (!body.termsAccepted) throw new Error('É obrigatório ler e aceitar os Termos de Uso.');
@@ -1146,6 +1170,36 @@ A.submitReset = async function(ev){
   ev.preventDefault(); A.err='';
   const f = new FormData(ev.target);
   try { await api('POST','/auth/reset',{email: A.forgotEmail, code:f.get('code'), newPassword:f.get('newPassword')}); A.msg='Senha redefinida. Faça login.'; A.authMode='login'; render(); }
+  catch(e){ A.err = e.message; render(); }
+  return false;
+};
+A.loadSecurityQuestion = async function(){
+  A.err='';
+  const emailEl = document.getElementById('forgot-email');
+  const email = emailEl ? emailEl.value.trim() : '';
+  const box = document.getElementById('forgot-question-box');
+  if (!email) { A.err='Digite seu e-mail acima primeiro.'; render(); return; }
+  try {
+    const data = await api('POST','/auth/forgot-question',{email});
+    A.forgotEmail = email;
+    if (!box) return;
+    if (!data.hasQuestion) {
+      box.innerHTML = `<div class="err">Esta conta ainda não tem pergunta de segurança definida. Use o código do alerta/e-mail acima ou fale com a Prepara Téc.</div>`;
+      return;
+    }
+    box.innerHTML = `<form onsubmit="return A.submitResetByQuestion(event)">
+      <label>${esc(data.question)}</label>
+      <input name="answer" required maxlength="140" placeholder="Sua resposta" autocomplete="off">
+      <label>Nova senha</label>
+      <input name="newPassword" type="password" required minlength="6" placeholder="Mínimo 6 caracteres, letras e números">
+      <button class="btn btn-green" type="submit">Criar minha senha nova</button>
+    </form>`;
+  } catch(e){ A.err = e.message; render(); }
+};
+A.submitResetByQuestion = async function(ev){
+  ev.preventDefault(); A.err='';
+  const f = new FormData(ev.target);
+  try { await api('POST','/auth/reset-by-question',{email: A.forgotEmail, answer:f.get('answer'), newPassword:f.get('newPassword')}); A.msg='✅ Senha redefinida! Faça login com a senha nova.'; A.authMode='login'; render(); }
   catch(e){ A.err = e.message; render(); }
   return false;
 };
@@ -2663,12 +2717,55 @@ function accountDocumentCardHtml(){
     <button class="btn btn-blue btn-sm" onclick="A.uploadAccountDocument('cnpj','acc-cnpj','comprovante do CNPJ ou alvará')">Enviar e conferir CNPJ</button></div>`;
   return '';
 }
+/* Pergunta de segurança na Conta (Bruno 2026-12-22): quem cadastrou antes
+   dela existir define aqui, sem travar o uso; depois refaz a senha sozinho. */
+function securityQuestionCardHtml(){
+  if (!A.user || A.user.role==='manager') return '';
+  const has = A.user.hasSecurityQuestion===true;
+  return `<div class="card" id="security-question-card" ${has?'':'style="border:3px solid #f59e0b"'}>
+  <h3>🔑 Pergunta de segurança</h3>
+  ${has
+    ? `<p class="small">✅ Definida: <b>${esc(A.user.securityQuestion||'')}</b><br>Se esquecer a senha, responda essa pergunta na tela "Esqueci minha senha" e crie a senha nova na hora, sozinho(a).</p>`
+    : `<p class="small"><b>Você ainda não definiu.</b> Defina agora uma pergunta e resposta que só você sabe. Se um dia esquecer a senha, você responde a pergunta e cria a senha nova na hora, sem depender de ninguém.</p>`}
+  <form onsubmit="return A.submitSecurityQuestion(event)">
+    <label>${has?'Nova pergunta':'Pergunta'} de segurança</label>
+    <input name="question" required maxlength="140" list="security-question-options-account" placeholder="Ex.: Qual o nome da sua mãe?">
+    <datalist id="security-question-options-account">
+      <option value="Qual o nome da sua mãe?"></option>
+      <option value="Em que cidade você nasceu?"></option>
+      <option value="Qual o nome do seu primeiro animal de estimação?"></option>
+      <option value="Qual era o nome da sua primeira escola?"></option>
+      <option value="Qual o nome da rua onde você cresceu?"></option>
+    </datalist>
+    <label>Resposta</label>
+    <input name="answer" required maxlength="140" placeholder="Só você sabe — guarde bem" autocomplete="off">
+    <label>Sua senha atual (para confirmar)</label>
+    <input name="currentPassword" type="password" required placeholder="••••••••" autocomplete="current-password">
+    <button class="btn btn-green" type="submit">${has?'Trocar pergunta de segurança':'Salvar pergunta de segurança'}</button>
+  </form>
+  <p class="small muted">A resposta fica guardada protegida e nunca aparece para ninguém, nem para a Prepara Téc.</p>
+  </div>`;
+}
+A.submitSecurityQuestion = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  try {
+    const data = await api('POST','/me/security-question',{question:f.get('question'),answer:f.get('answer'),currentPassword:f.get('currentPassword')});
+    A.user = data.user || A.user;
+    if (A.user) { A.user.hasSecurityQuestion = true; A.user.securityQuestion = String(f.get('question')||''); }
+    cacheUserSnapshot(A.user);
+    A.msg = '✅ Pergunta de segurança salva! Se esquecer a senha, você refaz sozinho(a) respondendo a pergunta.';
+    render();
+  } catch(e){ A.err = e.message; render(); }
+  return false;
+};
 function viewAccountGeneric(title, extra){
   return `<h1>Minha conta — ${esc(title)}</h1>${banner()}
   <div class="card"><div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
   <div class="kv"><span>Telefone</span><b>${esc(A.user.phone||'')}</b></div>${extra||''}</div>
   ${accountPhotoCardHtml()}
+  ${securityQuestionCardHtml()}
   ${accountDocumentCardHtml()}
   ${savedCardAccountHtml()}
   ${pushBannerHtml()}`;
@@ -3764,6 +3861,7 @@ function viewFamilyAccount(){
   <label>Trocar RG ou CNH (foto/PDF legível)</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-doc"><button class="btn btn-blue btn-sm" onclick="A.uploadDoc()">Enviar e conferir RG/CNH</button>
   <p class="small muted">O app confere se é RG/CNH e se está no seu nome/CPF. Documento errado não entra.</p></div>
   ${savedCardAccountHtml()}
+  ${securityQuestionCardHtml()}
   <div class="card"><h3>Meus dados</h3>
   <div class="kv"><span>Nome</span><b>${esc(A.user.name||'')}</b></div>
   <div class="kv"><span>E-mail</span><b>${esc(A.user.email||'')}</b></div>
@@ -4049,6 +4147,7 @@ function viewCaregiverAccount(){
   <button class="btn btn-blue btn-sm" onclick="A.uploadBackgroundCheck()">Enviar atestado</button>
   <p class="small muted">Tire no site da Polícia Civil. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p></div>`;
   h += accountPhotoCardHtml();
+  h += securityQuestionCardHtml();
   h += `<div class="card"><h3>👩👨 Você é mulher ou homem?</h3>
   ${A.user.sex ? `<div class="kv"><span>Cadastrado</span><b>${A.user.sex==='female'?(isCleanerUser(A.user)?'👩 Mulher — faxineira':'👩 Mulher — cuidadora'):(isCleanerUser(A.user)?'👨 Homem — faxineiro':'👨 Homem — cuidador')}</b></div>` : '<div class="cert-banner renewal"><b>Falta informar.</b> A família pode escolher cuidadora mulher ou cuidador homem e o app chama primeiro quem ela escolheu. Sem informar, você só recebe quando o pedido abrir para todos.</div>'}
   <div class="seg seg-shift">
@@ -6410,6 +6509,7 @@ function managerPersonMatches(u){
   if(st==='pending'&&!(u.approvalStatus==='pending'||(u.role==='caregiver'&&((u.professionalType!=='cleaner'&&!u.certPhoto)||!(u.backgroundCheck&&u.backgroundCheck.dataUrl)))||(['courier','driver'].includes(u.role)&&!(u.backgroundCheck&&u.backgroundCheck.dataUrl))))return false;
   if(st==='blocked'&&!(u.disabledAt||u.approvalStatus==='rejected'||u.certReview==='blocked'))return false;
   if(st==='recent'&&Date.now()-(u.createdAt||0)>7*86400000)return false;
+  if(st==='noSecurity'&&u.hasSecurityQuestion)return false;
   return true;
 }
 function managerBlockButton(u){
@@ -6440,6 +6540,11 @@ function verificationPillsHtml(u){
   else if(u.photo) pills.push('<span class="pill amber">foto antiga/sem prova ao vivo</span>');
   else pills.push('<span class="pill red">⚠️ SEM FOTO DO ROSTO</span>');
   Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push(v[k].needsVisualReview?'<span class="pill amber">📄 '+labels[k]+' em PDF — conferir</span>':'<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
+  // Pergunta de segurança (Bruno 2026-12-22): Bruno acompanha quem ainda
+  // não definiu; a resposta nunca aparece para ninguém.
+  if (u.role!=='manager') pills.push(u.hasSecurityQuestion
+    ? '<span class="pill green">🔑 pergunta de segurança definida</span>'
+    : '<span class="pill amber">🔑 sem pergunta de segurança</span>');
   return pills.length?'<div class="person-status">'+pills.join(' ')+'</div>':'';
 }
 function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }
@@ -6472,8 +6577,15 @@ function managerTalkButton(u){
 function managerProvisionalButton(u){
   if (!u || !u.id) return '';
   const pill = u.mustChangePassword ? '<span class="pill amber">🔑 provisória aguardando troca</span>' : '';
-  return `<button type="button" class="btn btn-blue btn-sm" onclick="A.sendProvisional('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória</button>${pill}`;
+  const ask = !u.hasSecurityQuestion
+    ? `<button type="button" class="btn btn-ghost btn-sm" onclick="A.askSecurityQuestion('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Pedir para definir pergunta de segurança</button>` : '';
+  return `<button type="button" class="btn btn-blue btn-sm" onclick="A.sendProvisional('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória</button>${pill}${ask}`;
 }
+A.askSecurityQuestion = function(id, name){
+  A.messageTitle = '🔑 Defina sua pergunta de segurança no CuidaGo';
+  A.messageBody = 'Olá' + (name ? ', ' + String(name).split(/\s+/)[0] : '') + '! Aqui é a Prepara Téc, do CuidaGo. Para você nunca ficar sem acesso se esquecer a senha, defina sua pergunta de segurança: abra o app, toque na aba Conta e salve uma pergunta e resposta que só você sabe (ex.: Qual o nome da sua mãe?). Depois, se esquecer a senha, você responde a pergunta e cria a senha nova na hora, sozinho(a). Obrigado!';
+  A.talkToPerson(id, name);
+};
 A.sendProvisional = async function(userId, name){
   if (!confirm('Enviar senha para ' + (name||'esta pessoa') + ' com UM clique?\n\nDispara de uma vez: alerta na tela do celular dela + e-mail automático (se ligado) + aviso no app. O WhatsApp abre pronto no painel para você tocar, porque automático no WhatsApp exige API oficial paga da Meta. Ela entra e o app obriga criar a senha nova na hora. Vale 48 horas, uso único. A senha atual dela para de funcionar.')) return;
   try {
@@ -6512,8 +6624,14 @@ function viewManagerPeople(){
   <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
     ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
   <div><label>Situação</label><select onchange="A.setPeopleFilter('status',this.value)">
-    ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
+    ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados'],['noSecurity','🔑 Sem pergunta de segurança']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;
+  const semPergunta = allPeople.filter(u=>u.role!=='manager'&&!u.hasSecurityQuestion).length;
+  h += `<div class="card"><h3 style="margin-top:0">🔑 Pergunta de segurança</h3>
+  <p class="small muted">${semPergunta
+    ? `<b>${semPergunta} pessoa(s) ainda não definiram</b> a pergunta de segurança (cadastro antigo). Elas não ficam travadas: o código automático e o seu botão de um clique continuam valendo, e o app pede para elas definirem na Conta ao entrar.`
+    : '✅ Todo mundo já definiu a pergunta de segurança e refaz a senha sozinho se esquecer.'}</p>
+  ${semPergunta?`<button type="button" class="btn btn-blue btn-sm" onclick="A.managerQuickPeople('all','noSecurity')">Ver quem ainda não definiu</button>`:''}</div>`;
   h += `<div class="card"><h3 style="margin-top:0">📄 Documentos entram automático</h3>
   <p class="small muted">Foto do rosto é tirada ao vivo pela câmera, sem galeria. Certificado, atestado, RG/CNH, CNH e CNPJ são conferidos pelo conteúdo na hora; documento errado/ilegível/de outra pessoa bloqueia. Quando passa, cuidador/motorista/motoqueiro já entra sem seu OK; confira aqui e bloqueie se algo estiver errado.</p></div>`;
   h += managerPersonFormHtml('caregiver');

@@ -2326,10 +2326,46 @@ function noteManagerRecoveryFailure(key) {
   managerRecoveryAttempts.set(key, rec);
 }
 
+// Pergunta de segurança (Bruno 2026-12-22): a pessoa define a própria
+// pergunta/resposta no cadastro ou na conta e refaz a senha SOZINHA, sem
+// depender de notificação, e-mail ou do Bruno enviar nada. A resposta é
+// guardada só como hash (scrypt + salt), nunca em texto puro, e comparada
+// sem acento/caixa/espaço extra para a pessoa não travar por digitação.
+function normalizeSecurityAnswer(answer) {
+  return String(answer || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ').trim();
+}
+function setSecurityQuestion(u, question, answer) {
+  const q = String(question || '').replace(/[<>]/g, '').trim().slice(0, 140);
+  const a = normalizeSecurityAnswer(answer);
+  if (q.length < 8) return 'Escolha uma pergunta de segurança (ex.: Qual o nome da sua mãe?).';
+  if (a.length < 3) return 'A resposta da pergunta de segurança precisa ter pelo menos 3 letras.';
+  if (['sim', 'nao', 'teste', 'cuidador', 'cuidago', 'prepara tec'].includes(a)) {
+    return 'Essa resposta é fácil demais de adivinhar. Escolha outra, que só você saiba.';
+  }
+  u.securityQuestion = q;
+  u.securityAnswerSalt = crypto.randomBytes(16).toString('hex');
+  u.securityAnswerHash = crypto.scryptSync(a, u.securityAnswerSalt, 32).toString('hex');
+  u.securityFailCount = 0;
+  u.securityLockedUntil = null;
+  u.securityQuestionSetAt = Date.now();
+  return null;
+}
+function verifySecurityAnswer(u, answer) {
+  if (!u || !u.securityQuestion || !u.securityAnswerHash || !u.securityAnswerSalt) return false;
+  try {
+    const expected = Buffer.from(String(u.securityAnswerHash), 'hex');
+    const actual = crypto.scryptSync(normalizeSecurityAnswer(answer), String(u.securityAnswerSalt), 32);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch (e) { return false; }
+}
+
 function sanitizeUser(u, includeBackgroundCheck = false) {
   if (!u) return null;
   refreshCertStatus(u);
-  const { passwordHash, salt, ...rest } = u;
+  const { passwordHash, salt, securityAnswerHash, securityAnswerSalt, securityFailCount, securityLockedUntil, ...rest } = u;
+  rest.hasSecurityQuestion = !!u.securityQuestion;
+  if (!includeBackgroundCheck) delete rest.securityQuestion;
   if (rest.asaas) { const { apiKey, ...asaasRest } = rest.asaas; rest.asaas = asaasRest; }
   // O atestado é documento sensível: o arquivo só vai para o próprio
   // cuidador e para a Gestora. Nas demais respostas vão só os metadados.
@@ -5159,7 +5195,7 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/change-password','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
@@ -5190,7 +5226,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin, securityQuestion, securityAnswer } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5203,6 +5239,14 @@ async function handleApi(req, res, pathname, body) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim()) || String(email).length > 160) return sendErr(res, 400, 'E-mail inválido. Confira o e-mail — é com ele que você entra e recupera a senha.');
     if (String(phone).replace(/\D/g, '').length < 10 || String(phone).length > 40) return sendErr(res, 400, 'Telefone inválido. Informe DDD + número.');
     if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
+    // Pergunta de segurança do cadastro: valida cedo, antes dos documentos.
+    if (securityQuestion || securityAnswer) {
+      if (normalizeSecurityAnswer(securityAnswer) === normalizeSecurityAnswer(password)) {
+        return sendErr(res, 400, 'A resposta da pergunta de segurança não pode ser a mesma senha.');
+      }
+      const secErr = setSecurityQuestion({}, securityQuestion, securityAnswer);
+      if (secErr) return sendErr(res, 400, secErr);
+    }
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
     if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
@@ -5278,6 +5322,16 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'family') user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
     if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
     if (role === 'pharmacy') user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
+    // Pergunta de segurança definida já no cadastro (Bruno 2026-12-22):
+    // e-mail + pergunta + resposta, para ela refazer a senha sozinha.
+    // A tela de cadastro pede os três; aqui, se vier um, exige o par válido.
+    if (securityQuestion || securityAnswer) {
+      if (normalizeSecurityAnswer(securityAnswer) === normalizeSecurityAnswer(password)) {
+        return sendErr(res, 400, 'A resposta da pergunta de segurança não pode ser a mesma senha.');
+      }
+      const secErr = setSecurityQuestion(user, securityQuestion, securityAnswer);
+      if (secErr) return sendErr(res, 400, secErr);
+    }
     ensureUserExtras(user);
     // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
     // mesmo e-mail/documento nao criam duas contas (houve await de OCR).
@@ -5336,16 +5390,18 @@ async function handleApi(req, res, pathname, body) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (authRateLimited(req, 'forgot:' + cleanEmail, 5)) return sendErr(res, 429, 'Muitas solicitações. Aguarde alguns minutos e tente de novo.');
     const u = findUserByEmail(cleanEmail);
-    // Automático (Bruno 2026-12-22): o código vai direto para o celular
-    // cadastrado da pessoa, por notificação push — a Gestora não repassa
-    // manualmente. Só se o push não entregar é que a Gestora recebe o
-    // código para conferir a identidade e passar (sem e-mail/SMS no app).
+    // Automático e sem custo (Bruno 2026-12-22): a pessoa resolve SOZINHA.
+    // O código dispara de uma vez para o alerta do celular (push) e para o
+    // e-mail dela (Resend gratuito, quando a chave estiver no Render); se
+    // nenhum dos dois alcançar, ela ainda responde a pergunta de segurança
+    // que definiu no cadastro e cria a senha nova na hora. Bruno não envia
+    // nada — pendência manual só sobra para quem não tem nenhum dos três.
     // O código nunca volta na resposta de quem pediu.
     if (u && u.role !== 'manager' && !u.disabledAt) {
       const code = String(crypto.randomInt(100000, 1000000));
       db.resetCodes[cleanEmail] = { codeHash: crypto.createHash('sha256').update(cleanEmail + ':' + code).digest('hex'), expiresAt: Date.now() + 15 * 60 * 1000, attempts: 0 };
       notifyPersonInbox(u, '🔑 Recuperação de senha',
-        'Foi pedido um código para redefinir sua senha do CuidaGo. O código chegou como notificação neste celular e vale 15 minutos. Se não foi você, ignore: sua senha continua a mesma.',
+        'Foi pedido um código para redefinir sua senha do CuidaGo. O código vai como notificação neste celular e para o seu e-mail, e vale 15 minutos. Se não chegar, responda sua pergunta de segurança na tela "Esqueci minha senha" e crie a senha nova na hora. Se não foi você, ignore: sua senha continua a mesma.',
         'password_reset_notice');
       await saveDb();
       const push = await sendPushToUsers([u.id], {
@@ -5353,9 +5409,12 @@ async function handleApi(req, res, pathname, body) {
         body: 'Toque aqui: abre o app com o código na tela, botão copiar e campo já preenchido para criar sua senha nova. Vale 15 minutos, uso único.',
         tag: 'reset-code-' + u.id, url: '/?codigo=' + code + '&email=' + encodeURIComponent(cleanEmail), kind: 'password_reset_code', requireInteraction: true,
       }, { urgency: 'high', ttl: 900 });
-      if (push.sent) {
-        // Automático entregou: nenhuma pendência manual para a Gestora.
-        resolvePasswordHelp(u, 'codigo_automatico');
+      const emailAuto = await sendEmailAutomatic(cleanEmail, 'Seu código do CuidaGo: ' + code,
+        'Olá' + (u.name ? ', ' + String(u.name).split(/\s+/)[0] : '') + '!\n\nSeu código para criar uma senha nova no CuidaGo é: ' + code + '\n\nEle vale 15 minutos e só pode ser usado uma vez. Abra https://cuidagoapp.com.br, toque em "Esqueci minha senha", digite o código e crie sua senha nova.\n\nSe não foi você que pediu, ignore este e-mail: sua senha continua a mesma.\n\nPrepara Téc — CuidaGo');
+      if (push.sent || emailAuto.sent || u.securityQuestion) {
+        // Automático alcançou (alerta, e-mail ou pergunta de segurança):
+        // nenhuma pendência manual para a Gestora/Bruno.
+        resolvePasswordHelp(u, push.sent ? 'codigo_automatico' : (emailAuto.sent ? 'codigo_email' : 'pergunta_seguranca_disponivel'));
         await saveDb();
       } else {
         // Único caso manual: sem notificação ativa no celular dela. Vira
@@ -5374,7 +5433,7 @@ async function handleApi(req, res, pathname, body) {
         await saveDb();
       }
     }
-    return sendJson(res, 200, { ok: true, message: 'Se este e-mail tiver conta, enviamos um código de 6 números para o celular cadastrado dela, como notificação. Digite o código abaixo e crie sua senha nova — vale 15 minutos. Se não chegar, fale com a Prepara Téc.' });
+    return sendJson(res, 200, { ok: true, message: 'Se este e-mail tiver conta, enviamos um código de 6 números para o alerta do seu celular e para o seu e-mail — vale 15 minutos. Digite o código abaixo e crie sua senha nova. Se não chegar, responda sua pergunta de segurança aqui embaixo e crie a senha nova na hora, sem depender de ninguém.' });
   }
 
   if (method === 'POST' && pathname === '/api/auth/reset') {
@@ -5402,6 +5461,74 @@ async function handleApi(req, res, pathname, body) {
     delete db.resetCodes[cleanEmail];
     await saveDb();
     return sendJson(res, 200, { ok: true });
+  }
+
+  // Pergunta de segurança (Bruno 2026-12-22): ela responde a pergunta que
+  // definiu no cadastro/conta e cria a senha nova na hora — sem código,
+  // sem notificação, sem e-mail e sem o Bruno enviar nada. Tentativas
+  // limitadas com bloqueio temporário para não virar porta de invasão.
+  if (method === 'POST' && pathname === '/api/auth/forgot-question') {
+    const { email } = body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (authRateLimited(req, 'forgot-question:' + cleanEmail, 5)) return sendErr(res, 429, 'Muitas solicitações. Aguarde alguns minutos e tente de novo.');
+    const u = findUserByEmail(cleanEmail);
+    if (u && u.role !== 'manager' && !u.disabledAt && u.securityQuestion) {
+      return sendJson(res, 200, { ok: true, hasQuestion: true, question: u.securityQuestion });
+    }
+    return sendJson(res, 200, { ok: true, hasQuestion: false });
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/reset-by-question') {
+    const { email, answer, newPassword } = body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (authRateLimited(req, 'reset-question:' + cleanEmail, 10)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
+    const u = findUserByEmail(cleanEmail);
+    if (!u || u.role === 'manager' || u.disabledAt || !u.securityQuestion) {
+      return sendErr(res, 400, 'Esta conta ainda não tem pergunta de segurança. Use o código do alerta/e-mail ou fale com a Prepara Téc.');
+    }
+    if (u.securityLockedUntil && Date.now() < u.securityLockedUntil) {
+      const mins = Math.max(1, Math.ceil((u.securityLockedUntil - Date.now()) / 60000));
+      return sendErr(res, 429, 'Resposta bloqueada por tentativas erradas. Aguarde ' + mins + ' minuto(s) ou use o código do alerta/e-mail.');
+    }
+    if (!verifySecurityAnswer(u, answer)) {
+      u.securityFailCount = (u.securityFailCount || 0) + 1;
+      if (u.securityFailCount >= 5) { u.securityLockedUntil = Date.now() + 30 * 60 * 1000; u.securityFailCount = 0; }
+      await saveDb();
+      return sendErr(res, 400, 'Resposta não confere. Confira como você escreveu no cadastro e tente de novo.');
+    }
+    if (!newPassword || String(newPassword).length < 6) return sendErr(res, 400, 'A nova senha precisa ter pelo menos 6 caracteres.');
+    if (isWeakPassword(newPassword)) return sendErr(res, 400, 'Essa senha é fácil demais de adivinhar. Crie outra, com letras e números.');
+    u.securityFailCount = 0; u.securityLockedUntil = null;
+    u.salt = crypto.randomBytes(16).toString('hex');
+    u.passwordHash = hashPassword(newPassword, u.salt);
+    u.passwordChangedAt = Date.now();
+    clearProvisional(u);
+    resolvePasswordHelp(u, 'pergunta_seguranca');
+    db.sessions = db.sessions.filter(x => x.userId !== u.id);
+    delete db.resetCodes[cleanEmail];
+    notifyPersonInbox(u, '🔑 Senha redefinida',
+      'Sua senha do CuidaGo foi redefinida agora respondendo sua pergunta de segurança. Se não foi você, fale com a Prepara Téc imediatamente.',
+      'password_changed_notice');
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // Definir/trocar a pergunta de segurança logado(a), na Conta. Quem já
+  // tem conta e ainda não definiu é convidado no app, sem travar o uso.
+  if (method === 'POST' && pathname === '/api/me/security-question') {
+    const u = needAuth(); if (!u) return;
+    if (u.role === 'manager') return sendErr(res, 403, 'A Gestora não usa pergunta de segurança.');
+    const { question, answer, currentPassword } = body || {};
+    if (!currentPassword || !verifyPassword(currentPassword, u.salt, u.passwordHash)) {
+      return sendErr(res, 401, 'Digite sua senha atual para salvar a pergunta de segurança.');
+    }
+    if (normalizeSecurityAnswer(answer) === normalizeSecurityAnswer(currentPassword)) {
+      return sendErr(res, 400, 'A resposta não pode ser a mesma senha.');
+    }
+    const secErr = setSecurityQuestion(u, question, answer);
+    if (secErr) return sendErr(res, 400, secErr);
+    await saveDb();
+    return sendJson(res, 200, { ok: true, user: sanitizeUser(u, true) });
   }
 
   // Troca de senha logado(a): obrigatória após provisória, disponível
