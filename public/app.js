@@ -5116,7 +5116,12 @@ function passwordRelayPanelHtml(){
     ${r.whatsappUrl
       ? `<button type="button" class="btn btn-green" onclick="A.relayWhatsApp()">💬 Enviar pelo WhatsApp para ${esc(r.phone||first)}</button>
          <p class="small muted">Abre o <b>seu</b> WhatsApp com a mensagem pronta — confira e toque em enviar lá. Não é envio automático do sistema.</p>`
-      : `<p class="small"><b>Sem número de WhatsApp válido no cadastro</b> (${esc(r.phone||'sem telefone')}). Copie a mensagem e cole onde você fala com ela.</p>`}
+      : `<p class="small"><b>Sem WhatsApp nesse número</b> (${esc(r.phone||'sem telefone')}). Use SMS ou ligue para ela aqui embaixo.</p>`}
+    ${r.smsUrl?`<button type="button" class="btn btn-blue" onclick="A.relaySms()">✉️ Enviar SMS pelo seu celular</button>
+    <p class="small muted">Abre o app de mensagens do <b>seu</b> celular com o texto pronto — confira e toque em enviar lá. Sai do seu número, sem custo do sistema.</p>`:''}
+    ${r.telUrl?`<button type="button" class="btn btn-red" onclick="A.relayCall()">📞 Ligar para ${esc(first)} e falar a senha</button>
+    <p class="small muted">Abre o discador do seu celular. Fale a senha provisória aí de cima, devagar, e peça para ela entrar e criar a senha nova na hora. Depois toque em “Já liguei e falei”.</p>`:''}
+    ${r.called?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('ligacao')">✅ Já liguei e falei — marcar resolvido</button>`:''}
     <button type="button" class="btn btn-blue" onclick="A.relayCopy()">📋 Copiar mensagem pronta</button>
     ${r.copied?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('copiar')">✅ Já colei e enviei — marcar resolvido</button>`:''}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.passwordRelay=null;render()">Fechar (a pendência continua na lista)</button>
@@ -5126,6 +5131,16 @@ A.relayWhatsApp = async function(){
   const r=A.passwordRelay; if(!r||!r.whatsappUrl) return;
   window.open(r.whatsappUrl,'_blank');
   await A.relayConfirm('whatsapp');
+};
+A.relaySms = async function(){
+  const r=A.passwordRelay; if(!r||!r.smsUrl) return;
+  window.location.href=r.smsUrl;
+  await A.relayConfirm('sms');
+};
+A.relayCall = function(){
+  const r=A.passwordRelay; if(!r||!r.telUrl) return;
+  r.called=true; render();
+  window.location.href=r.telUrl;
 };
 A.relayCopy = async function(){
   const r=A.passwordRelay; if(!r) return;

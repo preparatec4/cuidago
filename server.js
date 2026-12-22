@@ -9291,9 +9291,35 @@ function provisionalRelay(target, provisional) {
     + 'Ao entrar, o app pede para criar sua senha nova na hora. '
     + 'Vale 48 horas e só pode ser usada uma vez. Não compartilhe com ninguém.';
   const digits = whatsappDigits(target.phone);
+  // Sem contratação (Bruno 2026-12-22): SMS pelo aparelho do Bruno
+  // (sms: abre o app de mensagens com texto pronto) e ligar falando a
+  // provisória na tela. SMS/ligação AUTOMÁTICOS exigem provedor pago
+  // (ex.: Zenvia/TotalVoice) com token em variável de ambiente — ver
+  // sendPasswordSmsAutomatic/sendPasswordVoiceAutomatic abaixo.
+  const smsText = 'CuidaGo (Prepara Tec): sua senha provisoria e ' + provisional
+    + '. Entre em https://cuidagoapp.com.br com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48h, uso unico.';
   return { userId: target.id, name: target.name || '', phone: target.phone || '', email: target.email || '',
     provisional, message,
-    whatsappUrl: digits ? 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message) : null };
+    whatsappUrl: digits ? 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message) : null,
+    smsUrl: digits ? 'sms:+' + digits + '?&body=' + encodeURIComponent(smsText) : null,
+    telUrl: digits ? 'tel:+' + digits : null,
+    autoSms: !!process.env.SMS_PROVIDER_TOKEN, autoVoice: !!process.env.VOICE_PROVIDER_TOKEN };
+}
+
+// SMS/ligação AUTOMÁTICOS (Bruno 2026-12-22): estrutura pronta, DESLIGADA
+// até ele autorizar contratar provedor e guardar o token no Render
+// (SMS_PROVIDER_TOKEN / VOICE_PROVIDER_TOKEN). Sem token, nada é enviado
+// nem cobrado — o repasse segue por WhatsApp/SMS do aparelho/ligação dele.
+// Provedor recomendado: Zenvia (SMS R$0,10 pacote R$100) + Zenvia Voice/
+// TotalVoice (TTS/ligação pré-pago por chamada). Não prometer automático
+// sem provedor contratado.
+async function sendPasswordSmsAutomatic(target, provisional) {
+  if (!process.env.SMS_PROVIDER_TOKEN) return { sent: 0, reason: 'sem_provedor' };
+  return { sent: 0, reason: 'provedor_nao_configurado' };
+}
+async function sendPasswordVoiceAutomatic(target, provisional) {
+  if (!process.env.VOICE_PROVIDER_TOKEN) return { sent: 0, reason: 'sem_provedor' };
+  return { sent: 0, reason: 'provedor_nao_configurado' };
 }
   const mSendProvisional = pathname.match(/^\/api\/manager\/people\/([^/]+)\/send-provisional$/);
   if (method === 'POST' && mSendProvisional) {
@@ -9342,7 +9368,7 @@ function provisionalRelay(target, provisional) {
     const u = needRole(['manager']); if (!u) return;
     const target = findUserById(decodeURIComponent(mConfirmRelay[1]));
     if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
-    const channel = ['whatsapp', 'copiar'].includes(body && body.channel) ? body.channel : 'manual';
+    const channel = ['whatsapp', 'copiar', 'sms', 'ligacao'].includes(body && body.channel) ? body.channel : 'manual';
     resolvePasswordHelp(target, 'provisoria_repassada_' + channel);
     await saveDb();
     const list = passwordPendencyList();
