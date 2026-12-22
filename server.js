@@ -6430,7 +6430,8 @@ async function handleApi(req, res, pathname, body) {
   }
   const broadcastTargets = {
     all: { label: 'Todos os cadastrados', test: x => x.role !== 'manager' },
-    caregiver: { label: 'Cuidadores', test: x => x.role === 'caregiver' },
+    caregiver: { label: 'Cuidadores', test: x => x.role === 'caregiver' && !isCleaner(x) },
+    cleaner: { label: 'Faxineiros(as)', test: x => isCleaner(x) },
     moto: { label: 'Motoqueiros', test: x => vehicleTypesOf(x).includes('moto') },
     driver: { label: 'Motoristas', test: x => vehicleTypesOf(x).includes('car') },
     pharmacy: { label: 'Lojas/farmácias', test: x => x.role === 'pharmacy' },
@@ -6483,6 +6484,17 @@ async function handleApi(req, res, pathname, body) {
     const message = String((body && body.message) || '').trim().slice(0, 2000);
     const target = String((body && body.target) || 'all');
     const recipientId = String((body && body.recipientId) || '').trim();
+    // Print/imagem anexada pelo Bruno (2026-12-22): guardada UMA vez no
+    // aviso; as mensagens da caixa de entrada apontam para ele pelo
+    // broadcastId, sem duplicar a imagem para cada pessoa.
+    const imageRaw = body && typeof body.image === 'string' ? body.image : '';
+    let image = null;
+    if (imageRaw) {
+      if (imageRaw.length > 3 * 1024 * 1024 || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageRaw)) {
+        return sendErr(res, 400, 'a imagem do print não entrou: escolha uma foto/print em JPG ou PNG, de até uns 2 MB');
+      }
+      image = imageRaw;
+    }
     const orderRefRaw = (body && body.orderRef) || null;
     const orderRef = orderRefRaw && orderRefRaw.id ? { source:String(orderRefRaw.source||'').slice(0,30), id:String(orderRefRaw.id).slice(0,80), label:String(orderRefRaw.label||'').slice(0,160) } : null;
     if (!title || !message) return sendErr(res, 400, 'título e mensagem são obrigatórios');
@@ -6502,7 +6514,7 @@ async function handleApi(req, res, pathname, body) {
       recipients = broadcastRecipients(target);
       targetLabel = broadcastTargets[target].label;
     }
-    const alert = { id: nextId('al'), title, message, target, targetLabel, recipientName, recipientRoleLabel, orderRef,
+    const alert = { id: nextId('al'), title, message, image, target, targetLabel, recipientName, recipientRoleLabel, orderRef,
       recipientIds: recipients.map(x => x.id), recipientCount: recipients.length,
       pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: Date.now() };
     db.alerts.push(alert);
@@ -9553,7 +9565,10 @@ async function handleApi(req, res, pathname, body) {
       (u.role === 'manager' || m.kind !== 'caregiver_withdraw_manager') &&
       (m.toUserId === u.id || m.fromUserId === u.id ||
       (m.orderId && myOrderIds.includes(m.orderId) && !m.toUserId)));
-    return sendJson(res, 200, list.sort((a, b) => b.createdAt - a.createdAt));
+    const alertImage = new Map((db.alerts || []).filter(a => a.image).map(a => [a.id, a.image]));
+    const out = list.sort((a, b) => b.createdAt - a.createdAt)
+      .map(m => (m.broadcastId && alertImage.has(m.broadcastId) && !m.image) ? { ...m, image: alertImage.get(m.broadcastId) } : m);
+    return sendJson(res, 200, out);
   }
 
   // Mensagem nova da Gestora piscando no app da pessoa (Bruno 2026-12-22):
