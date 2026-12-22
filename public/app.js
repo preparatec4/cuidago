@@ -5080,8 +5080,7 @@ function viewManagerOrders(){
 // dela). Clicar na notificação/pendência cai direto nesta aba, na pessoa
 // certa — nunca na lista de todos. Enviou, sai da lista.
 A.refreshPasswordPendencies = async function(renderAfter){
-  try { const v=await api('GET','/manager/password-pendencies'); A.manager.passwordPendencies=v;
-    A.managerPasswordPending=(v.pending||[]).length;
+  try { const v=await api('GET','/manager/password-pendencies'); applyPasswordPendencies(v);
     if (renderAfter && A.tab==='passwords' && !isEditing()) render();
   } catch(e){ if(renderAfter){A.err=e.message;render();} }
 };
@@ -5093,9 +5092,66 @@ A.openPasswordPendencies = async function(userId){
   render();
   if (userId) setTimeout(()=>{ const el=document.getElementById('password-pending-'+userId); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },120);
 };
+
+// Contador da aba Senhas: sempre o número REAL de pendências abertas.
+// Resolveu uma (push, WhatsApp ou repasse confirmado), cai na hora —
+// 4, 3, 2, 1, 0 e para de piscar (Bruno 2026-12-22).
+function applyPasswordPendencies(v){
+  if(!v) return;
+  A.manager.passwordPendencies=v;
+  A.managerPasswordPending=(v.pending||[]).length;
+  setTabbar();
+}
+// Push não chegou: painel de repasse com WhatsApp (abre o WhatsApp do
+// Bruno com a mensagem pronta — ele confere e toca enviar lá), copiar
+// mensagem e a provisória na tela para repassar conferindo a identidade.
+function passwordRelayPanelHtml(){
+  const r=A.passwordRelay; if(!r) return '';
+  const first=String(r.name||'a pessoa').trim().split(/\s+/)[0];
+  return `<div class="card" style="border:3px solid #16a34a">
+    <h3 style="margin-top:0">📲 Repassar a senha para ${esc(first)} agora</h3>
+    <p class="small">A notificação <b>não chegou</b> no celular dela. A senha provisória é:</p>
+    <p style="font-size:34px;font-weight:800;letter-spacing:4px;text-align:center;margin:8px 0">${esc(r.provisional)}</p>
+    <p class="small muted">Vale 48 horas, uso único. Ela entra com o e-mail ${esc(r.email||'')} e essa senha, e o app obriga criar a senha nova na hora. Confira a identidade antes de passar.</p>
+    ${r.whatsappUrl
+      ? `<button type="button" class="btn btn-green" onclick="A.relayWhatsApp()">💬 Enviar pelo WhatsApp para ${esc(r.phone||first)}</button>
+         <p class="small muted">Abre o <b>seu</b> WhatsApp com a mensagem pronta — confira e toque em enviar lá. Não é envio automático do sistema.</p>`
+      : `<p class="small"><b>Sem número de WhatsApp válido no cadastro</b> (${esc(r.phone||'sem telefone')}). Copie a mensagem e cole onde você fala com ela.</p>`}
+    <button type="button" class="btn btn-blue" onclick="A.relayCopy()">📋 Copiar mensagem pronta</button>
+    ${r.copied?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('copiar')">✅ Já colei e enviei — marcar resolvido</button>`:''}
+    <button type="button" class="btn btn-ghost btn-sm" onclick="A.passwordRelay=null;render()">Fechar (a pendência continua na lista)</button>
+  </div>`;
+}
+A.relayWhatsApp = async function(){
+  const r=A.passwordRelay; if(!r||!r.whatsappUrl) return;
+  window.open(r.whatsappUrl,'_blank');
+  await A.relayConfirm('whatsapp');
+};
+A.relayCopy = async function(){
+  const r=A.passwordRelay; if(!r) return;
+  let ok=false;
+  try { await navigator.clipboard.writeText(r.message); ok=true; } catch(e){
+    try { const ta=document.createElement('textarea'); ta.value=r.message; document.body.appendChild(ta); ta.select(); ok=document.execCommand('copy'); ta.remove(); } catch(e2){}
+  }
+  if(ok){ r.copied=true; A.msg='Mensagem copiada. Cole no WhatsApp dela, envie, e toque em “Já colei e enviei” para a pendência sair da lista.'; A.err=''; }
+  else { A.err='Não consegui copiar automaticamente. A mensagem é: '+r.message; }
+  render();
+};
+A.relayConfirm = async function(channel){
+  const r=A.passwordRelay; if(!r) return;
+  try {
+    const out=await api('POST','/manager/people/'+encodeURIComponent(r.userId)+'/confirm-password-relay',{channel});
+    applyPasswordPendencies(out.passwordPendencies);
+    A.passwordRelay=null;
+    A.msg=out.note||'Repasse confirmado.';
+    A.err='';
+    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+  } catch(e){ A.err=e.message; }
+  render();
+};
 function viewManagerPasswords(){
   const data=A.manager.passwordPendencies;
-  let h=`<h1>🔑 Senhas pendentes</h1>${banner()}`;
+  let h=`<h1>🔑 Senhas pendentes</h1>${banner()}${passwordRelayPanelHtml()}`;
   h+=`<p class="muted small">O envio é <b>automático</b>: quem toca em “Esqueci minha senha” recebe o código direto no celular e cria a senha nova na hora, sem você fazer nada. Só aparece aqui quem o automático <b>não alcançou</b> — sem notificação ativa no aparelho dela. Toque em enviar e a pessoa sai desta lista.</p>`;
   if(!data) return h+`<div class="empty">Carregando quem está aguardando senha…</div><button class="btn btn-blue" onclick="A.refreshPasswordPendencies(true)">Atualizar agora</button>`;
   const pending=data.pending||[], awaiting=data.awaitingChange||[];
@@ -6314,7 +6370,10 @@ A.sendProvisional = async function(userId, name){
     const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/send-provisional',{});
     A.msg = r.note || ('Senha provisória enviada para ' + (name||'a pessoa') + '.');
     A.err='';
-    if (r.passwordPendencies) { A.manager.passwordPendencies=r.passwordPendencies; A.managerPasswordPending=(r.passwordPendencies.pending||[]).length; }
+    // Push falhou: abre o painel de repasse (WhatsApp/copiar). A pendência
+    // só sai da lista e o contador só cai após confirmar o repasse.
+    A.passwordRelay = r.relay || null;
+    if (r.passwordPendencies) applyPasswordPendencies(r.passwordPendencies);
     try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
     if (A.tab==='passwords') await A.refreshPasswordPendencies(false);
   } catch(e){ A.err=e.message; A.msg=''; }
@@ -6336,7 +6395,7 @@ function viewManagerPeople(){
   const caregivers = people.filter(u=>u.role==='caregiver'&&u.professionalType!=='cleaner');
   const cleaners = people.filter(u=>u.role==='caregiver'&&u.professionalType==='cleaner');
   const families = people.filter(u=>u.role==='family');
-  let h = `<h1>Pessoas</h1>${banner()}`;
+  let h = `<h1>Pessoas</h1>${banner()}${passwordRelayPanelHtml()}`;
   h += `<div class="card"><h3 style="margin-top:0">🔎 Buscar e filtrar (${people.length} de ${allPeople.length})</h3>
   <label>Nome, e-mail, telefone, cidade ou placa</label><input id="people-search" value="${esc(A.peopleSearch||'')}" oninput="A.setPeopleSearch(this.value)" placeholder="Digite para achar na hora">
   <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
@@ -6598,9 +6657,9 @@ A.testPush = async function(){
 function pushBannerHtml(){
   if (!A.user) return '';
   if (A.pushState==='subscribed') return `<div class="push-bar ok-bar">🔔 Alertas fora do app <b>sempre ativados</b> neste aparelho${A.user.role==='manager'?' — compra paga na lojinha vibra e abre direto na compra':''}. <button class="link-btn" onclick="A.testPush()">Testar</button></div>`;
-  if (A.pushState==='denied') return `<div class="push-bar" style="background:#fde8e8;border:2px solid #c0392b;color:#7b1410;padding:12px;border-radius:12px;font-weight:600">🔕 <b>ATENÇÃO: notificações bloqueadas neste aparelho.</b> Sem isso você NÃO recebe ${A.user.role==='family'?'o SOS de emergência':'pedido novo'} com o app fechado. Abra as configurações do navegador → Notificações → permita para este site, depois feche e abra o CuidaGo de novo.</div>`;
+  if (A.pushState==='denied') return `<div class="push-bar" style="background:#fde8e8;border:2px solid #c0392b;color:#7b1410;padding:12px;border-radius:12px;font-weight:600">🔕 <b>ATENÇÃO: notificações bloqueadas neste aparelho.</b> Sem isso você NÃO recebe ${A.user.role==='family'?'o SOS de emergência':'pedido novo'}, <b>nem código/senha quando esquecer a senha</b>, com o app fechado. Abra as configurações do navegador → Notificações → permita para este site, depois feche e abra o CuidaGo de novo.</div>`;
   if (A.pushState==='unsupported') return `<div class="push-bar" style="background:#fff4d6;border:2px solid #d9a400;padding:12px;border-radius:12px">⚠️ ${/iPhone|iPad/i.test(navigator.userAgent) ? 'No iPhone: toque em Compartilhar → <b>Adicionar à Tela de Início</b> e abra o CuidaGo por lá para receber alertas com o app fechado.' : 'Este navegador não suporta alerta fora do app. Use o Chrome no Android para receber alertas com o app fechado.'}</div>`;
-  return `<div class="push-bar">🔔 Alertas de emergência ativando automaticamente… quando o celular perguntar, toque em <b>Permitir</b>.</div>`;
+  return `<div class="push-bar" style="background:#fff4d6;border:2px solid #d9a400;padding:12px;border-radius:12px">🔔 <b>Ative as notificações:</b> é por elas que chegam <b>pedidos novos e o código/senha se você esquecer a senha</b>. Quando o celular perguntar, toque em <b>Permitir</b>. <button class="link-btn" onclick="A.enablePush()"><b>Ativar agora</b></button></div>`;
 }
 /* Ativacao automatica (sem botao): pede a permissao de notificacao uma vez,
    logo apos o login / no primeiro toque na primeira tela, e reinscreve o

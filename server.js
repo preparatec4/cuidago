@@ -2633,9 +2633,11 @@ function clearProvisional(user) {
 // Gestora — e só ela, não a lista de todos — para o Bruno enviar dali.
 function resolvePasswordHelp(user, how) {
   if (!user) return;
-  if (user.passwordHelp && user.passwordHelp.status === 'pending') {
-    user.passwordHelp = { ...user.passwordHelp, status: 'resolved', resolvedAt: Date.now(), resolvedHow: how || 'resolvido' };
-  }
+  // Registra resolvido SEMPRE (mesmo pendência antiga vinda de aviso do
+  // Painel, sem passwordHelp): é isso que faz o contador da aba Senhas
+  // DIMINUIR a cada senha resolvida — 4, 3, 2, 1, 0 e para de piscar
+  // (Bruno 2026-12-22).
+  user.passwordHelp = { ...(user.passwordHelp || {}), status: 'resolved', resolvedAt: Date.now(), resolvedHow: how || 'resolvido' };
   for (const n of (db.managerNotifications || [])) {
     if (n.kind === 'password_reset' && n.userId === user.id && !n.readAt) n.readAt = Date.now();
   }
@@ -2656,7 +2658,7 @@ function passwordPendencyList() {
   // Pendências anteriores a este registro: avisos de recuperação já no
   // Painel contam, salvo se a pessoa já trocou a senha depois do pedido.
   for (const n of (db.managerNotifications || [])) {
-    if (n.kind !== 'password_reset' || !n.userId || byUser.has(n.userId)) continue;
+    if (n.kind !== 'password_reset' || !n.userId || byUser.has(n.userId) || n.readAt) continue;
     const u = (db.users || []).find(x => x.id === n.userId);
     if (!u || u.deletedAt || u.disabledAt || u.role === 'manager') continue;
     if (u.passwordChangedAt && n.createdAt && u.passwordChangedAt > n.createdAt) continue;
@@ -2671,7 +2673,7 @@ function passwordPendencyList() {
       vehicleTypes: u.vehicleTypes || [], provisionalSetAt: u.provisionalSetAt || null,
       provisionalExpiresAt: u.provisionalExpiresAt || null }))
     .sort((a, b) => (b.provisionalSetAt || 0) - (a.provisionalSetAt || 0));
-  return { pending, awaitingChange, generatedAt: Date.now() };
+  return { pending, awaitingChange, pendingCount: pending.length, generatedAt: Date.now() };
 }
 
 // --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
@@ -9270,6 +9272,29 @@ async function handleApi(req, res, pathname, body) {
   // Gestora toca e o SISTEMA gera e envia a senha provisória para o
   // celular da pessoa (Bruno 2026-12-22): nada de inventar 123456 nem
   // repassar manualmente. Vale 48h, uso único, troca obrigatória ao entrar.
+
+// Repasse da provisória quando o push NÃO chega (Bruno 2026-12-22): a
+// Gestora repassa pelo WhatsApp pessoal dela, com mensagem pronta, ou
+// copia e cola onde quiser. Não é envio automático do sistema — é um
+// toque do Bruno, para não perder cliente/profissional por senha.
+function whatsappDigits(phone) {
+  let d = String(phone || '').replace(/\D/g, '');
+  if (d.startsWith('0')) d = d.replace(/^0+/, '');
+  if (d.length === 10 || d.length === 11) d = '55' + d;
+  return (d.length === 12 || d.length === 13) && d.startsWith('55') ? d : '';
+}
+function provisionalRelay(target, provisional) {
+  const first = String(target.name || '').trim().split(/\s+/)[0] || 'tudo bem';
+  const message = 'Olá, ' + first + '! Aqui é a Prepara Téc, do CuidaGo. '
+    + 'Sua senha provisória é: ' + provisional + '. '
+    + 'Entre no app https://cuidagoapp.com.br com seu e-mail (' + (target.email || '') + ') e essa senha. '
+    + 'Ao entrar, o app pede para criar sua senha nova na hora. '
+    + 'Vale 48 horas e só pode ser usada uma vez. Não compartilhe com ninguém.';
+  const digits = whatsappDigits(target.phone);
+  return { userId: target.id, name: target.name || '', phone: target.phone || '', email: target.email || '',
+    provisional, message,
+    whatsappUrl: digits ? 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message) : null };
+}
   const mSendProvisional = pathname.match(/^\/api\/manager\/people\/([^/]+)\/send-provisional$/);
   if (method === 'POST' && mSendProvisional) {
     const u = needRole(['manager']); if (!u) return;
@@ -9290,18 +9315,42 @@ async function handleApi(req, res, pathname, body) {
       body: 'Entre com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.',
       tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
     }, { urgency: 'high', ttl: 172800 });
-    // Enviou da aba de pendências (ou do perfil): sai da lista na hora.
-    // Se o push falhou, a nota abaixo mostra a provisória para repassar.
-    resolvePasswordHelp(target, push.sent ? 'provisoria_automatica' : 'provisoria_repassada_gestora');
-    await saveDb();
     const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
-    return sendJson(res, 201, { ok: true, pushSent: push.sent, passwordPendencies: passwordPendencyList(),
-      // Sem push entregue, a Gestora recebe a provisória para repassar
-      // conferindo a identidade (mesmo fallback da recuperação).
-      provisional: push.sent ? undefined : provisional,
-      note: push.sent
-        ? 'Senha provisória enviada automaticamente para o celular de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.'
-        : 'A provisória foi criada, mas não chegou como notificação no celular de ' + first + ' (sem alertas ativos). Passe para ela conferindo a identidade: ' + provisional + ' — vale 48 horas e o app obriga trocar ao entrar.' });
+    if (push.sent) {
+      // Chegou no celular dela: resolve e o contador diminui na hora.
+      resolvePasswordHelp(target, 'provisoria_automatica');
+      await saveDb();
+      return sendJson(res, 201, { ok: true, pushSent: push.sent, passwordPendencies: passwordPendencyList(),
+        note: 'Senha provisória enviada automaticamente para o celular de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.' });
+    }
+    // Push NÃO chegou: a pendência CONTINUA aberta (contador não cai à
+    // toa) até o Bruno repassar pelo WhatsApp/copiar e confirmar. A
+    // provisória vai no retorno só para a Gestora repassar.
+    target.passwordHelp = { status: 'pending',
+      requestedAt: (target.passwordHelp && target.passwordHelp.requestedAt) || Date.now(),
+      reason: 'sem_push' };
+    await saveDb();
+    return sendJson(res, 201, { ok: true, pushSent: 0, passwordPendencies: passwordPendencyList(),
+      provisional, relay: provisionalRelay(target, provisional),
+      note: 'A provisória foi criada, mas NÃO chegou como notificação no celular de ' + first + ' (sem alertas ativos). Repasse pelo WhatsApp ou copie a mensagem abaixo — a pendência só sai da lista quando você confirmar o repasse.' });
+  }
+
+  // Bruno repassou a provisória pelo WhatsApp/copiar e confirmou: resolve
+  // a pendência e o contador diminui na hora (Bruno 2026-12-22).
+  const mConfirmRelay = pathname.match(/^\/api\/manager\/people\/([^/]+)\/confirm-password-relay$/);
+  if (method === 'POST' && mConfirmRelay) {
+    const u = needRole(['manager']); if (!u) return;
+    const target = findUserById(decodeURIComponent(mConfirmRelay[1]));
+    if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
+    const channel = ['whatsapp', 'copiar'].includes(body && body.channel) ? body.channel : 'manual';
+    resolvePasswordHelp(target, 'provisoria_repassada_' + channel);
+    await saveDb();
+    const list = passwordPendencyList();
+    const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
+    return sendJson(res, 200, { ok: true, passwordPendencies: list, pendingCount: list.pendingCount,
+      note: 'Repasse para ' + first + ' confirmado. ' + (list.pendingCount
+        ? 'Restam ' + list.pendingCount + ' senha(s) pendente(s).'
+        : 'Nenhuma senha pendente — o aviso parou de piscar.') });
   }
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
