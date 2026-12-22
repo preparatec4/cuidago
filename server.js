@@ -4355,9 +4355,17 @@ function pharmacyOf(user) {
   if (!user || user.role !== 'pharmacy') return null;
   return (db.pharmacies || []).find(ph => ph.ownerUserId === user.id && !ph.deletedAt) || null;
 }
+// Logotipo/foto da loja: imagem pequena embutida ou link https.
+function cleanStoreLogo(v) {
+  const logo = String(v || '').trim();
+  if (!logo) return '';
+  if (/^https:\/\/[^\s]{1,500}$/i.test(logo)) return logo;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(logo) && logo.length <= 900 * 1024) return logo;
+  return null;
+}
 function pharmacyView(ph, viewer) {
   if (!ph) return null;
-  const out = { id: ph.id, name: ph.name, storeType: ph.storeType || '', address: ph.address, phone: ph.phone,
+  const out = { id: ph.id, name: ph.name, storeType: ph.storeType || '', logo: ph.logo || null, address: ph.address, phone: ph.phone,
     city: ph.address && ph.address.city || '', status: ph.status,
     ownDelivery: ph.ownDelivery !== false, motoDelivery: ph.motoDelivery !== false,
     createdAt: ph.createdAt };
@@ -5038,7 +5046,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5140,6 +5148,7 @@ async function handleApi(req, res, pathname, body) {
       const addr = await ensureAddressGeo(cleanAddress(pharmacyAddress));
       const ph = { id: nextId('pharm'), ownerUserId: user.id, name: String(pharmacyName).trim().slice(0, 160),
         storeType: ['farmacia','mercado','padaria','comida','loja'].includes(storeType) ? storeType : 'loja',
+        logo: cleanStoreLogo(storeLogo) || null,
         cnpj: String(cnpj).slice(0, 30), email, phone, responsible: String(responsible || name).slice(0, 160),
         address: addr, status: 'pending', ownDelivery: ownDelivery !== false,
         motoDelivery: motoDelivery !== false, createdAt: Date.now() };
@@ -8014,6 +8023,16 @@ async function handleApi(req, res, pathname, body) {
     if (active) { active.courierLat = loc.lat; active.courierLng = loc.lng; active.courierLocAt = loc.at; }
     await saveDb();
     return sendJson(res, 200, { ok: true, locationAt: loc.at, activeDeliveryId: active ? active.id : null });
+  }
+  if (method === 'POST' && pathname === '/api/pharmacy/logo') {
+    const u = needRole(['pharmacy']); if (!u) return;
+    const ph = pharmacyOf(u);
+    if (!ph) return sendErr(res, 404, 'Loja não encontrada.');
+    const logo = cleanStoreLogo(body && body.logo);
+    if (logo === null) return sendErr(res, 400, 'Imagem inválida ou muito grande. Envie o logotipo/foto da loja em imagem menor.');
+    ph.logo = logo || null;
+    await saveDb();
+    return sendJson(res, 200, { pharmacy: pharmacyView(ph, u) });
   }
   if (method === 'POST' && pathname === '/api/pharmacy/products') {
     const u = needRole(['pharmacy']); if (!u) return;

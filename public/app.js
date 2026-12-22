@@ -970,6 +970,9 @@ function viewAuth(){
       <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, incluindo o atestado, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
+      <label>Logotipo / foto da loja (aparece na lista para o cliente)</label>
+      <input name="storeLogo" type="file" accept="image/*">
+      <p class="small muted">Coloque o logotipo ou uma fotinha da sua loja. É assim que o cliente reconhece você na lista de Lojas de entrega. Pode trocar depois na sua conta.</p>
       <label>Tipo da loja</label><select name="storeType"><option value="farmacia">💊 Farmácia</option><option value="mercado">🛒 Supermercado / mercado</option><option value="padaria">🥖 Padaria</option><option value="comida">🍔 Comida / restaurante / lanche</option><option value="loja">🏪 Outra loja</option></select>
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
       <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
@@ -1078,6 +1081,8 @@ A.submitRegister = async function(ev){
       if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
       body.cnpjDocument = await documentFileToDataURL(cnpjDocument,'comprovante do CNPJ ou alvará');
       body.cnpjDocumentName = cnpjDocument.name || 'cnpj';
+      const storeLogo = f.get('storeLogo');
+      if (storeLogo && storeLogo.size) body.storeLogo = await fileToDataURL(storeLogo, 600, 0.85);
     } else {
       const doc = f.get('docPhoto');
       if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
@@ -1908,7 +1913,10 @@ function storesOnlyHtml(){
     const products = (d.products||[]).filter(pr=>pr.pharmacyId===ph.id && pr.active);
     const ti = storeTypeInfo(ph);
     const open = A.openStoreId===ph.id;
-    h += `<div class="card"><div onclick="A.toggleStore('${ph.id}')" style="cursor:pointer"><h3 style="margin:0">${ti.icon} ${esc(ph.name)} <span class="pill blue">${ti.label}</span></h3><p class="small muted">📍 ${esc(addrText(ph.address))} · ${products.length?products.length+' produto(s)':'ainda sem produtos'} · <b>${open?'toque para fechar ▲':'toque para ver os produtos ›'}</b></p></div>`;
+    const logoHtml = ph.logo
+      ? `<img src="${esc(ph.logo)}" alt="Logotipo de ${esc(ph.name)}" style="width:64px;height:64px;border-radius:14px;object-fit:cover;flex:0 0 64px;background:#eef2ff">`
+      : `<div style="width:64px;height:64px;border-radius:14px;flex:0 0 64px;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-size:32px">${ti.icon}</div>`;
+    h += `<div class="card"><div onclick="A.toggleStore('${ph.id}')" style="cursor:pointer;display:flex;gap:12px;align-items:center">${logoHtml}<div style="min-width:0"><h3 style="margin:0">${esc(ph.name)} <span class="pill blue">${ti.icon} ${ti.label}</span></h3><p class="small muted" style="margin:4px 0 0">📍 ${esc(addrText(ph.address))} · ${products.length?products.length+' produto(s)':'ainda sem produtos'} · <b>${open?'toque para fechar ▲':'toque para ver os produtos ›'}</b></p></div></div>`;
     if (!open) { h += `</div>`; return; }
     if (!products.length) h += `<p class="small muted">✅ Loja aprovada — ainda está cadastrando os produtos e preços. Volte daqui a pouco para pedir.</p>`;
     products.forEach(pr=>{
@@ -2458,14 +2466,41 @@ A.deliverOrder = async function(id){
     A.msg='Entrega confirmada. Valor lançado na carteira.'; render(); }
   catch(e){ A.err=e.message; render(); }
 };
+
+// Logotipo/fotinha da loja (Bruno 2026-12-22): o lojista coloca no
+// cadastro ou troca aqui na conta; na lista de Lojas de entrega aparece
+// logo + nome + tipo, e o cliente clica para ver os produtos.
+function storeLogoCardHtml(ph){
+  if (!ph) return '';
+  return `<div class="card"><h3 style="margin-top:0">🏪 Logotipo / foto da loja</h3>
+  <div style="display:flex;gap:12px;align-items:center">${ph.logo?`<img src="${esc(ph.logo)}" alt="Logotipo da loja" style="width:72px;height:72px;border-radius:14px;object-fit:cover;background:#eef2ff">`:`<div style="width:72px;height:72px;border-radius:14px;background:#eef2ff;display:flex;align-items:center;justify-content:center;font-size:36px">${storeTypeInfo(ph).icon}</div>`}
+  <p class="small muted" style="margin:0">É essa imagem que aparece ao lado do nome da sua loja na lista de <b>Lojas de entrega</b>, para o cliente reconhecer você.</p></div>
+  <label>${ph.logo?'Trocar o logotipo / foto':'Colocar o logotipo / foto da loja'}</label>
+  <input type="file" accept="image/*" id="store-logo-input">
+  <button class="btn btn-blue btn-sm" onclick="A.uploadStoreLogo()">Salvar logotipo</button>
+  ${ph.logo?`<button class="btn btn-ghost btn-sm" onclick="A.removeStoreLogo()">Remover logotipo</button>`:''}</div>`;
+}
+A.uploadStoreLogo = async function(){
+  const inp = document.getElementById('store-logo-input');
+  if (!inp || !inp.files[0]) { A.err='Escolha a imagem do logotipo ou a foto da loja.'; render(); return; }
+  try {
+    const logo = await fileToDataURL(inp.files[0], 600, 0.85);
+    await api('POST','/pharmacy/logo',{logo});
+    await reloadDelivery(); A.msg='✅ Logotipo da loja salvo. Ele já aparece na lista de Lojas de entrega.'; render();
+  } catch(e){ A.err=e.message; render(); }
+};
+A.removeStoreLogo = async function(){
+  try { await api('POST','/pharmacy/logo',{logo:''}); await reloadDelivery(); A.msg='Logotipo removido.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
 function viewPharmacy(){
   if (A.tab==='messages') return viewMessagesList();
   const d=A.delivery||{myPharmacy:null,products:[],pharmacyOrders:[],approvalStatus:'pending'};
   if (A.tab==='wallet') return viewWalletGeneric('Farmácia');
-  if (A.tab==='account') return viewAccountGeneric('Farmácia', d.myPharmacy?`<div class="kv"><span>Loja</span><b>${esc(d.myPharmacy.name)}</b></div><div class="kv"><span>Endereço</span><b>${esc(addrText(d.myPharmacy.address))}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.myPharmacy.status)}</b></div>`:'');
+  if (A.tab==='account') return viewAccountGeneric('Loja', d.myPharmacy?`<div class="kv"><span>Loja</span><b>${esc(d.myPharmacy.name)}</b></div><div class="kv"><span>Tipo</span><b>${storeTypeInfo(d.myPharmacy).icon} ${storeTypeInfo(d.myPharmacy).label}</b></div><div class="kv"><span>Endereço</span><b>${esc(addrText(d.myPharmacy.address))}</b></div><div class="kv"><span>Cadastro</span><b>${esc(d.myPharmacy.status)}</b></div>`:'') + storeLogoCardHtml(d.myPharmacy);
   let h=`<h1>💊 ${esc(d.myPharmacy?d.myPharmacy.name:'Minha farmácia')}</h1>${banner()}`;
   if (!d.myPharmacy || d.myPharmacy.status!=='approved') {
-    return h+`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Sua farmácia está <b>aguardando aprovação da Gestora</b>. Depois de aprovada, você cadastra produtos e recebe pedidos.</div>`;
+    return h+`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Sua loja está <b>aguardando aprovação da Gestora</b>. Depois de aprovada, você cadastra produtos e recebe pedidos. Enquanto isso, já coloque o logotipo:</div>`+storeLogoCardHtml(d.myPharmacy);
   }
   if (A.tab==='products') {
     const cfg=d.config||{}, storePct=cfg.storeCommissionPct!=null?cfg.storeCommissionPct:(cfg.commissionMotoPct!=null?cfg.commissionMotoPct:15);
