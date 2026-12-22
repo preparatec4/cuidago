@@ -18,7 +18,7 @@ const A = {
   certInfo: null,
   manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
-  peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null,
+  peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
   extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
@@ -4789,6 +4789,16 @@ A.markManagerNotificationsRead = async function(){
     if(A.manager.dashboard){A.manager.dashboard.notifications=A.manager.notifications;A.manager.dashboard.unreadNotifications=0;}
     A.msg='Avisos marcados como lidos.'; render(); } catch(e){A.err=e.message;render();}
 };
+A.openManagerNotification = async function(id){
+  A.openManagerNotificationId=id||'';
+  render();
+  try { const r=await api('POST','/manager/notifications/read',{id}); A.manager.notifications=r.notifications||[];
+    if(A.manager.dashboard){A.manager.dashboard.notifications=A.manager.notifications;A.manager.dashboard.unreadNotifications=r.unread;}
+    if(A.tab==='dashboard') render();
+  } catch(e){}
+};
+A.closeManagerNotification = function(){ A.openManagerNotificationId=''; render(); };
+A.scrollToManagerNotifications = function(){ const el=document.getElementById('manager-notifications'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); };
 A.managerQuickPeople = function(role,status){ A.peopleRoleFilter=role||'all'; A.peopleStatusFilter=status||'all'; A.peopleSearch=''; A.goTab('people'); };
 function managerRoleLabel(u){
   const vt=(u&&u.vehicleTypes)||[];
@@ -4807,7 +4817,7 @@ function viewManagerDashboard(){
   h+=`<div class="monitor-stats">
     <div><b>${r.today||0}</b><span>cadastros hoje</span></div>
     <div><b>${r.week||0}</b><span>cadastros 7 dias</span></div>
-    <div class="${d.unreadNotifications?'warn':''}"><b>${d.unreadNotifications||0}</b><span>avisos novos</span></div>
+    <div class="${d.unreadNotifications?'warn':''}" onclick="A.scrollToManagerNotifications()" style="cursor:pointer" title="Toque para ver os avisos"><b>${d.unreadNotifications||0}</b><span>avisos novos · toque para ver</span></div>
     <div><b>${o.waiting||0}</b><span>plantões aguardando</span></div>
     <div><b>${o.active||0}</b><span>plantões ativos</span></div>
     <div class="${at.openSos?'danger':''}"><b>${at.openSos||0}</b><span>SOS abertos</span></div>
@@ -4831,10 +4841,15 @@ function viewManagerDashboard(){
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
     <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
   const notes=d.notifications||[];
-  h+=`<h2>🔔 Avisos de cadastro (${notes.length})</h2>`;
+  h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
   if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
-  h+=notes.length?notes.slice(0,20).map(n=>`<div class="card" style="${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'}</div><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${esc(n.userId||'')}','${esc(n.id)}')">Ver cadastro</button></div>`).join('')
-    :'<div class="empty">Nenhum cadastro novo registrado ainda. Quando alguém se cadastrar, aparece aqui e vibra no seu celular.</div>';
+  h+=notes.length?notes.slice(0,20).map(n=>`<div class="card" onclick="A.openManagerNotification('${esc(n.id)}')" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>Toque para abrir ›</b></div></div>`).join('')
+    :'<div class="empty">Nenhum aviso registrado ainda. Quando alguém se cadastrar ou pedir recuperação de senha, aparece aqui e vibra no seu celular.</div>';
+  const openNote=notes.find(n=>n.id===A.openManagerNotificationId);
+  if(openNote){
+    const kindLabel=openNote.kind==='password_reset'?'Recuperação de senha':openNote.type==='registration'?'Novo cadastro':'Aviso';
+    h+=`<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Aviso da Gestora" onclick="if(event.target===this)A.closeManagerNotification()"><div class="install-panel"><h2 style="margin-top:0">${esc(openNote.title)}</h2><p>${esc(openNote.body)}</p><div class="kv"><span>Tipo</span><b>${esc(kindLabel)}</b></div><div class="kv"><span>Quando</span><b>${dt(openNote.createdAt)}</b></div><div class="kv"><span>Situação</span><b>${openNote.readAt?'Lido':'Novo'}</b></div>${openNote.userId?`<button class="btn btn-blue" onclick="A.closeManagerNotification();A.openManagerPerson('${esc(openNote.userId)}','${esc(openNote.id)}')">Ver cadastro da pessoa</button>`:''}<button class="btn btn-ghost" onclick="A.closeManagerNotification()">Fechar</button></div></div>`;
+  }
   const recent=d.recentUsers||[];
   h+=`<h2>🆕 Cadastros recentes</h2>`+(recent.length?recent.map(u=>`<div class="card"><h3 style="margin:0">${esc(u.name||'')}</h3><div class="meta">${managerRoleLabel(u)} · ${esc(u.email||'')} · ${esc(u.phone||'')} · ${dt(u.createdAt)}</div><span class="pill ${u.online?'green':'grey'}">${u.online?'online':'offline'}</span>${u.approvalStatus==='pending'?'<span class="pill amber">aguardando aprovação</span>':''}${u.disabledAt?'<span class="pill red">bloqueado/desativado</span>':''}<div style="margin-top:8px"><button class="btn btn-blue btn-sm" onclick="A.openManagerPerson('${u.id}')">Editar / bloquear / excluir</button></div></div>`).join(''):'<div class="empty">Nenhum cadastro ainda.</div>');
   return h;
