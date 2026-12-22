@@ -843,10 +843,26 @@ A.submitChangePassword = async function(ev){
 };
 
 /* ---------- auth ---------- */
+
+function pushPasswordBannerHtml(){
+  const r=A.pushPassword; if(!r||A.user) return '';
+  return `<div class="card" style="border:3px solid #16a34a;background:#f0fdf4;text-align:center">
+    <h3 style="margin:0">🔑 ${r.kind==='senha'?'Essa é sua nova senha':'Seu código'} do CuidaGo</h3>
+    <p style="font-size:38px;font-weight:800;letter-spacing:5px;margin:10px 0">${esc(r.value)}</p>
+    <button type="button" class="btn btn-green" onclick="A.copyPushPassword()">📋 Copiar ${r.kind==='senha'?'a senha':'o código'}</button>
+    <p class="small muted">${r.kind==='senha'?'O campo de senha abaixo já está preenchido: confira seu e-mail e toque em Entrar. Ao entrar, o app pede para criar sua senha definitiva.':'O código abaixo já está preenchido: crie sua senha nova e toque em Redefinir senha.'}</p>
+  </div>`;
+}
+A.copyPushPassword = async function(){
+  const r=A.pushPassword; if(!r) return;
+  try { await navigator.clipboard.writeText(r.value); A.msg='✅ Copiado! Agora é só entrar/criar sua senha nova.'; A.err=''; }
+  catch(e){ A.err='Não consegui copiar sozinho — anote o número grande aí em cima: '+r.value; }
+  render();
+};
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
   const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
-  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}`;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
       h += `<p class="muted">Recupere a senha sem apagar nenhum dado. O código secreto é o valor que você mesmo criou no Render em <b>MANAGER_RECOVERY_SECRET</b>; ele funciona uma única vez.</p>`;
@@ -882,8 +898,8 @@ function viewAuth(){
   }
   if (mode === 'login') {
     h += `<form onsubmit="return A.submitLogin(event)">
-      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
-      <label>Senha</label><input name="password" type="password" required placeholder="••••••••">
+      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com" value="${esc(A.pushPassword&&A.pushPassword.email||'')}">
+      <label>Senha</label><input name="password" type="password" required placeholder="••••••••" value="${esc(A.pushPassword&&A.pushPassword.kind==='senha'?A.pushPassword.value:'')}">
       <button class="btn btn-blue" type="submit">Entrar</button>
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
@@ -891,12 +907,12 @@ function viewAuth(){
   } else if (mode === 'forgot') {
     h += `<p class="muted">Informe seu e-mail. Enviamos um <b>código de 6 números como notificação para o celular cadastrado</b> — digite o código abaixo e crie sua senha nova na hora. O código vale 15 minutos. Se não chegar, fale com a Prepara Téc.</p>
     <form onsubmit="return A.submitForgot(event)">
-      <label>E-mail</label><input name="email" type="email" required>
+      <label>E-mail</label><input name="email" type="email" required value="${esc(A.pushPassword&&A.pushPassword.email||'')}">
       <button class="btn btn-blue" type="submit">Enviar código</button>
     </form>
     <div id="forgot-code"></div>
-    <form onsubmit="return A.submitReset(event)" class="hidden" id="reset-form">
-      <label>Código</label><input name="code" required placeholder="Código recebido">
+    <form onsubmit="return A.submitReset(event)" class="${A.pushPassword&&A.pushPassword.kind==='codigo'?'':'hidden'}" id="reset-form">
+      <label>Código</label><input name="code" required placeholder="Código recebido" value="${esc(A.pushPassword&&A.pushPassword.kind==='codigo'?A.pushPassword.value:'')}">
       <label>Nova senha</label><input name="newPassword" type="password" required minlength="6">
       <button class="btn btn-green" type="submit">Redefinir senha</button>
     </form>
@@ -6721,6 +6737,18 @@ function handleDeepLink(){
     if (params.get('instalar') === '1') { A.installFromQr = true; A.installDismissed = false; try { sessionStorage.removeItem('cuidago_install_dismissed_session'); localStorage.removeItem('cuidago_install_dismissed'); } catch(e){} }
     const acomp = params.get('acomp');
     if (acomp) { A.pendingShareCode = acomp.trim().toUpperCase(); A.msg='Código de acompanhamento recebido: '+A.pendingShareCode+'. Entre como família e toque em Acompanhar.'; }
+    // Notificação de senha/código (Bruno 2026-12-22): tocar abre o app
+    // com a senha em faixa grande, botão copiar e campo já preenchido.
+    // Sai da barra de endereço na hora (replaceState) e fica só nesta sessão.
+    const senhaPush = params.get('senha'), codigoPush = params.get('codigo');
+    if (senhaPush || codigoPush) {
+      A.pushPassword = { value: senhaPush || codigoPush, email: params.get('email') || '', kind: senhaPush ? 'senha' : 'codigo' };
+      try { sessionStorage.setItem('cuidago_push_password', JSON.stringify(A.pushPassword)); } catch(e){}
+      A.authMode = senhaPush ? 'login' : 'forgot';
+      history.replaceState(null,'',location.pathname);
+      return;
+    }
+    try { const saved = sessionStorage.getItem('cuidago_push_password'); if (saved && !A.user) A.pushPassword = JSON.parse(saved); } catch(e){}
     const abrir = params.get('abrir');
     if (!abrir) { if (acomp || A.installFromQr || params.get('origem') === 'icone') history.replaceState(null,'',location.pathname); return; }
     A.pendingDeepLink = abrir;

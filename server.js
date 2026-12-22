@@ -5264,8 +5264,8 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       const push = await sendPushToUsers([u.id], {
         title: '🔑 Seu código do CuidaGo: ' + code,
-        body: 'Digite este código na tela "Esqueci minha senha" e crie sua senha nova. Vale 15 minutos e só pode ser usado uma vez.',
-        tag: 'reset-code-' + u.id, url: '/', kind: 'password_reset_code', requireInteraction: true,
+        body: 'Toque aqui: abre o app com o código na tela, botão copiar e campo já preenchido para criar sua senha nova. Vale 15 minutos, uso único.',
+        tag: 'reset-code-' + u.id, url: '/?codigo=' + code + '&email=' + encodeURIComponent(cleanEmail), kind: 'password_reset_code', requireInteraction: true,
       }, { urgency: 'high', ttl: 900 });
       if (push.sent) {
         // Automático entregou: nenhuma pendência manual para a Gestora.
@@ -9337,9 +9337,9 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       'password_provisional_notice');
     await saveDb();
     const push = await sendPushToUsers([target.id], {
-      title: '🔑 Sua senha provisória do CuidaGo: ' + provisional,
-      body: 'Entre com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.',
-      tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
+      title: '🔑 Essa é sua nova senha do CuidaGo: ' + provisional,
+      body: 'Toque aqui: abre o app com a senha na tela, botão copiar e campo já preenchido. Vale 48 horas, uso único.',
+      tag: 'provisoria-' + target.id, url: '/?senha=' + provisional + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
     }, { urgency: 'high', ttl: 172800 });
     const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
     if (push.sent) {
@@ -9486,7 +9486,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       sendPushToUsers([target.id], {
         title: '🔑 Senha provisória do CuidaGo',
         body: 'A Prepara Téc definiu uma senha provisória para você. Entre com ela e crie sua senha nova na hora. Vale 48 horas.',
-        tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
+        tag: 'provisoria-' + target.id, url: '/?senha=' + provisional + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
       }, { urgency: 'high', ttl: 172800 });
     }
     if (['courier','driver'].includes(target.role)) {
