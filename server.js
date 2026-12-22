@@ -292,6 +292,92 @@ function managerAllOrdersData() {
   }
   return { generatedAt: Date.now(), counts, orders: out.slice(0, 300) };
 }
+// Extrato da Gestora (Bruno 2026-12-22): tudo que entrou por serviço,
+// parte do profissional x parte da Prepara Téc, estornos/créditos, saques
+// e saldos. Só valores reais registrados — sem recebimento, zero/vazio.
+function managerStatementData() {
+  const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
+  const paidAt = o => (o && o.payment && o.payment.paidAt) || o.paidAt || o.createdAt || 0;
+  const isPaid = o => o && o.payment && o.payment.status === 'paid';
+  const rows = [];
+  for (const o of (db.orders || [])) {
+    if (!isPaid(o)) continue;
+    const cleaning = isCleaningOrder(o);
+    rows.push({ id: o.id, at: paidAt(o), category: cleaning ? 'faxina' : 'cuidador',
+      categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
+      clientName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
+      total: round2(o.total || 0), professionalPart: round2((o.split && o.split.caregiver) || 0),
+      housePart: round2((o.split && o.split.manager) || 0), fee: 0,
+      method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
+  }
+  for (const o of (db.deliveryOrders || [])) {
+    if (!isPaid(o) || o.kind === 'shop') continue;
+    const loja = o.kind === 'pharmacy' || !!o.pharmacyId;
+    const car = o.vehicleType === 'car';
+    rows.push({ id: o.id, at: paidAt(o), category: loja ? 'lojas' : 'transporte',
+      categoryLabel: loja ? '💊 Lojas de entrega' : (car ? '🚗 Carro' : '🛵 Moto'),
+      clientName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
+      total: round2(o.total || 0),
+      professionalPart: round2((o.courierAmount || 0) + (o.pharmacyAmount || 0)),
+      housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)), fee: 0,
+      method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
+  }
+  for (const o of (db.shopOrders || [])) {
+    if (!isPaid(o)) continue;
+    rows.push({ id: o.id, at: paidAt(o), category: 'lojinha', categoryLabel: '🛒 Lojinha Prepara Téc',
+      clientName: nameOf(o.userId), professionalName: null,
+      total: round2(o.total || 0), professionalPart: 0,
+      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), fee: 0,
+      method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
+  }
+  rows.sort((a, b) => b.at - a.at);
+  const sum = (list, fn) => round2(list.reduce((a, x) => a + (Number(fn(x)) || 0), 0));
+  const byCategory = {};
+  for (const r of rows) {
+    const c = byCategory[r.category] || (byCategory[r.category] = { category: r.category, label: r.categoryLabel, count: 0, gross: 0, professionalPart: 0, housePart: 0 });
+    c.count++; c.gross = round2(c.gross + r.total);
+    c.professionalPart = round2(c.professionalPart + r.professionalPart);
+    c.housePart = round2(c.housePart + r.housePart);
+  }
+  // Estornos e créditos devolvidos ao cliente (valores reais registrados).
+  const refunds = [];
+  for (const o of [...(db.orders || []), ...(db.deliveryOrders || []), ...(db.shopOrders || [])]) {
+    const st = o.payment && o.payment.status;
+    if (st === 'refunded' || st === 'credited' || ['refund', 'credit'].includes(o.refundChoice)) {
+      refunds.push({ id: o.id, at: o.refundResolvedAt || o.updatedAt || o.createdAt || 0,
+        kind: st === 'credited' || o.refundChoice === 'credit' ? 'crédito no app' : 'estorno',
+        clientName: nameOf(o.familyId || o.userId),
+        amount: round2(o.refundableAmount != null ? o.refundableAmount : (o.total || 0)) });
+    }
+  }
+  refunds.sort((a, b) => b.at - a.at);
+  // Saldos da casa: disponível (créditos liberados menos saques) e a liberar
+  // (repasses pendentes registrados + parte da casa de pedidos pagos ainda
+  // não concluídos, que ainda não virou crédito).
+  const managerIds = db.users.filter(x => x.role === 'manager').map(x => x.id);
+  const houseEntries = db.walletEntries.filter(e => managerIds.includes(e.userId) || e.userId === 'manager');
+  let available = 0;
+  for (const e of houseEntries) {
+    if (e.type === 'credit' && e.status === 'available') available += e.amount;
+    else if (e.type === 'withdraw') available -= e.amount;
+  }
+  const pendingPayouts = db.walletEntries.filter(e => e.type === 'credit' && e.status === 'pending');
+  const openHousePart = sum(rows.filter(r => !['completed', 'delivered', 'cancelled'].includes(r.status)), r => r.housePart);
+  const withdrawals = houseEntries.filter(e => e.type === 'withdraw')
+    .map(e => ({ id: e.id, at: e.createdAt, amount: round2(e.amount), status: e.status, transferId: e.transferId || null }))
+    .sort((a, b) => b.at - a.at);
+  const anticipationOrders = [...(db.orders || []), ...(db.shopOrders || []), ...(db.deliveryOrders || [])]
+    .filter(o => o.payment && o.payment.anticipation);
+  return { generatedAt: Date.now(), rows: rows.slice(0, 500), byCategory: Object.values(byCategory),
+    totals: { count: rows.length, gross: sum(rows, r => r.total),
+      professionalPart: sum(rows, r => r.professionalPart), housePart: sum(rows, r => r.housePart),
+      refundTotal: sum(refunds, r => r.amount),
+      anticipationFeeTotal: round2(anticipationOrders.reduce((a, o) => a + ((o.payment.anticipation && o.payment.anticipation.fee) || 0), 0)) },
+    refunds: refunds.slice(0, 100), withdrawals: withdrawals.slice(0, 100),
+    balance: { available: round2(available),
+      pendingPayoutTotal: round2(pendingPayouts.reduce((a, e) => a + e.amount, 0)),
+      openHousePart } };
+}
 function managerDashboardData() {
   const now = Date.now();
   const dayMs = 86400000;
@@ -6297,6 +6383,19 @@ async function handleApi(req, res, pathname, body) {
     withdrawLocks.delete(u.id);
     await saveDb();
     return sendJson(res, 201, { entry, wallet: walletSummary(u.id), note: pagamentoReal() ? 'Saque Pix enviado.' : 'Saque registrado no app. O dinheiro real ainda não é movimentado — conecte um provedor de pagamento para saques reais.' });
+  }
+  if (method === 'GET' && pathname === '/api/manager/statement') {
+    const u = needRole(['manager']); if (!u) return;
+    const data = managerStatementData();
+    // Saldo real no Asaas (só consulta, não move dinheiro). Sem chave ou
+    // com erro, mostra indisponível — nunca inventa saldo.
+    let asaas = { configured: pagamentoReal(), balance: null, error: null, checkedAt: Date.now() };
+    if (pagamentoReal()) {
+      try { const b = await asaasRequest('GET', '/finance/balance');
+        asaas.balance = round2(Number(b && b.balance) || 0); }
+      catch (e) { asaas.error = e.message; }
+    }
+    return sendJson(res, 200, { ...data, asaas });
   }
   if (method === 'GET' && pathname === '/api/manager/finances') {
     const u = needRole(['manager']); if (!u) return;

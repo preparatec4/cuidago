@@ -382,7 +382,7 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}</button>`).join('');
 }
@@ -392,6 +392,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
   if (A.user && A.user.role==='manager' && tab==='orders') A.refreshManagerOrders(true);
   if (A.user && A.user.role==='manager' && tab==='passwords') A.refreshPasswordPendencies(true);
+  if (A.user && A.user.role==='manager' && tab==='statement') A.refreshStatement();
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; A.manager.messagePeople=v.people||[]; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
@@ -4990,6 +4991,7 @@ function viewManager(){
   if (A.tab==='orders') return viewManagerOrders();
   if (A.tab==='passwords') return viewManagerPasswords();
   if (A.tab==='monitoring') return viewManagerMonitoring();
+  if (A.tab==='statement') return viewManagerStatement();
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
   if (A.tab==='radar') return viewManagerRadar();
@@ -5938,6 +5940,74 @@ A.decideSupport = async function(id, decision){
   if (!confirm('Confirmar decisão: '+decision+(amount?' de '+BRL(amount):'')+'?')) return;
   try { await api('POST','/manager/support/'+id+'/decide',{decision,amount}); await reloadFinances(); A.msg='Chamado decidido e registrado.'; render(); }
   catch(e){ A.err=e.message; render(); } };
+// Aba Extrato da Gestora (Bruno 2026-12-22): tudo que entrou por serviço,
+// parte do profissional x parte da Prepara Téc, estornos, saques e saldo
+// no Asaas, com saque caindo no Asaas.
+A.refreshStatement = async function(){
+  try { A.manager.statement = await api('GET','/manager/statement'); }
+  catch(e){ A.err = e.message; }
+  if (A.tab==='statement' && !isEditing()) render();
+};
+A.statementFilter = function(kind, value){
+  A.statementPeriod = A.statementPeriod || '30d';
+  A.statementCategory = A.statementCategory || 'todos';
+  if (kind==='period') A.statementPeriod = value; else A.statementCategory = value;
+  render();
+};
+function viewManagerStatement(){
+  const st = A.manager.statement;
+  if (!st) return `<h1>💰 Extrato</h1>${banner()}<div class="empty">Carregando o extrato…</div>`;
+  const period = A.statementPeriod || '30d';
+  const category = A.statementCategory || 'todos';
+  const dayMs = 86400000;
+  const since = period==='hoje' ? Math.floor((Date.now()-3*3600000)/dayMs)*dayMs+3*3600000
+    : period==='7d' ? Date.now()-7*dayMs : period==='30d' ? Date.now()-30*dayMs : 0;
+  const rows = (st.rows||[]).filter(r => r.at >= since && (category==='todos' || r.category===category));
+  const sum = fn => rows.reduce((a,r)=>a+(Number(fn(r))||0),0);
+  const bal = st.balance || {};
+  const asaas = st.asaas || {};
+  const chip = (kind, value, label, cur) => `<button type="button" class="btn ${cur===value?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.statementFilter('${kind}','${value}')">${label}</button>`;
+  let h = `<h1>💰 Extrato — o que entrou</h1>${banner()}
+  <div class="card"><div class="kv"><span>Saldo no Asaas agora</span><b>${asaas.balance!=null?BRL(asaas.balance):'—'}</b></div>
+  <p class="small muted">${asaas.balance!=null?'Consultado direto no Asaas. É esse saldo que você saca para o seu banco.':asaas.configured?'Não consegui consultar o saldo no Asaas agora'+(asaas.error?': '+esc(asaas.error):'')+'. Confira direto no Asaas.':'Asaas ainda não conectado no servidor.'}</p>
+  <div class="kv"><span>Disponível para saque no app (sua parte liberada)</span><b>${BRL(bal.available||0)}</b></div>
+  <div class="kv"><span>A liberar (pedidos pagos em andamento + repasses pendentes)</span><b>${BRL((bal.openHousePart||0)+(bal.pendingPayoutTotal||0))}</b></div>
+  <label>Valor do saque (R$)</label><input id="st-wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 200,00">
+  <label>Sua chave Pix</label><input id="st-wd-pix" placeholder="Sua chave Pix">
+  <button class="btn btn-green" onclick="A.statementWithdraw()">💸 Sacar via Pix pelo Asaas</button>
+  <a class="btn btn-blue" style="display:block;text-align:center;text-decoration:none" href="https://www.asaas.com/login" target="_blank" rel="noopener">🏦 Abrir minha conta no Asaas</a>
+  <p class="small muted">O saque sai do saldo do Asaas para a sua chave Pix. Pix costuma cair em minutos, mas depende da conta Asaas aprovada e do saldo liberado — cartão pode levar até 2 dias úteis com antecipação, ou até 32 dias sem antecipar. Taxa do Asaas, se houver, aparece na confirmação do Asaas.</p></div>
+  <div class="card"><h3 style="margin-top:0">Resumo do período</h3>
+  <div>${chip('period','hoje','Hoje',period)} ${chip('period','7d','7 dias',period)} ${chip('period','30d','30 dias',period)} ${chip('period','tudo','Tudo',period)}</div>
+  <div style="margin-top:6px">${chip('category','todos','Todos',category)} ${chip('category','cuidador','🧑‍⚕️ Cuidador',category)} ${chip('category','faxina','🧹 Faxina',category)} ${chip('category','transporte','🛵🚗 Moto/carro',category)} ${chip('category','lojas','💊 Lojas',category)} ${chip('category','lojinha','🛒 Lojinha',category)}</div>
+  <div class="kv"><span>Recebimentos (${rows.length})</span><b>${BRL(sum(r=>r.total))}</b></div>
+  <div class="kv"><span>Parte dos profissionais/lojas</span><b>${BRL(sum(r=>r.professionalPart))}</b></div>
+  <div class="kv"><span><b>Sua parte (Prepara Téc/CuidaGo)</b></span><b>${BRL(sum(r=>r.housePart))}</b></div>
+  ${(st.byCategory||[]).map(c=>`<div class="kv"><span>${esc(c.label)} · ${c.count} pedido(s) pagos</span><span>entrou <b>${BRL(c.gross)}</b> · sua parte <b>${BRL(c.housePart)}</b></span></div>`).join('')}
+  <p class="small muted">Comissão: cuidador e faxina 78% profissional / 22% sua; moto e carro 80% / 20%; lojas taxa embutida no preço. Taxas de antecipação de cartão registradas: ${BRL((st.totals||{}).anticipationFeeTotal||0)}.</p></div>
+  <h2>Recebimentos</h2>
+  ${rows.length ? rows.slice(0,100).map(r=>`<div class="card"><div class="kv"><span>${esc(r.categoryLabel)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'cliente')}${r.professionalName?' → '+esc(r.professionalName):''}${r.method?' · '+esc(r.method):''}</span></span><b>+ ${BRL(r.total)}</b></div>
+  <div class="small muted">Profissional/loja: ${BRL(r.professionalPart)} · <b>Sua parte: ${BRL(r.housePart)}</b></div></div>`).join('')
+    : '<div class="empty">Nenhum recebimento neste período. Quando um cliente pagar, aparece aqui na hora.</div>'}`;
+  if ((st.refunds||[]).length) h += `<h2>Estornos e créditos devolvidos</h2>` +
+    st.refunds.slice(0,30).map(r=>`<div class="card"><div class="kv"><span>${esc(r.kind)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'')}</span></span><b>- ${BRL(r.amount)}</b></div></div>`).join('');
+  if ((st.withdrawals||[]).length) h += `<h2>Saques feitos</h2>` +
+    st.withdrawals.slice(0,30).map(w=>`<div class="card"><div class="kv"><span>Saque Pix · ${dt(w.at)} · ${esc(w.status||'')}</span><b>- ${BRL(w.amount)}</b></div></div>`).join('');
+  return h;
+}
+A.statementWithdraw = async function(){
+  const amount = Number(($('#st-wd-amount')||{}).value || 0);
+  const pixKey = (($('#st-wd-pix')||{}).value || '').trim();
+  if (!amount || amount<=0) { A.err='Informe o valor do saque.'; render(); return; }
+  if (!pixKey) { A.err='Informe a sua chave Pix.'; render(); return; }
+  if (!confirm('Sacar '+BRL(amount)+' do Asaas para a chave Pix '+pixKey+'?')) return;
+  if (A.statementWithdrawBusy) return; A.statementWithdrawBusy = true;
+  try { const r = await api('POST','/manager/withdraw',{amount, pixKey});
+    A.msg = (r && r.note) || 'Saque Pix enviado.';
+    await A.refreshStatement(); }
+  catch(e){ A.err=e.message; render(); }
+  finally { A.statementWithdrawBusy = false; }
+};
 function viewManagerFinances(){
   const fin = A.manager.finances || {available:0, entries:[]};
   let h = `<h1>Finanças — Prepara Téc</h1>${banner()}${moneyNote()}
