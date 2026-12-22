@@ -386,7 +386,29 @@ function managerStatementData() {
     if (e.type === 'credit' && e.status === 'available') available += e.amount;
     else if (e.type === 'withdraw') available -= e.amount;
   }
-  const pendingPayouts = db.walletEntries.filter(e => e.type === 'credit' && e.status === 'pending');
+  // Repasses aos profissionais/lojas (Bruno 2026-12-22): quem recebeu,
+  // quanto, quando e de qual serviço; e o que ainda falta repassar.
+  // status 'available' = repasse feito/liberado; 'pending' = falta repassar.
+  const kindLabel = { shift: 'Plantão de cuidador', cleaning: 'Faxina', tip: 'Gorjeta',
+    cancel_fee: 'Taxa de cancelamento', proportional: 'Plantão proporcional',
+    exit_fee: 'Taxa de saída', pharmacy_sale: 'Venda da loja/farmácia',
+    delivery_ride: 'Entrega/corrida', delivery: 'Entrega' };
+  const serviceLabelOf = e => {
+    const o = e.orderId ? (db.orders || []).find(x => x.id === e.orderId) : null;
+    if (o) return isCleaningOrder(o) ? '🧹 Faxina' : '🧑‍⚕️ Cuidador';
+    const d = e.deliveryOrderId ? (db.deliveryOrders || []).find(x => x.id === e.deliveryOrderId) : null;
+    if (d) return (d.kind === 'pharmacy' || d.pharmacyId) ? '💊 Lojas de entrega' : (d.vehicleType === 'car' ? '🚗 Carro' : '🛵 Moto');
+    return kindLabel[e.kind] || 'Serviço';
+  };
+  const payouts = db.walletEntries
+    .filter(e => e.type === 'credit' && (e.amount || 0) > 0 && !managerIds.includes(e.userId) && e.userId !== 'manager')
+    .map(e => ({ id: e.id, at: e.releasedAt || e.createdAt || 0, createdAt: e.createdAt || 0,
+      userName: nameOf(e.userId) || 'profissional/loja', amount: round2(e.amount),
+      status: e.status, done: e.status === 'available',
+      kindLabel: kindLabel[e.kind] || e.kind || 'repasse', serviceLabel: serviceLabelOf(e),
+      method: e.paymentMethod || null }))
+    .sort((a, b) => b.at - a.at);
+  const pendingPayouts = payouts.filter(p => !p.done);
   const openHousePart = sum(rows.filter(r => !['completed', 'delivered', 'cancelled'].includes(r.status)), r => r.housePart);
   const withdrawals = houseEntries.filter(e => e.type === 'withdraw')
     .map(e => ({ id: e.id, at: e.createdAt, amount: round2(e.amount), status: e.status, transferId: e.transferId || null }))
@@ -399,8 +421,14 @@ function managerStatementData() {
       refundTotal: sum(refunds, r => r.amount),
       anticipationFeeTotal: round2(anticipationOrders.reduce((a, o) => a + ((o.payment.anticipation && o.payment.anticipation.fee) || 0), 0)) },
     refunds: refunds.slice(0, 100), withdrawals: withdrawals.slice(0, 100),
+    payouts: payouts.slice(0, 200),
     balance: { available: round2(available),
-      pendingPayoutTotal: round2(pendingPayouts.reduce((a, e) => a + e.amount, 0)),
+      // Sua parte a liberar: pedidos já pagos ainda em andamento.
+      housePendingRelease: openHousePart,
+      // Você tem para receber = sua parte liberada + sua parte a liberar.
+      toReceive: round2(available + openHousePart),
+      payoutDoneTotal: sum(payouts.filter(p => p.done), p => p.amount),
+      pendingPayoutTotal: sum(pendingPayouts, p => p.amount),
       openHousePart } };
 }
 function managerDashboardData() {

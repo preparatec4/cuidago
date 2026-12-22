@@ -6111,12 +6111,35 @@ function viewManagerStatement(){
   const sum = fn => rows.reduce((a,r)=>a+(Number(fn(r))||0),0);
   const bal = st.balance || {};
   const asaas = st.asaas || {};
+  const payouts = st.payouts || [];
+  const payoutsDone = payouts.filter(p=>p.done);
+  const payoutsPending = payouts.filter(p=>!p.done);
+  const toReceive = bal.toReceive!=null ? bal.toReceive : (bal.available||0)+(bal.openHousePart||0);
   const chip = (kind, value, label, cur) => `<button type="button" class="btn ${cur===value?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.statementFilter('${kind}','${value}')">${label}</button>`;
-  let h = `<h1>💰 Extrato — o que entrou</h1>${banner()}
-  <div class="card"><div class="kv"><span>Saldo no Asaas agora</span><b>${asaas.balance!=null?BRL(asaas.balance):'—'}</b></div>
-  <p class="small muted">${asaas.balance!=null?'Consultado direto no Asaas. É esse saldo que você saca para o seu banco.':asaas.configured?'Não consegui consultar o saldo no Asaas agora'+(asaas.error?': '+esc(asaas.error):'')+'. Confira direto no Asaas.':'Asaas ainda não conectado no servidor.'}</p>
-  <div class="kv"><span>Disponível para saque no app (sua parte liberada)</span><b>${BRL(bal.available||0)}</b></div>
-  <div class="kv"><span>A liberar (pedidos pagos em andamento + repasses pendentes)</span><b>${BRL((bal.openHousePart||0)+(bal.pendingPayoutTotal||0))}</b></div>
+  const payoutCard = p => `<div class="card"><div class="kv"><span>${esc(p.serviceLabel||'Serviço')} · ${dt(p.at)}<br><span class="small muted">Para: <b>${esc(p.userName||'profissional/loja')}</b> · ${esc(p.kindLabel||'repasse')}${p.method?' · '+esc(p.method):''}</span></span><b>${p.done?'✅':'⏳'} ${BRL(p.amount)}</b></div></div>`;
+  let h = `<h1>💰 Extrato — seu dinheiro, explicado</h1>${banner()}
+  <div class="card" style="border:2px solid #1a7f37">
+  <div class="kv"><span style="font-size:18px"><b>Você tem para receber</b></span><b style="font-size:22px">${BRL(toReceive)}</b></div>
+  <p class="small muted">É a <b>sua parte</b> de tudo que os clientes já pagaram: <b>${BRL(bal.available||0)} já liberado</b> para sacar + <b>${BRL(bal.housePendingRelease!=null?bal.housePendingRelease:(bal.openHousePart||0))} a liberar</b> (pedidos pagos ainda em andamento — libera quando o serviço termina).</p>
+  <div class="kv"><span>✅ Já repassado aos profissionais/lojas</span><b>${BRL(bal.payoutDoneTotal||0)}</b></div>
+  <div class="kv"><span>⏳ Falta repassar aos profissionais/lojas</span><b>${BRL(bal.pendingPayoutTotal||0)}</b></div>
+  <div class="kv"><span>🏦 Saldo no Asaas agora</span><b>${asaas.balance!=null?BRL(asaas.balance):'—'}</b></div>
+  <p class="small muted">${asaas.balance!=null?'Consultado direto no Asaas: é o dinheiro que está lá dentro agora, esperando você sacar para o seu banco.':asaas.configured?'Não consegui consultar o saldo no Asaas agora'+(asaas.error?': '+esc(asaas.error):'')+'. Confira direto no Asaas — aqui nunca inventamos saldo.':'Asaas ainda não conectado no servidor.'}</p></div>
+  <div class="card"><h3 style="margin-top:0">💡 Como funciona o dinheiro</h3>
+  <p class="small">O cliente <b>paga antes</b> (Pix ou cartão) e o dinheiro cai na sua conta do <b>Asaas</b>. Depois ele é dividido: a maior parte é de quem trabalhou, e a sua parte fica para você sacar.</p>
+  <p class="small"><b>Exemplo de um plantão:</b> cliente pagou <b>R$ 195,00</b> → a cuidadora recebe <b>R$ 152,10</b> (78%) → <b>sua parte é R$ 42,90</b> (22%) → você saca essa parte pela sua chave Pix, aqui nesta tela.</p>
+  <p class="small"><b>O que cada número quer dizer:</b><br>
+  • <b>Você tem para receber</b> — sua parte de tudo que já foi pago (liberado + a liberar).<br>
+  • <b>Disponível para saque</b> — sua parte já liberada; pode sacar agora.<br>
+  • <b>A liberar</b> — sua parte de pedidos pagos ainda em andamento; libera quando o serviço termina.<br>
+  • <b>Saldo no Asaas</b> — quanto tem lá dentro neste momento; é esse que saca para o seu banco.<br>
+  • <b>Repasse feito</b> — parte do profissional/loja já enviada para ele.<br>
+  • <b>Falta repassar</b> — parte do profissional/loja ainda não enviada (ex.: cartão aguardando liberação).<br>
+  • <b>Recebimentos</b> — cada pagamento de cliente, um por um, com a divisão.<br>
+  • <b>Estorno</b> — dinheiro devolvido ao cliente (cancelamento ou crédito no app).</p>
+  <p class="small muted">Divisão: cuidador e faxina 78% profissional / 22% sua; moto e carro 80% / 20%; lojas taxa embutida no preço (a loja recebe o valor dela inteiro).</p></div>
+  <div class="card"><h3 style="margin-top:0">💸 Sacar a sua parte</h3>
+  <div class="kv"><span>Disponível para saque agora (sua parte liberada)</span><b>${BRL(bal.available||0)}</b></div>
   <label>Valor do saque (R$)</label><input id="st-wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 200,00">
   <label>Sua chave Pix</label><input id="st-wd-pix" placeholder="Sua chave Pix">
   <button class="btn btn-green" onclick="A.statementWithdraw()">💸 Sacar via Pix pelo Asaas</button>
@@ -6125,18 +6148,26 @@ function viewManagerStatement(){
   <div class="card"><h3 style="margin-top:0">Resumo do período</h3>
   <div>${chip('period','hoje','Hoje',period)} ${chip('period','7d','7 dias',period)} ${chip('period','30d','30 dias',period)} ${chip('period','tudo','Tudo',period)}</div>
   <div style="margin-top:6px">${chip('category','todos','Todos',category)} ${chip('category','cuidador','🧑‍⚕️ Cuidador',category)} ${chip('category','faxina','🧹 Faxina',category)} ${chip('category','transporte','🛵🚗 Moto/carro',category)} ${chip('category','lojas','💊 Lojas',category)} ${chip('category','lojinha','🛒 Lojinha',category)}</div>
-  <div class="kv"><span>Recebimentos (${rows.length})</span><b>${BRL(sum(r=>r.total))}</b></div>
+  <div class="kv"><span>Clientes pagaram (${rows.length} recebimento(s))</span><b>${BRL(sum(r=>r.total))}</b></div>
   <div class="kv"><span>Parte dos profissionais/lojas</span><b>${BRL(sum(r=>r.professionalPart))}</b></div>
   <div class="kv"><span><b>Sua parte (Prepara Téc/CuidaGo)</b></span><b>${BRL(sum(r=>r.housePart))}</b></div>
   ${(st.byCategory||[]).map(c=>`<div class="kv"><span>${esc(c.label)} · ${c.count} pedido(s) pagos</span><span>entrou <b>${BRL(c.gross)}</b> · sua parte <b>${BRL(c.housePart)}</b></span></div>`).join('')}
-  <p class="small muted">Comissão: cuidador e faxina 78% profissional / 22% sua; moto e carro 80% / 20%; lojas taxa embutida no preço. Taxas de antecipação de cartão registradas: ${BRL((st.totals||{}).anticipationFeeTotal||0)}.</p></div>
-  <h2>Recebimentos</h2>
+  <p class="small muted">Taxas de antecipação de cartão registradas: ${BRL((st.totals||{}).anticipationFeeTotal||0)}.</p></div>
+  <h2>✅ Repasses feitos aos profissionais/lojas</h2>
+  <p class="small muted">Dinheiro já enviado para quem trabalhou ou vendeu. Total repassado: <b>${BRL(bal.payoutDoneTotal||0)}</b>.</p>
+  ${payoutsDone.length ? payoutsDone.slice(0,50).map(payoutCard).join('')
+    : '<div class="empty">Nenhum repasse feito ainda. Quando um serviço terminar e a parte do profissional for enviada, aparece aqui.</div>'}
+  <h2>⏳ Falta repassar</h2>
+  <p class="small muted">Parte dos profissionais/lojas ainda não enviada. Total que falta: <b>${BRL(bal.pendingPayoutTotal||0)}</b>.</p>
+  ${payoutsPending.length ? payoutsPending.slice(0,50).map(payoutCard).join('')
+    : '<div class="empty">Nada pendente: todo repasse devido já foi feito. ✅</div>'}
+  <h2>Recebimentos — o que os clientes pagaram</h2>
   ${rows.length ? rows.slice(0,100).map(r=>`<div class="card"><div class="kv"><span>${esc(r.categoryLabel)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'cliente')}${r.professionalName?' → '+esc(r.professionalName):''}${r.method?' · '+esc(r.method):''}</span></span><b>+ ${BRL(r.total)}</b></div>
   <div class="small muted">Profissional/loja: ${BRL(r.professionalPart)} · <b>Sua parte: ${BRL(r.housePart)}</b></div></div>`).join('')
     : '<div class="empty">Nenhum recebimento neste período. Quando um cliente pagar, aparece aqui na hora.</div>'}`;
-  if ((st.refunds||[]).length) h += `<h2>Estornos e créditos devolvidos</h2>` +
+  if ((st.refunds||[]).length) h += `<h2>Estornos e créditos devolvidos</h2><p class="small muted">Dinheiro que voltou para o cliente (cancelamento ou crédito no app). Total: <b>${BRL((st.totals||{}).refundTotal||0)}</b>.</p>` +
     st.refunds.slice(0,30).map(r=>`<div class="card"><div class="kv"><span>${esc(r.kind)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'')}</span></span><b>- ${BRL(r.amount)}</b></div></div>`).join('');
-  if ((st.withdrawals||[]).length) h += `<h2>Saques feitos</h2>` +
+  if ((st.withdrawals||[]).length) h += `<h2>Saques que você já fez</h2>` +
     st.withdrawals.slice(0,30).map(w=>`<div class="card"><div class="kv"><span>Saque Pix · ${dt(w.at)} · ${esc(w.status||'')}</span><b>- ${BRL(w.amount)}</b></div></div>`).join('');
   return h;
 }
