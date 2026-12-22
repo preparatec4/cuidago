@@ -330,7 +330,11 @@ function managerStatementData() {
     const cleaning = isCleaningOrder(o);
     rows.push({ id: o.id, at: paidAt(o), category: cleaning ? 'faxina' : 'cuidador',
       categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
+      whatLabel: cleaning ? 'Faxina · ' + (CLEANING_SIZES[o.cleaningSize] || 'casa')
+        : 'Plantão de cuidador(a) de ' + durationLabel(o) + (o.place === 'hospital' ? ' · no hospital' : ' · em casa'),
+      serviceDate: o.date || null,
       clientName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
+      professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
       total: round2(o.total || 0), professionalPart: round2((o.split && o.split.caregiver) || 0),
       housePart: round2((o.split && o.split.manager) || 0), fee: 0,
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
@@ -339,9 +343,19 @@ function managerStatementData() {
     if (!isPaid(o) || o.kind === 'shop') continue;
     const loja = o.kind === 'pharmacy' || !!o.pharmacyId;
     const car = o.vehicleType === 'car';
+    const itemsText = (o.items || []).map(it => (it.quantity || 1) + 'x ' + (it.name || '')).filter(t => t.trim() !== 'x').join(', ');
+    const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
+    const kindWhat = { pharmacy: 'Compra em loja/farmácia', elderly_ride: 'Carro com idoso',
+      person_ride: car ? 'Corrida de carro' : 'Corrida de moto',
+      caregiver_ride: car ? 'Transporte do cuidador (carro)' : 'Transporte do cuidador (moto)',
+      errand: car ? 'Busca/entrega de carro' : 'Busca/entrega de moto' }[o.kind]
+      || (loja ? 'Compra em loja/farmácia' : (car ? 'Corrida de carro' : 'Corrida de moto'));
     rows.push({ id: o.id, at: paidAt(o), category: loja ? 'lojas' : 'transporte',
       categoryLabel: loja ? '💊 Lojas de entrega' : (car ? '🚗 Carro' : '🛵 Moto'),
+      whatLabel: kindWhat + (itemsText ? ' · ' + itemsText : '') + (o.roundTrip ? ' · ida + espera + volta' : ''),
+      itemsText: itemsText || null, storeName: ph ? ph.name : null,
       clientName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
+      professionalLabel: loja ? 'Loja + entrega' : (car ? 'Motorista' : 'Motoqueiro'),
       total: round2(o.total || 0),
       professionalPart: round2((o.courierAmount || 0) + (o.pharmacyAmount || 0)),
       housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)), fee: 0,
@@ -349,8 +363,11 @@ function managerStatementData() {
   }
   for (const o of (db.shopOrders || [])) {
     if (!isPaid(o)) continue;
+    const shopItems = (o.items || []).map(it => (it.quantity || 1) + 'x ' + (it.name || '')).join(', ');
     rows.push({ id: o.id, at: paidAt(o), category: 'lojinha', categoryLabel: '🛒 Lojinha Prepara Téc',
-      clientName: nameOf(o.userId), professionalName: null,
+      whatLabel: 'Compra na lojinha' + (shopItems ? ' · ' + shopItems : ''),
+      itemsText: shopItems || null,
+      clientName: nameOf(o.userId), professionalName: null, professionalLabel: 'Entrega',
       total: round2(o.total || 0), professionalPart: 0,
       housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), fee: 0,
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
@@ -413,6 +430,93 @@ function managerStatementData() {
   const withdrawals = houseEntries.filter(e => e.type === 'withdraw')
     .map(e => ({ id: e.id, at: e.createdAt, amount: round2(e.amount), status: e.status, transferId: e.transferId || null }))
     .sort((a, b) => b.at - a.at);
+  // De onde veio o "Você tem para receber" (Bruno 2026-12-22): cada real
+  // detalhado — produto/serviço, cliente, profissional/loja, total pago,
+  // parte do profissional, parte dele e situação. A soma das linhas é,
+  // por construção, liberado (créditos da casa − saques) + a liberar
+  // (parte da casa de pedidos pagos em andamento) = toReceive.
+  const rowById = {}; for (const r of rows) rowById[r.id] = r;
+  const houseKindLabel = { manager_cancel_fee: 'Taxa de cancelamento (parte da casa)',
+    delivery_commission: 'Comissão de entrega/loja', shift: 'Plantão de cuidador',
+    cleaning: 'Faxina' };
+  const detailFromRow = (r, amount, situation, reason, at) => ({
+    id: (situation === 'a_liberar' ? 'open-' : 'credit-') + r.id + '-' + at,
+    orderId: r.id, at: at || r.at, paidAt: r.at, category: r.category,
+    categoryLabel: r.categoryLabel, whatLabel: r.whatLabel || r.categoryLabel,
+    itemsText: r.itemsText || null, storeName: r.storeName || null,
+    serviceDate: r.serviceDate || null,
+    clientName: r.clientName, professionalName: r.professionalName,
+    professionalLabel: r.professionalLabel || 'Profissional/loja',
+    total: r.total, professionalPart: r.professionalPart, housePart: r.housePart,
+    amount: round2(amount), method: r.method, status: r.status,
+    situation, reason });
+  const toReceiveDetail = [];
+  for (const e of houseEntries) {
+    if (e.type === 'credit' && e.status === 'available') {
+      const r = rowById[e.orderId] || rowById[e.deliveryOrderId] || rowById[e.shopOrderId];
+      if (r) {
+        toReceiveDetail.push(detailFromRow(r, e.amount, 'liberado',
+          e.kind === 'manager_cancel_fee' ? 'Taxa de cancelamento retida — já liberada para sacar.'
+          : 'Serviço concluído — sua parte já liberada para sacar.', e.createdAt));
+      } else {
+        // Crédito sem recebimento pago correspondente (ex.: taxa de
+        // cancelamento de pedido estornado): detalha pelo pedido, se houver.
+        const o = (db.orders || []).find(x => x.id === e.orderId)
+          || (db.deliveryOrders || []).find(x => x.id === e.deliveryOrderId) || null;
+        const cleaning = o ? isCleaningOrder(o) : false;
+        toReceiveDetail.push({ id: 'credit-' + e.id, orderId: e.orderId || e.deliveryOrderId || null,
+          at: e.createdAt || 0, paidAt: o ? paidAt(o) : (e.createdAt || 0),
+          category: cleaning ? 'faxina' : 'cuidador',
+          categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
+          whatLabel: (houseKindLabel[e.kind] || 'Crédito da casa')
+            + (o && o.date ? ' · serviço de ' + o.date.split('-').reverse().join('/') : ''),
+          itemsText: null, storeName: null, serviceDate: o ? (o.date || null) : null,
+          clientName: o ? nameOf(o.familyId || o.userId) : null,
+          professionalName: o ? nameOf(o.caregiverId || o.courierId) : null,
+          professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
+          total: o ? round2(o.total || 0) : null,
+          professionalPart: o && o.split ? round2(o.split.caregiver || 0) : null,
+          housePart: round2(e.amount), amount: round2(e.amount),
+          method: o ? (o.paymentMethod || null) : null, status: o ? o.status : null,
+          situation: 'liberado',
+          reason: e.kind === 'manager_cancel_fee'
+            ? 'Taxa de cancelamento retida — já liberada para sacar.'
+            : 'Crédito liberado na carteira da Gestora — já pode sacar.' });
+      }
+    } else if (e.type === 'withdraw') {
+      toReceiveDetail.push({ id: 'withdraw-' + e.id, orderId: null,
+        at: e.createdAt || 0, paidAt: e.createdAt || 0, category: 'saque',
+        categoryLabel: '💸 Saque', whatLabel: 'Saque Pix já feito por você',
+        itemsText: null, storeName: null, serviceDate: null, clientName: null,
+        professionalName: null, professionalLabel: null, total: null,
+        professionalPart: null, housePart: null, amount: round2(-(e.amount || 0)),
+        method: 'Pix', status: e.status || null, situation: 'saque',
+        reason: 'Você já sacou este valor — por isso ele é descontado do total.' });
+    }
+  }
+  const openReason = st2 => ({
+    pending: 'Cliente já pagou e está buscando profissional — libera quando o serviço terminar.',
+    no_caregiver: 'Cliente já pagou, ainda sem profissional — libera quando o serviço terminar.',
+    scheduled_paid: 'Cliente já pagou e o serviço está agendado — libera quando terminar.',
+    accepted: 'Profissional aceitou e o serviço vai acontecer — libera quando terminar.',
+    arrived: 'Profissional chegou — libera quando o serviço terminar.',
+    in_progress: 'Serviço em andamento — libera quando terminar.',
+    paid: 'Cliente já pagou, pedido a separar — libera quando entregar/terminar.',
+    preparing: 'Loja separando o pedido — libera quando entregar.',
+    paid_waiting_pharmacy: 'Cliente já pagou, loja separando — libera quando entregar.',
+    waiting_courier: 'Aguardando motoqueiro/motorista — libera quando entregar.',
+    courier_accepted: 'Entrega a caminho — libera quando entregar.',
+    collected: 'Produto coletado, entrega a caminho — libera quando entregar.',
+    out_for_delivery: 'Entrega a caminho — libera quando entregar.',
+    ready_pickup: 'Pronto para buscar — libera quando o cliente retirar/terminar.',
+  }[st2] || 'Cliente já pagou e o serviço ainda não terminou — libera quando terminar.');
+  for (const r of rows) {
+    if (['completed', 'delivered', 'cancelled'].includes(r.status)) continue;
+    if (!(r.housePart > 0)) continue;
+    toReceiveDetail.push(detailFromRow(r, r.housePart, 'a_liberar', openReason(r.status), r.at));
+  }
+  toReceiveDetail.sort((a, b) => b.at - a.at);
+  const detailTotal = sum(toReceiveDetail, d => d.amount);
   const anticipationOrders = [...(db.orders || []), ...(db.shopOrders || []), ...(db.deliveryOrders || [])]
     .filter(o => o.payment && o.payment.anticipation);
   return { generatedAt: Date.now(), rows: rows.slice(0, 500), byCategory: Object.values(byCategory),
@@ -422,6 +526,7 @@ function managerStatementData() {
       anticipationFeeTotal: round2(anticipationOrders.reduce((a, o) => a + ((o.payment.anticipation && o.payment.anticipation.fee) || 0), 0)) },
     refunds: refunds.slice(0, 100), withdrawals: withdrawals.slice(0, 100),
     payouts: payouts.slice(0, 200),
+    toReceiveDetail: toReceiveDetail.slice(0, 300), detailTotal,
     balance: { available: round2(available),
       // Sua parte a liberar: pedidos já pagos ainda em andamento.
       housePendingRelease: openHousePart,

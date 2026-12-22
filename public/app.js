@@ -6093,6 +6093,9 @@ A.refreshStatement = async function(){
   catch(e){ A.err = e.message; }
   if (A.tab==='statement' && !isEditing()) render();
 };
+A.toggleStatementDetail = function(){ A.statementDetailOpen = !A.statementDetailOpen; render();
+  if (A.statementDetailOpen) { const el = document.getElementById('st-detail'); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); } };
+A.toggleStatementItem = function(id){ A.statementOpenItem = A.statementOpenItem === id ? null : id; render(); };
 A.statementFilter = function(kind, value){
   A.statementPeriod = A.statementPeriod || '30d';
   A.statementCategory = A.statementCategory || 'todos';
@@ -6116,11 +6119,44 @@ function viewManagerStatement(){
   const payoutsPending = payouts.filter(p=>!p.done);
   const toReceive = bal.toReceive!=null ? bal.toReceive : (bal.available||0)+(bal.openHousePart||0);
   const chip = (kind, value, label, cur) => `<button type="button" class="btn ${cur===value?'btn-blue':'btn-ghost'} btn-sm" style="width:auto" onclick="A.statementFilter('${kind}','${value}')">${label}</button>`;
+  const detail = st.toReceiveDetail || [];
+  const sitBadge = d => d.situation==='liberado' ? '✅ Liberado para sacar'
+    : d.situation==='a_liberar' ? '⏳ A liberar' : '💸 Saque já feito';
+  const itemDetail = d => `<div class="small" style="margin-top:6px">
+    <div class="kv"><span>O que foi comprado</span><b style="text-align:right">${esc(d.whatLabel||d.categoryLabel||'Serviço')}</b></div>
+    ${d.storeName?`<div class="kv"><span>Loja</span><b>${esc(d.storeName)}</b></div>`:''}
+    ${d.clientName?`<div class="kv"><span>Cliente</span><b>${esc(d.clientName)}</b></div>`:''}
+    ${d.professionalName?`<div class="kv"><span>${esc(d.professionalLabel||'Profissional/loja')}</span><b>${esc(d.professionalName)}</b></div>`:''}
+    ${d.serviceDate?`<div class="kv"><span>Dia do serviço</span><b>${esc(String(d.serviceDate).split('-').reverse().join('/'))}</b></div>`:''}
+    <div class="kv"><span>Cliente pagou em</span><b>${dt(d.paidAt||d.at)}${d.method?' · '+esc(d.method):''}</b></div>
+    ${d.total!=null?`<div class="kv"><span>Valor total pago pelo cliente</span><b>${BRL(d.total)}</b></div>`:''}
+    ${d.professionalPart!=null?`<div class="kv"><span>Parte do profissional/loja</span><b>${BRL(d.professionalPart)}</b></div>`:''}
+    <div class="kv"><span><b>Sua parte neste item</b></span><b>${d.amount<0?'- ':''}${BRL(Math.abs(d.amount))}</b></div>
+    <div class="kv"><span>Situação</span><b>${sitBadge(d)}</b></div>
+    <p class="muted" style="margin:4px 0 0">${esc(d.reason||'')}</p></div>`;
+  const detailCard = d => `<div class="card" style="cursor:pointer" onclick="A.toggleStatementItem('${esc(d.id)}')">
+    <div class="kv"><span>${esc(d.categoryLabel||'')} · ${esc(d.whatLabel||'')}<br>
+    <span class="small muted">${d.clientName?esc(d.clientName):''}${d.professionalName?' → '+esc(d.professionalName):''} · ${dt(d.paidAt||d.at)} · ${sitBadge(d)} · toque para detalhar</span></span>
+    <b>${d.amount<0?'- ':''}${BRL(Math.abs(d.amount))}</b></div>
+    ${A.statementOpenItem===d.id ? itemDetail(d) : ''}</div>`;
+  const detailGroup = (title, list, note) => list.length ? `<h3 style="margin:10px 0 4px">${title} — ${BRL(list.reduce((a,d)=>a+d.amount,0))}</h3>
+    <p class="small muted">${note}</p>${list.map(detailCard).join('')}` : '';
   const payoutCard = p => `<div class="card"><div class="kv"><span>${esc(p.serviceLabel||'Serviço')} · ${dt(p.at)}<br><span class="small muted">Para: <b>${esc(p.userName||'profissional/loja')}</b> · ${esc(p.kindLabel||'repasse')}${p.method?' · '+esc(p.method):''}</span></span><b>${p.done?'✅':'⏳'} ${BRL(p.amount)}</b></div></div>`;
   let h = `<h1>💰 Extrato — seu dinheiro, explicado</h1>${banner()}
   <div class="card" style="border:2px solid #1a7f37">
-  <div class="kv"><span style="font-size:18px"><b>Você tem para receber</b></span><b style="font-size:22px">${BRL(toReceive)}</b></div>
+  <div class="kv" style="cursor:pointer" onclick="A.toggleStatementDetail()"><span style="font-size:18px"><b>Você tem para receber</b><br><span class="small muted">👆 Toque aqui para ver de onde veio cada real, detalhe por detalhe</span></span><b style="font-size:22px">${BRL(toReceive)}</b></div>
   <p class="small muted">É a <b>sua parte</b> de tudo que os clientes já pagaram: <b>${BRL(bal.available||0)} já liberado</b> para sacar + <b>${BRL(bal.housePendingRelease!=null?bal.housePendingRelease:(bal.openHousePart||0))} a liberar</b> (pedidos pagos ainda em andamento — libera quando o serviço termina).</p>
+  ${A.statementDetailOpen ? `<div id="st-detail"><h3 style="margin:10px 0 0">🔍 De onde veio os ${BRL(toReceive)} — detalhe por detalhe</h3>
+  <p class="small muted">Cada linha é um produto ou serviço que um cliente pagou, com a sua parte. Toque numa linha para abrir o detalhe completo.</p>
+  ${detail.length ? detailGroup('✅ Já liberado para sacar', detail.filter(d=>d.situation==='liberado'), 'Serviços já concluídos: esta parte já pode sacar.')
+    + detailGroup('⏳ A liberar', detail.filter(d=>d.situation==='a_liberar'), 'Cliente já pagou, serviço ainda não terminou: libera quando terminar.')
+    + detailGroup('💸 Saques que você já fez (descontados)', detail.filter(d=>d.situation==='saque'), 'Dinheiro que você já tirou: sai da conta para não contar duas vezes.')
+    + `<div class="kv" style="margin-top:8px"><span><b>Soma de todos os detalhes acima</b></span><b>${BRL(st.detailTotal!=null?st.detailTotal:detail.reduce((a,d)=>a+d.amount,0))}</b></div>
+       <p class="small muted">${Math.abs((st.detailTotal!=null?st.detailTotal:detail.reduce((a,d)=>a+d.amount,0)) - toReceive) < 0.01
+         ? '✅ Confere: a soma dos detalhes é exatamente o valor de “Você tem para receber”.'
+         : '⚠️ A soma dos detalhes não bateu com o total — avise a Muse para conferir taxa/estorno registrado.'}</p>`
+    : '<div class="empty">Nenhum recebimento ainda. Quando um cliente pagar, o detalhe aparece aqui.</div>'}
+  </div>` : ''}
   <div class="kv"><span>✅ Já repassado aos profissionais/lojas</span><b>${BRL(bal.payoutDoneTotal||0)}</b></div>
   <div class="kv"><span>⏳ Falta repassar aos profissionais/lojas</span><b>${BRL(bal.pendingPayoutTotal||0)}</b></div>
   <div class="kv"><span>🏦 Saldo no Asaas agora</span><b>${asaas.balance!=null?BRL(asaas.balance):'—'}</b></div>
@@ -6162,8 +6198,13 @@ function viewManagerStatement(){
   ${payoutsPending.length ? payoutsPending.slice(0,50).map(payoutCard).join('')
     : '<div class="empty">Nada pendente: todo repasse devido já foi feito. ✅</div>'}
   <h2>Recebimentos — o que os clientes pagaram</h2>
-  ${rows.length ? rows.slice(0,100).map(r=>`<div class="card"><div class="kv"><span>${esc(r.categoryLabel)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'cliente')}${r.professionalName?' → '+esc(r.professionalName):''}${r.method?' · '+esc(r.method):''}</span></span><b>+ ${BRL(r.total)}</b></div>
-  <div class="small muted">Profissional/loja: ${BRL(r.professionalPart)} · <b>Sua parte: ${BRL(r.housePart)}</b></div></div>`).join('')
+  ${rows.length ? rows.slice(0,100).map(r=>`<div class="card" style="cursor:pointer" onclick="A.toggleStatementItem('row-${esc(r.id)}')"><div class="kv"><span>${esc(r.categoryLabel)} · ${esc(r.whatLabel||'')} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'cliente')}${r.professionalName?' → '+esc(r.professionalName):''}${r.method?' · '+esc(r.method):''} · toque para detalhar</span></span><b>+ ${BRL(r.total)}</b></div>
+  <div class="small muted">Profissional/loja: ${BRL(r.professionalPart)} · <b>Sua parte: ${BRL(r.housePart)}</b></div>
+  ${A.statementOpenItem==='row-'+r.id ? itemDetail({whatLabel:r.whatLabel, storeName:r.storeName, clientName:r.clientName,
+    professionalName:r.professionalName, professionalLabel:r.professionalLabel, serviceDate:r.serviceDate,
+    paidAt:r.at, method:r.method, total:r.total, professionalPart:r.professionalPart, amount:r.housePart,
+    situation:['completed','delivered'].includes(r.status)?'liberado':'a_liberar',
+    reason:['completed','delivered'].includes(r.status)?'Serviço concluído — sua parte liberada para sacar.':'Cliente já pagou e o serviço ainda não terminou — libera quando terminar.'}) : ''}</div>`).join('')
     : '<div class="empty">Nenhum recebimento neste período. Quando um cliente pagar, aparece aqui na hora.</div>'}`;
   if ((st.refunds||[]).length) h += `<h2>Estornos e créditos devolvidos</h2><p class="small muted">Dinheiro que voltou para o cliente (cancelamento ou crédito no app). Total: <b>${BRL((st.totals||{}).refundTotal||0)}</b>.</p>` +
     st.refunds.slice(0,30).map(r=>`<div class="card"><div class="kv"><span>${esc(r.kind)} · ${dt(r.at)}<br><span class="small muted">${esc(r.clientName||'')}</span></span><b>- ${BRL(r.amount)}</b></div></div>`).join('');
