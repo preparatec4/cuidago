@@ -4883,6 +4883,7 @@ function viewManagerOrders(){
       <div class="kv"><span>Pedido feito em</span><b>${dt(open.createdAt)}</b></div>
       <div class="kv"><span>Valor</span><b>${BRL(open.total)}</b></div>
       ${(open.detail||[]).map(d=>`<div class="kv"><span>${esc(d[0])}</span><b>${esc(d[1])}</b></div>`).join('')}
+      ${open.familyId ? `<button class="btn btn-green" onclick="A.talkToPerson('${esc(open.familyId)}','${esc(String(open.familyName||'').replace(/'/g,''))}')">💬 Falar com ${esc(String(open.familyName||'quem pediu').trim().split(/\s+/)[0])}</button>` : ''}
       <button class="btn btn-ghost" onclick="A.closeManagerOrder()">Fechar</button>
     </div></div>`;
   }
@@ -6026,6 +6027,24 @@ function managerNotifyPhotoButton(u){
   const last = u.photoNotifiedAt ? `<span class="pill amber">notificado(a) em ${dt(u.photoNotifiedAt)}${u.photoNotifyCount>1?' ('+u.photoNotifyCount+'x)':''}</span>` : '';
   return `<button type="button" class="btn btn-red btn-sm" onclick="A.notifyFacePhoto('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔔 Notificar: falta foto do rosto</button>${last}`;
 }
+// Botão "Falar com ela/ele" (Bruno 2026-12-22): do pedido ou do perfil,
+// abre Mensagens já com a pessoa selecionada, canal interno do app.
+A.talkToPerson = function(id, name){
+  if (!id) return;
+  A.openManagerOrderId = '';
+  A.messageTarget = 'person';
+  A.messagePersonId = id;
+  A.messagePersonSearch = '';
+  if (!A.messageTitle) A.messageTitle = 'Sobre seu pedido no CuidaGo';
+  A.msg = 'Escreva a mensagem para ' + (name || 'esta pessoa') + ' e toque em Enviar. Chega na aba Mensagens dela e como notificação no celular, se ela permitiu alertas.';
+  A.err = '';
+  A.goTab('alerts');
+};
+function managerTalkButton(u){
+  if (!u || !u.id) return '';
+  const first = String(u.name || '').trim().split(/\s+/)[0] || 'a pessoa';
+  return `<button type="button" class="btn btn-green btn-sm" onclick="A.talkToPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">💬 Falar com ${esc(first)}</button>`;
+}
 A.notifyFacePhoto = async function(userId, name){
   if (!confirm('Notificar ' + (name||'esta pessoa') + ' agora?\n\nVai aparecer um ALERTA VERMELHO no topo do app dela: “Favor colocar a foto do seu rosto”, com botão para tirar a foto pela câmera. Também chega mensagem e push no celular, se ela tiver ativado.')) return;
   try {
@@ -6077,7 +6096,7 @@ function viewManagerPeople(){
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
     </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${managerEditPersonHtml(u)}</div>`;
@@ -6097,7 +6116,7 @@ function viewManagerPeople(){
     <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}</div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -6127,7 +6146,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'&&hasBg&&!blocked?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
-    ${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
@@ -6143,7 +6162,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
-    ${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('family');
@@ -6155,7 +6174,7 @@ function viewManagerPeople(){
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div></div></div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('RG/CNH', (managerDocumentOf(u,'rg-cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','rg-cnh')`, 'sem documento')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>

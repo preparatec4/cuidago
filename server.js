@@ -230,7 +230,7 @@ function managerAllOrdersData() {
     out.push({ id:o.id, source:'plantao', category: cleaning ? 'faxina' : 'cuidador',
       categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
       title: cleaning ? 'Faxina ' + (CLEANING_SIZES[o.cleaningSize] || '') : 'Plantão ' + durationLabel(o),
-      familyName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
+      familyId: o.familyId || null, familyName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
       professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
       status:o.status, statusGroup:st.group, statusLabel:st.label,
       total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
@@ -257,7 +257,7 @@ function managerAllOrdersData() {
     ];
     out.push({ id:o.id, source:'entrega', category, categoryLabel:kindLabel,
       title: kindLabel.replace(/^\S+\s/, '') + (items ? ' · ' + items.slice(0, 60) : ''),
-      familyName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
+      familyId: o.familyId || null, familyName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
       professionalLabel: car ? 'Motorista' : 'Motoqueiro',
       status:o.status, statusGroup:st.group, statusLabel:st.label,
       total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
@@ -274,7 +274,7 @@ function managerAllOrdersData() {
     ];
     out.push({ id:o.id, source:'lojinha', category:'lojinha', categoryLabel:'🛒 Lojinha',
       title: 'Lojinha · ' + items.slice(0, 60),
-      familyName: nameOf(o.userId), professionalName: null, professionalLabel:'Entrega',
+      familyId: o.userId || null, familyName: nameOf(o.userId), professionalName: null, professionalLabel:'Entrega',
       status:o.status, statusGroup:st.group, statusLabel:st.label,
       total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
   }
