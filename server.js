@@ -2807,12 +2807,33 @@ const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver'];
 function photoIsLive(u){ return !!(u && u.photo && u.identityVerification && u.identityVerification.status==='live-camera'); }
 function photoSuspect(u){ return !!(u && FACE_PHOTO_ROLES.includes(u.role) && u.photo && !photoIsLive(u)); }
 function needsFacePhoto(u) { return !!(u && FACE_PHOTO_ROLES.includes(u.role) && !u.deletedAt && !photoIsLive(u)); }
+// Eliminar foto de desenho (Bruno 2026-12-22): foto sem prova ao vivo
+// (antiga/galeria/avatar) ou chapada demais para ser rosto real é APAGADA
+// do cadastro — não aparece mais para ninguém — e a pessoa fica offline
+// e bloqueada até tirar a foto do rosto ao vivo, na câmera, no momento.
+// Vale cuidador, faxineiro, motoqueiro, motorista e cliente/família.
+// Loja/farmácia nunca: a imagem dela é o logotipo.
+function purgeCartoonPhoto(u) {
+  if (!u || !FACE_PHOTO_ROLES.includes(u.role) || !u.photo) return false;
+  let flat = null;
+  if (photoIsLive(u)) {
+    const f = parseDataUrlFile(u.photo, false);
+    flat = f ? imageFlatness(f) : null;
+    if (flat == null || flat >= 0.028) return false; // foto ao vivo de verdade fica
+  }
+  u.photo = null;
+  u.identityVerification = null;
+  u.online = false;
+  u.photoRemovedAt = Date.now();
+  u.photoRemovedReason = 'desenho-ou-sem-prova-ao-vivo';
+  return true;
+}
 const FACE_PHOTO_TITLE = '⚠️ Favor colocar a foto do seu rosto';
 const FACE_PHOTO_MESSAGE = 'Seu cadastro no CuidaGo está sem a foto do rosto, que é obrigatória por segurança. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço. Obrigado! — Equipe Prepara Téc/CuidaGo';
 function facePhotoError(u) {
   if (!needsFacePhoto(u)) return null;
-  return photoSuspect(u)
-    ? 'Sua foto atual não foi tirada ao vivo pela câmera (pode ser desenho/avatar). Toque no aviso vermelho no topo do app e tire a foto do seu rosto de verdade agora. Sem a foto real, você não consegue pedir nem aceitar serviço.'
+  return (photoSuspect(u) || u.photoRemovedAt)
+    ? 'Sua foto foi removida porque não era foto real tirada ao vivo (desenho/avatar não vale). Toque no aviso vermelho no topo do app e tire a foto do seu rosto de verdade agora, pela câmera. Você só consegue ficar online, pedir e aceitar serviço depois de colocar a foto real.'
     : 'Falta a foto do seu rosto. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço.';
 }
 // Cuidador só trabalha com certificado E atestado (Bruno 2026-12-15, foto da
@@ -2862,6 +2883,7 @@ function rememberCaregiverLocation(user, loc) {
 // A renewal deadline that passed without a new certificate blocks the caregiver.
 // Derived on every read: mutate certReview to 'blocked' when expired.
 function refreshCertStatus(u) {
+  if (purgeCartoonPhoto(u)) { try { saveDb(); } catch (e) {} }
   // Bruno 2026-12-14/15: cuidador, motorista e motoqueiro com cadastro e
   // documentos obrigatórios completos entram automático, sem OK da Gestora,
   // e já podem trabalhar. 'pending' antigo vira liberado na leitura.
@@ -3865,6 +3887,7 @@ function caregiverVerified(u) {
 }
 function publicCaregiver(u) {
   if (!u) return null;
+  purgeCartoonPhoto(u);
   return { id: u.id, name: u.name, photo: u.photo || null, experienceYears: u.experienceYears,
     professionalType: u.professionalType || null,
     verified: caregiverVerified(u), online: !!u.online };
@@ -9676,6 +9699,7 @@ async function handleApi(req, res, pathname, body) {
         return { ...a, caregiverName: cg ? cg.name : null };
       });
     const couriers = db.users.filter(x => ['courier','driver'].includes(x.role) && !x.deletedAt).map(co => {
+      refreshCertStatus(co);
       const active = (db.deliveryOrders || []).find(o => o.courierId === co.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
       const visibleLocation = (co.online || active) && co.lastLocation && co.lastLocation.lat != null ? co.lastLocation : null;
       const locAgeMs = visibleLocation && visibleLocation.at ? now - visibleLocation.at : null;
@@ -9760,6 +9784,38 @@ async function handleApi(req, res, pathname, body) {
   // Gestora clica no perfil da pessoa sem foto e notifica dali mesmo
   // (Bruno 2026-12-22): push + mensagem na caixa dela + alerta vermelho
   // no topo do app dela até colocar a foto do rosto ao vivo.
+  // Gestora elimina foto de desenho (Bruno 2026-12-22): mesmo foto tirada
+  // apontando a câmera para desenho/tela — apaga, tira do online e obriga
+  // foto do rosto ao vivo de verdade; só volta a ficar online depois dela.
+  const mRemovePhoto = pathname.match(/^\/api\/manager\/people\/([^/]+)\/remove-photo$/);
+  if (method === 'POST' && mRemovePhoto) {
+    const u = needRole(['manager']); if (!u) return;
+    const target = findUserById(decodeURIComponent(mRemovePhoto[1]));
+    if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
+    if (target.role === 'pharmacy') return sendErr(res, 409, 'Loja não tem foto de rosto: a imagem dela é o logotipo.');
+    if (!target.photo) return sendErr(res, 409, (target.name || 'Esta pessoa') + ' já está sem foto no cadastro.');
+    target.photo = null;
+    target.identityVerification = null;
+    target.online = false;
+    target.photoRemovedAt = Date.now();
+    target.photoRemovedReason = 'desenho-eliminado-pela-gestora';
+    const now = Date.now();
+    const msg = 'Sua foto foi removida porque não era foto real do seu rosto (desenho/avatar não vale). Toque no aviso vermelho no topo do app e tire a foto do seu rosto agora, pela câmera, no momento. Você só consegue ficar online e aceitar serviço depois de colocar a foto real. Obrigado! — Equipe Prepara Téc/CuidaGo';
+    db.alerts.push({ id: nextId('al'), kind: 'face_photo_required', title: FACE_PHOTO_TITLE, message: msg,
+      target: 'person', targetLabel: 'Individual: ' + (target.name || 'Pessoa cadastrada') + ' (foto removida)',
+      recipientName: target.name || '', recipientRoleLabel: messageRoleLabel(target),
+      recipientIds: [target.id], recipientCount: 1, pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: now });
+    db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager',
+      title: FACE_PHOTO_TITLE, text: msg, kind: 'face_photo_required', createdAt: now });
+    target.photoNotifiedAt = now;
+    target.photoNotifyCount = (target.photoNotifyCount || 0) + 1;
+    await saveDb();
+    const push = await sendPushToUsers([target.id], { title: FACE_PHOTO_TITLE, body: msg,
+      tag: 'foto-rosto-' + target.id, url: '/?abrir=conta-foto', kind: 'face_photo_required', requireInteraction: true },
+      { urgency: 'high', ttl: 86400 });
+    return sendJson(res, 200, { ok: true, person: sanitizeUser(target, true),
+      note: 'Foto eliminada e ' + (target.name || 'a pessoa') + ' tirada do online. Ela só volta a ficar online depois de tirar a foto do rosto ao vivo pela câmera.' + (push.sent ? ' Aviso enviado ao celular dela.' : ' O alerta vermelho aparece quando ela abrir o app.') });
+  }
   const mNotifyPhoto = pathname.match(/^\/api\/manager\/people\/([^/]+)\/notify-photo$/);
   if (method === 'POST' && mNotifyPhoto) {
     const u = needRole(['manager']); if (!u) return;

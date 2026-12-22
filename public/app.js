@@ -579,7 +579,7 @@ function facePhotoAlertHtml(){
   if (!userNeedsFacePhoto(A.user)) return '';
   return `<div class="face-photo-alert" role="alert">
     <div class="face-photo-alert-title">⚠️ Favor colocar a foto do seu rosto</div>
-    <p>${A.user.photoSuspect?'Sua foto atual <b>não foi tirada ao vivo pela câmera</b> (pode ser desenho/avatar).':'Seu cadastro está <b>sem a foto do rosto</b>, que é obrigatória por segurança.'} Sem a foto real, você <b>não consegue pedir nem aceitar serviço</b>.</p>
+    <p>${A.user.photoRemovedAt?'Sua foto foi <b>removida porque não era foto real</b> tirada ao vivo (desenho/avatar não vale).':A.user.photoSuspect?'Sua foto atual <b>não foi tirada ao vivo pela câmera</b> (pode ser desenho/avatar).':'Seu cadastro está <b>sem a foto do rosto</b>, que é obrigatória por segurança.'} Você só consegue <b>ficar online, pedir e aceitar serviço depois</b> de colocar a foto real do rosto, tirada agora pela câmera.</p>
     <button type="button" class="face-photo-alert-btn" onclick="A.openFacePhoto()">📷 Tirar foto do rosto agora</button>
     <p class="face-photo-alert-note">Foto tirada na hora pela câmera. Foto da galeria não é aceita.</p>
   </div>`;
@@ -1919,7 +1919,7 @@ function deliveryOrderHtml(o, viewerRole){
   if (viewerRole==='pharmacy' && o.pharmacyAmount!=null) h += `<div class="kv"><span>Sua loja recebe</span><b>${BRL(o.pharmacyAmount)}</b></div>${o.productNetSubtotal!=null?`<p class="small muted">Produtos: você recebe ${BRL(o.productNetSubtotal)} integralmente${o.fulfillment==='pharmacy_own'?' + a taxa da sua entrega':''}. A comissão já estava embutida no preço que o cliente pagou.</p>`:''}`;
   if (viewerRole==='courier') h += payMethodBanner(o.paymentMethod,'corrida');
   if (viewerRole==='pharmacy') h += payMethodBanner(o.paymentMethod,'pedido');
-  if (viewerRole==='manager') h += `<div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
+  if (viewerRole==='manager') h += `<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(o.id)}')">🧾 Ver o pedido na aba Pedidos</button><div class="kv"><span>Comissão CuidaGo</span><b>${BRL((o.commissionAmount||0)+(o.platformAmount||0))}</b></div>
     <div class="kv"><span>Farmácia / motoqueiro</span><b>${BRL(o.pharmacyAmount||0)} / ${BRL(o.courierAmount||0)}</b></div>`;
   const rideKind = ['caregiver_ride','elderly_ride','person_ride'].includes(o.kind);
   h += `<div class="kv"><span>${rideKind?'Embarque':'Coleta'}</span><b>${esc(addrText(o.pickupAddress))}</b></div>
@@ -2748,7 +2748,7 @@ function accountPhotoCardHtml(){
   if (!A.user || A.user.role==='pharmacy' || A.user.role==='manager') return '';
   const missing = userNeedsFacePhoto(A.user);
   return `<div class="card" id="account-photo-card" style="${missing?'border:3px solid var(--red)':''}"><h3>${missing?'⚠️ Foto do rosto — falta colocar':'Foto do rosto'}</h3>
-  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">${A.user.photoSuspect?'<p class="small" style="color:var(--red-dark)"><b>⚠️ Esta foto não foi tirada ao vivo (pode ser desenho/avatar).</b> Tire a foto do seu rosto de verdade agora pela câmera para liberar seu cadastro.</p>':''}` : '<p class="small" style="color:var(--red-dark)"><b>Sem foto do rosto.</b> Tire agora pela câmera para liberar seu cadastro.</p>'}
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">${A.user.photoSuspect?'<p class="small" style="color:var(--red-dark)"><b>⚠️ Esta foto não foi tirada ao vivo (pode ser desenho/avatar).</b> Tire a foto do seu rosto de verdade agora pela câmera para liberar seu cadastro.</p>':''}` : `<p class="small" style="color:var(--red-dark)"><b>${A.user.photoRemovedAt?'Sua foto foi removida porque não era foto real (desenho/avatar não vale).':'Sem foto do rosto.'}</b> Tire agora, ao vivo pela câmera — você só fica online depois da foto real.</p>`}
   ${liveSelfieHtml('account', missing?'Colocar foto do rosto ao vivo':'Trocar foto do rosto ao vivo')}
   <button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Salvar foto tirada agora</button></div>`;
 }
@@ -5192,6 +5192,23 @@ A.refreshManagerOrders = async function(renderAfter){
 A.setMgrOrderCat = function(c){ A.mgrOrderCat = c; render(); };
 A.setMgrOrderStatus = function(st){ A.mgrOrderStatus = st; render(); };
 A.openManagerOrder = function(id){ A.openManagerOrderId = id || ''; render(); };
+// Pedido clicável de qualquer lugar da Gestora (Bruno 2026-12-22): painel,
+// monitoramento, SOS e contadores abrem a aba Pedidos já no detalhe certo.
+A.openManagerOrderFrom = async function(id){
+  A.mgrOrderCat = 'all'; A.mgrOrderStatus = 'all';
+  A.screen = 'app'; A.tab = 'orders'; A.currentOrder = null; A.currentChat = null;
+  A.openManagerOrderId = id || '';
+  render();
+  await A.refreshManagerOrders(false);
+  if (id && !(A.manager.allOrders && (A.manager.allOrders.orders||[]).some(o=>o.id===id))) {
+    A.err = 'Não achei esse pedido na lista atual. Atualizei a aba Pedidos para você conferir.';
+  }
+  render();
+};
+A.managerOrdersTab = function(cat, status){
+  A.mgrOrderCat = cat || 'all'; A.mgrOrderStatus = status || 'all'; A.openManagerOrderId = '';
+  A.goTab('orders');
+};
 A.closeManagerOrder = function(){ A.openManagerOrderId = ''; render(); };
 function mgrOrderPill(o){
   const map = { aguardando_pagamento:'red', aguardando:'amber', aceito:'blue', em_andamento:'green', concluido:'green', cancelado:'red' };
@@ -5373,9 +5390,9 @@ function viewManagerDashboard(){
     <div><b>${r.today||0}</b><span>cadastros hoje</span></div>
     <div><b>${r.week||0}</b><span>cadastros 7 dias</span></div>
     <div class="${d.unreadNotifications?'warn':''}" onclick="A.scrollToManagerNotifications()" style="cursor:pointer" title="Toque para ver os avisos"><b>${d.unreadNotifications||0}</b><span>avisos novos · toque para ver</span></div>
-    <div><b>${o.waiting||0}</b><span>plantões aguardando</span></div>
-    <div><b>${o.active||0}</b><span>plantões ativos</span></div>
-    <div class="${at.openSos?'danger':''}"><b>${at.openSos||0}</b><span>SOS abertos</span></div>
+    <div onclick="A.managerOrdersTab('all','aguardando')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.waiting||0}</b><span>plantões aguardando · toque para ver</span></div>
+    <div onclick="A.managerOrdersTab('all','all')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.active||0}</b><span>plantões ativos · toque para ver</span></div>
+    <div class="${at.openSos?'danger':''}" onclick="A.goTab('monitoring')" style="cursor:pointer" title="Toque para ver no monitoramento"><b>${at.openSos||0}</b><span>SOS abertos · toque para ver</span></div>
   </div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
@@ -5396,7 +5413,7 @@ function viewManagerDashboard(){
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
     ${at.passwordPending>0?`<div class="cert-banner" style="background:#fee2e2;border:2px solid #dc2626"><b>🔑 ${at.passwordPending} pessoa(s) aguardando envio de senha.</b> O automático não alcançou o celular dela(s). Toque para abrir só quem precisa e enviar daqui.<br><button type="button" class="btn btn-red btn-sm" onclick="A.openPasswordPendencies('')">🔑 Abrir Senhas pendentes</button></div>`:''}
     ${at.pharmaciesPending>0?`<div class="cert-banner" style="background:#fef3c7;border:2px solid #f59e0b"><b>🏪 ${at.pharmaciesPending} loja(s)/farmácia(s) aguardando sua aprovação.</b> Cliente só consegue pedir depois que você aprovar e a loja cadastrar produtos.<br><button type="button" class="btn btn-green btn-sm" onclick="A.managerQuickPeople('pharmacy','pending')">✅ Ver e aprovar lojas</button></div>`:''}
-    <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
+    <p class="small muted">Toque para abrir os pedidos: <button type="button" class="btn btn-ghost btn-sm" onclick="A.managerOrdersTab('moto','aguardando')">🛵 Entregas aguardando (${o.deliveriesWaiting||0})</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.managerOrdersTab('all','em_andamento')">▶️ Em andamento (${o.deliveriesActive||0})</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.managerOrdersTab('lojinha','aguardando')">🛒 Lojinha aguardando (${o.shopWaiting||0})</button> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
   const notes=d.notifications||[];
   h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
   if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
@@ -5497,16 +5514,16 @@ function viewManagerMonitoring(){
   if ((data.openSos||[]).length) {
     h += `<h2 style="color:var(--red-dark)">🚨 SOS abertos (${data.openSos.length})</h2>`;
     data.openSos.forEach(a=>{
-      h += `<div class="card red"><h3>${esc(a.label || a.type || 'Emergência')} — ${esc(a.elderName || 'Idoso(a)')}</h3>
+      h += `<div class="card red" ${a.orderId?`onclick="A.openManagerOrderFrom('${esc(a.orderId)}')" style="cursor:pointer"`:''}><h3>${esc(a.label || a.type || 'Emergência')} — ${esc(a.elderName || 'Idoso(a)')}</h3>
       <div class="meta">Cuidador(a): <b>${esc(a.caregiverName || '—')}</b> · ${dt(a.createdAt)}</div>
-      ${a.description ? `<p>${esc(a.description)}</p>` : ''}</div>`;
+      ${a.description ? `<p>${esc(a.description)}</p>` : ''}${a.orderId?'<div class="meta"><b>Toque para ver o pedido ›</b></div>':''}</div>`;
     });
   }
   h += `<div class="monitor-stats">
     <div><b>${c.online||0}</b><span>online</span></div>
     <div><b>${c.onWay||0}</b><span>a caminho</span></div>
     <div><b>${c.inShift||0}</b><span>em plantão</span></div>
-    <div><b>${c.waitingOrders||0}</b><span>aguardando</span></div>
+    <div onclick="A.managerOrdersTab('all','aguardando')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${c.waitingOrders||0}</b><span>aguardando · toque para ver</span></div>
     <div class="${c.withoutGps?'warn':''}"><b>${c.withoutGps||0}</b><span>sem GPS atual</span></div>
     <div class="${c.openSos?'danger':''}"><b>${c.openSos||0}</b><span>SOS</span></div>
   </div>`;
@@ -5545,6 +5562,7 @@ function viewManagerMonitoring(){
         ${loc ? `<button class="btn btn-blue btn-sm" onclick="A.selectMonitorCaregiver('${cg.id}')">Ver no mapa</button>
         <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lng}#map=16/${loc.lat}/${loc.lng}">Abrir mapa maior</a>` : ''}
         ${cg.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(String(cg.phone).replace(/[^0-9+]/g,''))}">Ligar</a>` : ''}
+        ${order?`<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(order.id)}')">🧾 Ver o pedido</button>`:''}
         <button class="btn btn-ghost btn-sm" onclick="A.goTab('people')">Ver documentos</button>
       </div>
     </div>`;
@@ -5557,7 +5575,7 @@ function viewManagerMonitoring(){
       <span class="pill ${co.approvalStatus==='approved'?'green':'amber'}">${co.approvalStatus==='approved'?'aprovado':'aguardando aprovação'}</span>
       <span class="pill ${co.online?'green':'grey'}">${co.online?'online':'offline'}</span>
       <div class="kv"><span>Localização</span><b>${co.location?(co.locationFresh?'Atualizada '+ageText(co.location.at):'Atrasada · '+ageText(co.location.at)):(co.online?'Sem GPS atual':'Offline')}</b></div>
-      ${co.activeDelivery?`<div class="kv"><span>Corrida</span><b>${esc(co.activeDelivery.status)} · ${esc(co.activeDelivery.pickupText||'')} → ${esc(co.activeDelivery.dropoffText||'')}</b></div>`:''}
+      ${co.activeDelivery?`<div class="kv"><span>Corrida</span><b>${esc(co.activeDelivery.status)} · ${esc(co.activeDelivery.pickupText||'')} → ${esc(co.activeDelivery.dropoffText||'')}</b></div><button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(co.activeDelivery.id)}')">🧾 Ver o pedido</button>`:''}
       ${co.location?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${co.location.lat}&mlon=${co.location.lng}#map=16/${co.location.lat}/${co.location.lng}">Ver no mapa</a>`:''}
       </div>`;
     });
@@ -5594,16 +5612,16 @@ function viewManagerMonitoring(){
         Família e cuidador são avisados com o motivo. Nada é apagado do histórico.</p>
         <button class="btn btn-red" onclick="A.managerCancelShift('${o.id}')">Confirmar cancelamento do plantão</button>
         <button class="btn btn-ghost" onclick="A.cancelShiftId=null;A.cancelShiftFields={};render()">Voltar</button>
-      </div>` : `<button class="btn btn-red btn-sm" onclick="A.cancelShiftId='${o.id}';A.cancelShiftFields={choice:'refund'};render()">Cancelar plantão</button>`}
+      </div>` : `<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(o.id)}')">🧾 Ver o pedido</button> <button class="btn btn-red btn-sm" onclick="A.cancelShiftId='${o.id}';A.cancelShiftFields={choice:'refund'};render()">Cancelar plantão</button>`}
       </div>`;
     });
   }
   if ((data.waitingOrders||[]).length) {
     h += `<h2>Pedidos aguardando (${data.waitingOrders.length})</h2>`;
     data.waitingOrders.forEach(o=>{
-      h += `<div class="card"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
+      h += `<div class="card" onclick="A.openManagerOrderFrom('${esc(o.id)}')" style="cursor:pointer"><h3>${placeLabel(o.place)} · ${o.duration}h ${statusPill(o.status)}</h3>
       <div class="meta">👵 ${esc(o.elderName||'Idoso(a)')} · 📍 ${esc(o.addressText||'—')}</div>
-      <div class="meta">Família: <b>${esc(o.familyName||'—')}</b> · Pedido ${ageText(o.createdAt)} · ${BRL(o.total)}</div>
+      <div class="meta">Família: <b>${esc(o.familyName||'—')}</b> · Pedido ${ageText(o.createdAt)} · ${BRL(o.total)} · <b>Toque para ver o pedido ›</b></div>
       <div class="meta">${esc(orderPaymentNote(o))}${o.refundChoice==='pending'?' · aguardando família escolher estorno/crédito':''}</div>
       <div class="meta small">Diagnóstico cobrança: ${esc(o.paymentMethod==='pix'?'Pix':'Cartão')}${o.asaasBillingType?' · '+esc(o.asaasBillingType):''} · status Asaas <b>${esc(o.asaasStatus||'—')}</b>${o.chargeIdTail?' · cobrança …'+esc(o.chargeIdTail):' · sem cobrança'}${o.lastCheckedAt?' · última conferência '+hm(o.lastCheckedAt):''}${o.lastWebhookEvent?' · webhook '+esc(o.lastWebhookEvent)+(o.lastWebhookAt?' '+hm(o.lastWebhookAt):''):' · sem webhook registrado'}${o.checkError?' · <span class="err">erro consulta: '+esc(o.checkError)+'</span>':''}</div></div>`;
     });
@@ -6689,6 +6707,19 @@ function verificationPillsHtml(u){
   return pills.length?'<div class="person-status">'+pills.join(' ')+'</div>':'';
 }
 function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }
+function managerRemovePhotoButton(u){
+  if (!u || u.role==='pharmacy' || u.role==='manager' || !u.photo) return '';
+  return `<button type="button" class="btn btn-red btn-sm" onclick="A.removeManagerPhoto('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🗑️ Eliminar foto (desenho)</button>`;
+}
+A.removeManagerPhoto = async function(userId, name){
+  if (!confirm('Eliminar a foto de ' + (name||'esta pessoa') + '?\n\nUse quando a foto for desenho/avatar, não o rosto real. A foto some do cadastro, a pessoa sai do online e só volta a ficar online depois de tirar a foto do rosto ao vivo, pela câmera. Ela recebe o aviso vermelho no app.')) return;
+  try {
+    const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/remove-photo',{});
+    A.msg = r.note || 'Foto eliminada.'; A.err='';
+    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+};
 function managerNotifyPhotoButton(u){
   if (!u || u.role==='pharmacy' || u.role==='manager') return '';
   if (u.photo && !u.photoSuspect && !u.needsFacePhoto) return '';
@@ -6801,7 +6832,7 @@ function viewManagerPeople(){
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
     </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerRemovePhotoButton(u)}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${managerEditPersonHtml(u)}</div>`;
@@ -6821,7 +6852,7 @@ function viewManagerPeople(){
     <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}</div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerRemovePhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -6851,7 +6882,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'&&hasBg&&!blocked?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
-    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerRemovePhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
@@ -6867,7 +6898,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar loja/farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
-    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerRemovePhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('family');
@@ -6879,7 +6910,7 @@ function viewManagerPeople(){
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div></div></div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('RG/CNH', (managerDocumentOf(u,'rg-cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','rg-cnh')`, 'sem documento')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerRemovePhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
