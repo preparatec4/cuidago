@@ -59,6 +59,31 @@ const ASAAS_BASE = (process.env.ASAAS_BASE_URL || (ASAAS_SANDBOX
   ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3')).replace(/\/$/, '');
 const ASAAS_WEBHOOK_TOKEN = String(process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
 const pagamentoReal = () => !!ASAAS_API_KEY;
+
+// Entrar com Google (Bruno 2026-12-22): gratuito, para TODOS os papéis
+// (família, cuidador, faxineiro, motorista/motoqueiro, loja). Facilita
+// login/senha, mas NÃO pula documento obrigatório nem aprovação de loja:
+// quem ainda não tem conta completa o cadastro do papel dela (foto do
+// rosto ao vivo, certificado/atestado/CNH/CNPJ) com nome/e-mail do Google
+// já preenchidos. Só liga com a credencial OAuth gratuita do Bruno no
+// Google Cloud guardada no Render (GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET);
+// sem ela, nada é prometido e as outras portas seguem funcionando.
+const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+const GOOGLE_CLIENT_SECRET = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+const googleLoginEnabled = () => !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET);
+const googleStates = new Map(); // state -> {role, expiresAt}
+const googleExchangeCodes = new Map(); // code -> {kind:'login',token,userId,expiresAt} | {kind:'signup',email,name,sub,role,expiresAt}
+function googleRedirectUri(req) {
+  const base = String(process.env.PUBLIC_URL || '').replace(/\/$/, '');
+  if (base) return base + '/api/auth/google/callback';
+  const host = String(req.headers.host || 'cuidagoapp.com.br');
+  const proto = /^(localhost|127\.0\.0\.1)/.test(host) ? 'http' : 'https';
+  return proto + '://' + host + '/api/auth/google/callback';
+}
+function redirectTo(res, location) {
+  res.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
+  res.end();
+}
 const AMBIENTE_PRODUCAO = !!(process.env.DATABASE_URL || process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
 const pagamentoSimuladoPermitido = () => !pagamentoReal() && !AMBIENTE_PRODUCAO;
 
@@ -5195,7 +5220,7 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
@@ -5226,7 +5251,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin, securityQuestion, securityAnswer } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5332,6 +5357,19 @@ async function handleApi(req, res, pathname, body) {
       const secErr = setSecurityQuestion(user, securityQuestion, securityAnswer);
       if (secErr) return sendErr(res, 400, secErr);
     }
+    // Cadastro iniciado pelo Google: liga a conta ao Google pelo e-mail
+    // confirmado. Documentos obrigatórios do papel já foram conferidos
+    // acima — Google facilita login/senha, não pula documento/aprovação.
+    if (googleSignupCode) {
+      const grec = googleExchangeCodes.get(String(googleSignupCode));
+      if (!grec || grec.kind !== 'signup' || grec.expiresAt < Date.now()
+          || grec.email !== String(email).trim().toLowerCase()) {
+        return sendErr(res, 400, 'O acesso pelo Google venceu ou o e-mail mudou. Toque em "Entrar com Google" de novo para continuar o cadastro.');
+      }
+      user.googleSub = grec.sub || null;
+      user.emailVerifiedAt = Date.now();
+      googleExchangeCodes.delete(String(googleSignupCode));
+    }
     ensureUserExtras(user);
     // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
     // mesmo e-mail/documento nao criam duas contas (houve await de OCR).
@@ -5359,6 +5397,85 @@ async function handleApi(req, res, pathname, body) {
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
     await saveDb();
     return sendJson(res, 201, { token, user: sanitizeUser(user, true) });
+  }
+
+  if (method === 'GET' && pathname === '/api/auth/google/status') {
+    return sendJson(res, 200, { enabled: googleLoginEnabled() });
+  }
+
+  if (method === 'GET' && pathname === '/api/auth/google/start') {
+    if (!googleLoginEnabled()) return redirectTo(res, '/?google_erro=nao_configurado');
+    const q = new URL(req.url, 'http://localhost').searchParams;
+    const role = ['family','caregiver','cleaner','transport','pharmacy'].includes(q.get('role')) ? q.get('role') : 'family';
+    const state = crypto.randomBytes(24).toString('hex');
+    for (const [k, v] of googleStates) if (v.expiresAt < Date.now()) googleStates.delete(k);
+    googleStates.set(state, { role, expiresAt: Date.now() + 10 * 60 * 1000 });
+    const params = new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID, redirect_uri: googleRedirectUri(req),
+      response_type: 'code', scope: 'openid email profile', state,
+      access_type: 'online', prompt: 'select_account',
+    });
+    return redirectTo(res, 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString());
+  }
+
+  if (method === 'GET' && pathname === '/api/auth/google/callback') {
+    const q = new URL(req.url, 'http://localhost').searchParams;
+    const stateRec = googleStates.get(String(q.get('state') || ''));
+    googleStates.delete(String(q.get('state') || ''));
+    if (!googleLoginEnabled() || !stateRec || stateRec.expiresAt < Date.now() || !q.get('code')) {
+      return redirectTo(res, '/?google_erro=falhou');
+    }
+    try {
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ code: q.get('code'), client_id: GOOGLE_CLIENT_ID,
+          client_secret: GOOGLE_CLIENT_SECRET, redirect_uri: googleRedirectUri(req),
+          grant_type: 'authorization_code' }).toString(),
+      });
+      const tokenData = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenData.access_token) return redirectTo(res, '/?google_erro=falhou');
+      const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: 'Bearer ' + tokenData.access_token },
+      });
+      const info = await infoRes.json().catch(() => ({}));
+      const gEmail = String(info.email || '').trim().toLowerCase();
+      if (!infoRes.ok || !gEmail || info.email_verified === false) return redirectTo(res, '/?google_erro=falhou');
+      for (const [k, v] of googleExchangeCodes) if (v.expiresAt < Date.now()) googleExchangeCodes.delete(k);
+      const exchangeCode = crypto.randomBytes(24).toString('hex');
+      const existing = findUserByEmail(gEmail);
+      if (existing && existing.role !== 'manager' && !existing.disabledAt) {
+        // Conta já existe: liga o Google a ela pelo e-mail e entra direto.
+        existing.googleSub = String(info.sub || existing.googleSub || '');
+        existing.emailVerifiedAt = existing.emailVerifiedAt || Date.now();
+        const token = newToken();
+        db.sessions.push({ token, userId: existing.id, createdAt: Date.now() });
+        await saveDb();
+        googleExchangeCodes.set(exchangeCode, { kind: 'login', token, userId: existing.id, expiresAt: Date.now() + 3 * 60 * 1000 });
+        return redirectTo(res, '/?google_code=' + exchangeCode);
+      }
+      if (existing) return redirectTo(res, '/?google_erro=falhou');
+      // Ainda não tem conta: completa o cadastro do papel dela com os
+      // documentos obrigatórios, nome/e-mail do Google já preenchidos.
+      googleExchangeCodes.set(exchangeCode, { kind: 'signup', email: gEmail,
+        name: String(info.name || '').slice(0, 160), sub: String(info.sub || ''),
+        role: stateRec.role, expiresAt: Date.now() + 30 * 60 * 1000 });
+      return redirectTo(res, '/?google_signup=' + exchangeCode);
+    } catch (e) { return redirectTo(res, '/?google_erro=falhou'); }
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/google/exchange') {
+    const { code } = body || {};
+    const rec = googleExchangeCodes.get(String(code || ''));
+    if (!rec || rec.expiresAt < Date.now()) return sendErr(res, 400, 'O acesso pelo Google venceu. Toque em "Entrar com Google" de novo.');
+    if (rec.kind === 'login') {
+      googleExchangeCodes.delete(String(code));
+      const u = findUserById(rec.userId);
+      if (!u) return sendErr(res, 400, 'Conta não encontrada. Entre com e-mail e senha.');
+      return sendJson(res, 200, { kind: 'login', token: rec.token, user: sanitizeUser(u, true) });
+    }
+    // signup: devolve nome/e-mail/role para preencher o cadastro; o código
+    // continua válido até o cadastro concluir (register consome).
+    return sendJson(res, 200, { kind: 'signup', email: rec.email, name: rec.name, role: rec.role });
   }
 
   if (method === 'POST' && pathname === '/api/auth/login') {

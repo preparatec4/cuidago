@@ -865,6 +865,37 @@ A.copyPushPassword = async function(){
   catch(e){ A.err='Não consegui copiar sozinho — anote o número grande aí em cima: '+r.value; }
   render();
 };
+/* Entrar com Google (Bruno 2026-12-22): para todos os papéis, gratuito.
+   Conta existente entra direto; conta nova completa o cadastro do papel
+   com os documentos obrigatórios, nome/e-mail já preenchidos. */
+function googleButtonHtml(label){
+  return `<button type="button" class="btn" style="background:#fff;color:#1f2937;border:2px solid #d1d5db;font-weight:700" onclick="A.googleLogin()"><span style="font-weight:900;color:#4285f4">G</span> ${esc(label||'Entrar com Google')}</button>`;
+}
+A.googleLogin = function(){
+  const role = ['family','caregiver','cleaner','transport','pharmacy'].includes(A.authRole) ? A.authRole : 'family';
+  location.href = '/api/auth/google/start?role=' + encodeURIComponent(role);
+};
+async function handleGoogleReturn(){
+  try {
+    const params = new URLSearchParams(location.search);
+    const gErr = params.get('google_erro'), gCode = params.get('google_code'), gSignup = params.get('google_signup');
+    if (!gErr && !gCode && !gSignup) return false;
+    history.replaceState(null,'',location.pathname);
+    if (gErr) {
+      A.err = gErr==='nao_configurado'
+        ? 'O "Entrar com Google" ainda está sendo ligado pela Prepara Téc. Por enquanto, entre com e-mail e senha — se esquecer a senha, toque em "Esqueci minha senha" e receba o código automático.'
+        : 'Não consegui entrar pelo Google agora. Tente de novo ou entre com e-mail e senha.';
+      render(); return true;
+    }
+    const data = await api('POST','/auth/google/exchange',{code:gCode||gSignup});
+    if (data.kind==='login') { await afterLogin(data); A.msg='✅ Você entrou com sua conta Google.'; render(); return true; }
+    A.googleSignup = { code:gSignup, email:data.email||'', name:data.name||'' };
+    if (data.role) A.authRole = data.role;
+    A.authMode = 'register';
+    A.msg = '✅ Conta Google confirmada! Complete seu cadastro abaixo — os documentos obrigatórios do seu papel continuam necessários.';
+    render(); return true;
+  } catch(e){ A.err = e.message || 'Não consegui entrar pelo Google agora.'; render(); return true; }
+}
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
   const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
@@ -908,10 +939,18 @@ function viewAuth(){
       <label>Senha</label><input name="password" type="password" required placeholder="••••••••" value="${esc(A.pushPassword&&A.pushPassword.kind==='senha'?A.pushPassword.value:'')}">
       <button class="btn btn-blue" type="submit">Entrar</button>
     </form>
+    ${googleButtonHtml('Entrar com Google')}
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
-    <button class="btn btn-ghost" onclick="A.setAuthMode('forgot')">Esqueci minha senha</button>`;
+    <button class="btn" style="background:#fef3c7;color:#92400e;border:2px solid #f59e0b;font-weight:800;font-size:17px" onclick="A.setAuthMode('forgot')">🔑 Esqueci minha senha</button>
+    <p class="small muted" style="text-align:center">Esqueceu a senha? Toque aí: você recebe um <b>código automático</b> no celular/e-mail e cria a senha nova na hora, igual Uber e 99.</p>`;
   } else if (mode === 'forgot') {
-    h += `<p class="muted">Informe seu e-mail. Enviamos um <b>código de 6 números para o alerta do seu celular e para o seu e-mail</b> — digite o código abaixo e crie sua senha nova na hora. O código vale 15 minutos. <b>Ou responda sua pergunta de segurança</b> e crie a senha nova sem código nenhum.</p>
+    h += `<div class="card" style="border:2px solid #f59e0b;background:#fffbeb">
+      <h3 style="margin-top:0">🔑 Esqueceu a senha? É rapidinho, igual Uber e 99:</h3>
+      <p class="small" style="margin:4px 0"><b>1.</b> Digite seu e-mail abaixo e toque em <b>Enviar código</b>.<br>
+      <b>2.</b> Você recebe um <b>código de 6 números automático</b> — no alerta do seu celular e no seu e-mail.<br>
+      <b>3.</b> Digite o código e crie sua senha nova. Pronto, já entra.</p>
+      <p class="small muted" style="margin:4px 0">O código vale 15 minutos. Ninguém fica sem acesso: se o código não chegar, responda sua pergunta de segurança aqui embaixo; se esquecer a resposta secreta, volte para o código.</p>
+    </div>
     <form onsubmit="return A.submitForgot(event)">
       <label>E-mail</label><input name="email" id="forgot-email" type="email" required value="${esc(A.pushPassword&&A.pushPassword.email||'')}">
       <button class="btn btn-blue" type="submit">Enviar código</button>
@@ -919,7 +958,7 @@ function viewAuth(){
     <div id="forgot-code"></div>
     <div class="card">
       <h3>🔑 Ou responda sua pergunta de segurança</h3>
-      <p class="small muted">A pergunta que você definiu no cadastro. Respondendo certo, você cria a senha nova na hora — sem código e sem depender de ninguém.</p>
+      <p class="small muted">A pergunta que você definiu no cadastro. Respondendo certo, você cria a senha nova na hora — sem código e sem depender de ninguém. <b>Esqueceu a resposta secreta?</b> Sem problema: use o código automático aqui em cima.</p>
       <div id="forgot-question-box">
         <button type="button" class="btn btn-green" onclick="A.loadSecurityQuestion()">Responder minha pergunta de segurança</button>
       </div>
@@ -931,9 +970,10 @@ function viewAuth(){
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login</button>`;
   } else {
-    h += `<form onsubmit="return A.submitRegister(event)" id="reg-form">
-      <label>Nome completo</label><input name="name" required placeholder="Seu nome completo">
-      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com">
+    h += `${A.googleSignup ? `<div class="ok">✅ <b>Conta Google confirmada:</b> ${esc(A.googleSignup.email)}. Complete o cadastro abaixo com os documentos obrigatórios do seu papel — depois você entra sempre clicando em "Entrar com Google".</div>` : googleButtonHtml('Cadastrar com Google')}
+    <form onsubmit="return A.submitRegister(event)" id="reg-form">
+      <label>Nome completo</label><input name="name" required placeholder="Seu nome completo" value="${esc((A.googleSignup&&A.googleSignup.name)||'')}">
+      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com" value="${esc((A.googleSignup&&A.googleSignup.email)||'')}">
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
       <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
       <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres">
@@ -1131,8 +1171,9 @@ A.submitRegister = async function(ev){
       body.docPhoto = await documentFileToDataURL(doc,'RG ou CNH');
     }
     body.origin = captureOrigin();
+    if (A.googleSignup && A.googleSignup.code) body.googleSignupCode = A.googleSignup.code;
     const data = await api('POST','/auth/register', body);
-    A.registrationSelfie = null;
+    A.registrationSelfie = null; A.googleSignup = null;
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
     if (A.authRole==='cleaner') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber faxinas.';
@@ -7038,6 +7079,7 @@ A.render = render; // exposed for debugging / automated checks
   }
   handleDeepLink();
   render();
+  handleGoogleReturn(); // retorno do "Entrar com Google", se houver
   registerSW(); // atualiza o cache da casca sem bloquear a abertura
   // 2) Confirmação no servidor em paralelo (nada em fila bloqueando a tela).
   const jobs = [];
