@@ -410,6 +410,11 @@ function clearUserState(){
   A.hospitalResults = []; A.addrSuggestions = []; A.hospitalGeo = null;
   A.orderForm = { service: 'caregiver', cleaningSize: 'small', cleaningArrival: '08:00', place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true };
 }
+A.openStores = async function(){ A.goTab('delivery');
+  try { await reloadDelivery(); } catch(e){}
+  if (A.tab==='delivery' && !isEditing()) render();
+  setTimeout(()=>{ const el=document.getElementById('lojas-parceiras'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); }, 120);
+};
 A.logout = function(){ const t=A.token; if(t) fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+t}}).catch(()=>{}); saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; clearUserState(); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ stopLiveSelfie('registration'); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
@@ -1880,12 +1885,14 @@ function viewDeliveryFamily(opts){
   <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>${prepaidNote()}`;
   if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   const pharmacies = (d.pharmacies||[]).filter(ph=>ph.status==='approved');
-  h += `<h2 id="lojas-parceiras">🏪 Lojas parceiras — farmácia, padaria e mercado</h2>`;
-  if (!pharmacies.length) h += `<div class="empty">Nenhuma loja parceira aprovada ainda.<br>Quando uma farmácia, padaria, mercado ou outra loja se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`;
+  h += `<h2 id="lojas-parceiras">🏪 Lojas parceiras — farmácia, supermercado e quem vende</h2>`;
+  if (!pharmacies.length) h += (d.pendingStores>0
+    ? `<div class="empty">🏪 <b>${d.pendingStores} loja(s) já se cadastraram</b> e estão aguardando aprovação da Gestora.<br>Assim que a Gestora aprovar e a loja cadastrar os produtos, ela aparece aqui para você pedir.</div>`
+    : `<div class="empty">Nenhuma loja parceira aprovada ainda.<br>Quando uma farmácia, supermercado ou outra loja se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`);
   pharmacies.forEach(ph=>{
     const products = (d.products||[]).filter(pr=>pr.pharmacyId===ph.id && pr.active);
     h += `<div class="card"><h3>${esc(ph.name)}</h3><p class="small muted">📍 ${esc(addrText(ph.address))}</p>`;
-    if (!products.length) h += `<p class="small muted">Sem produtos cadastrados ainda.</p>`;
+    if (!products.length) h += `<p class="small muted">✅ Loja aprovada — ainda está cadastrando os produtos e preços. Volte daqui a pouco para pedir.</p>`;
     products.forEach(pr=>{
       const qty = Math.max(0, Math.round(Number((A.pharmCart||{})[pr.id])||0));
       const avail = pr.stockAvailable!=null?pr.stockAvailable:pr.stock;
@@ -2938,6 +2945,7 @@ function viewFamilyHome(){
   <button class="btn btn-red btn-hero btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
   <button class="btn btn-blue btn-glow btn-glow-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
   <button class="btn btn-green btn-glow btn-glow-green" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Transporte, entrega ou buscar o idoso — preço antes de pagar</span></button>
+  <button class="btn btn-glow btn-glow-purple" style="padding:16px;font-size:18px" onclick="A.openStores()">🛒 Lojas de entrega<span class="btn-hero-sub">Farmácia, mercado, comida e muito mais — pediu, chegou</span></button>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
@@ -4990,6 +4998,7 @@ function viewManagerDashboard(){
     <button class="btn btn-red btn-sm" onclick="A.goTab('radar')">◎ Radar de famílias</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">✉ Mensagens</button>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
+    ${at.pharmaciesPending>0?`<div class="cert-banner" style="background:#fef3c7;border:2px solid #f59e0b"><b>🏪 ${at.pharmaciesPending} loja(s)/farmácia(s) aguardando sua aprovação.</b> Cliente só consegue pedir depois que você aprovar e a loja cadastrar produtos.<br><button type="button" class="btn btn-green btn-sm" onclick="A.managerQuickPeople('pharmacy','pending')">✅ Ver e aprovar lojas</button></div>`:''}
     <p class="small muted">Entregas aguardando: <b>${o.deliveriesWaiting||0}</b> · em andamento: <b>${o.deliveriesActive||0}</b> · lojinha aguardando: <b>${o.shopWaiting||0}</b> · suporte aberto: <b>${at.supportOpen||0}</b> · saques pendentes: <b>${at.withdrawalsPending||0}</b> · farmácias aguardando: <b>${at.pharmaciesPending||0}</b>.</p></div>`;
   const notes=d.notifications||[];
   h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
@@ -6260,7 +6269,7 @@ function viewManagerPeople(){
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
-  h += `<h2>💊 Empresas / farmácias parceiras (${pharmacyUsers.length})</h2>
+  h += `<h2>🏪 Lojas parceiras — farmácia, supermercado e quem vende (${pharmacyUsers.length})</h2>
   <p class="small muted">Aprove para a farmácia cadastrar produtos e vender. Comissão você define em Finanças.</p>`;
   if (!pharmacyUsers.length) h += `<div class="empty">Nenhuma farmácia cadastrada ainda.</div>`;
   pharmacyUsers.forEach(u=>{
@@ -6270,7 +6279,7 @@ function viewManagerPeople(){
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('CNPJ/alvará', (managerDocumentOf(u,'cnpj')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','cnpj')`, 'sem CNPJ')}</div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
+    ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar loja/farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
     ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;

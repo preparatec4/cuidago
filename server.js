@@ -7193,6 +7193,7 @@ async function handleApi(req, res, pathname, body) {
       examples: u.role === 'manager' ? deliveryExamples() : deliveryExamples().map(e=>({km:e.km,minutes:e.minutes,price:e.price})), carExamples: u.role === 'manager' ? deliveryExamples('car') : deliveryExamples('car').map(e=>({km:e.km,minutes:e.minutes,price:e.price})),
       note: 'Encomenda e cuidador podem ir de moto. Idoso só de CARRO, nunca de moto. Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.',
       pharmacies: pharmacies.sort((a,b)=>b.createdAt-a.createdAt).map(ph => pharmacyView(ph, u)),
+      pendingStores: (db.pharmacies || []).filter(ph => !ph.deletedAt && ph.status === 'pending').length,
       products: products.sort((a,b)=>b.createdAt-a.createdAt).map(pr => pharmacyProductView(pr, u)),
       myPharmacy: u.role === 'pharmacy' ? pharmacyView(pharmacyOf(u), u) : null,
       approvalStatus: u.approvalStatus || 'approved',
