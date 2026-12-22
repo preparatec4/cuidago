@@ -16,7 +16,8 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {} },
+  mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messageTitle: '', messageBody: '',
@@ -381,7 +382,7 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}</button>`).join('');
 }
@@ -389,6 +390,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (tab==='account') ensureFullProfile();
   if (tab==='monitoring') A.refreshMonitoring(true);
   if (A.user && A.user.role==='manager' && tab==='dashboard') A.refreshManagerDashboard(true);
+  if (A.user && A.user.role==='manager' && tab==='orders') A.refreshManagerOrders(true);
   if (A.user && A.user.role==='manager' && tab==='finances') reloadFinances().then(()=>{ if (A.tab==='finances' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='people') api('GET','/manager/people').then(v=>{ A.manager.people=v; if (A.tab==='people' && !isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='alerts') api('GET','/manager/alerts').then(v=>{ A.manager.alerts=v.alerts||v||[]; A.manager.broadcastCounts=v.counts||{}; A.manager.messagePeople=v.people||[]; if (A.tab==='alerts' && !isEditing()) render(); }).catch(()=>{});
@@ -1227,6 +1229,12 @@ async function pollOnce(){
         A.manager.dashboard = dash; A.manager.notifications = notes;
         if (!isEditing() && A.screen==='app' && A.tab==='dashboard') render(true);
       } catch(e){}
+      if (A.screen==='app' && A.tab==='orders' && !isEditing()) {
+        try { const ao = await api('GET','/manager/all-orders');
+          const sig = JSON.stringify((ao.orders||[]).map(o=>[o.id,o.status,o.professionalName||'']));
+          if (sig !== A.mgrOrdersSignature) { A.mgrOrdersSignature = sig; A.manager.allOrders = ao; render(true); }
+        } catch(e){}
+      }
       const monitoring = await api('GET','/manager/monitoring');
       const signature = monitoringSignature(monitoring);
       A.manager.monitoring = monitoring;
@@ -4763,6 +4771,7 @@ A.sendChat = async function(ev){
 /* ---------- manager views ---------- */
 function viewManager(){
   if (A.tab==='dashboard' || A.tab==='home') return viewManagerDashboard();
+  if (A.tab==='orders') return viewManagerOrders();
   if (A.tab==='monitoring') return viewManagerMonitoring();
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
@@ -4807,6 +4816,56 @@ function managerRoleLabel(u){
   if(vt.includes('moto')&&vt.includes('car'))return'🚗🛵 Motorista/motoqueiro';
   if(vt.includes('car')||u.role==='driver')return'🚗 Motorista'; return'🛵 Motoqueiro';
 }
+// Aba Pedidos da Gestora (Bruno 2026-12-22): moto, carro, cuidador, faxina,
+// farmácia e lojinha num lugar só, com filtro e detalhe ao tocar.
+A.refreshManagerOrders = async function(renderAfter){
+  try { const v = await api('GET','/manager/all-orders'); A.manager.allOrders = v;
+    A.mgrOrdersSignature = JSON.stringify((v.orders||[]).map(o=>[o.id,o.status,o.professionalName||'']));
+    if (renderAfter && A.tab==='orders' && !isEditing()) render();
+  } catch(e){ if (renderAfter) { A.err = e.message; render(); } }
+};
+A.setMgrOrderCat = function(c){ A.mgrOrderCat = c; render(); };
+A.setMgrOrderStatus = function(st){ A.mgrOrderStatus = st; render(); };
+A.openManagerOrder = function(id){ A.openManagerOrderId = id || ''; render(); };
+A.closeManagerOrder = function(){ A.openManagerOrderId = ''; render(); };
+function mgrOrderPill(o){
+  const map = { aguardando_pagamento:'red', aguardando:'amber', aceito:'blue', em_andamento:'green', concluido:'green', cancelado:'red' };
+  return `<span class="pill ${map[o.statusGroup]||'grey'}">${esc(o.statusLabel)}</span>`;
+}
+function viewManagerOrders(){
+  const data = A.manager.allOrders;
+  let h = `<h1>🧾 Pedidos</h1>${banner()}`;
+  if (!data) return h + `<div class="empty">Carregando todos os pedidos — cuidador, faxina, moto, carro, farmácia e lojinha…</div><button class="btn btn-blue" onclick="A.refreshManagerOrders(true)">Atualizar agora</button>`;
+  const all = data.orders || [], counts = data.counts || { byCategory:{}, byStatus:{} };
+  const cats = [['all','📋 Todos'],['cuidador','🧑‍⚕️ Cuidador'],['faxina','🧹 Faxina'],['moto','🛵 Moto'],['carro','🚗 Carro'],['farmacia','💊 Farmácia'],['lojinha','🛒 Lojinha']];
+  const stats = [['all','Todos'],['aguardando_pagamento','💳 Aguard. pagamento'],['aguardando','⏳ Aguardando'],['aceito','✅ Aceito'],['em_andamento','▶️ Em andamento'],['concluido','✔️ Concluído'],['cancelado','✖️ Cancelado']];
+  h += `<p class="muted small">Tudo que as pessoas pediram, do mais novo para o mais antigo. Toque num pedido para ver o detalhe. Atualizado ${ageText(data.generatedAt)}.</p>`;
+  h += `<div class="radar-chips">${cats.map(([id,label])=>`<button class="radar-chip ${A.mgrOrderCat===id?'sel':''}" onclick="A.setMgrOrderCat('${id}')">${label} (${id==='all'?(counts.total||0):(counts.byCategory[id]||0)})</button>`).join('')}</div>`;
+  h += `<div class="radar-chips">${stats.map(([id,label])=>`<button class="radar-chip ${A.mgrOrderStatus===id?'sel':''}" onclick="A.setMgrOrderStatus('${id}')">${label} (${id==='all'?(counts.total||0):(counts.byStatus[id]||0)})</button>`).join('')}</div>`;
+  const list = all.filter(o => (A.mgrOrderCat==='all' || o.category===A.mgrOrderCat) && (A.mgrOrderStatus==='all' || o.statusGroup===A.mgrOrderStatus));
+  h += list.length ? list.map(o=>`<div class="card" onclick="A.openManagerOrder('${esc(o.id)}')" style="cursor:pointer">
+    <div class="kv"><span><b>${esc(o.categoryLabel)}</b> · ${esc(o.title)}</span><b>${BRL(o.total)}</b></div>
+    <div class="meta">👤 ${esc(o.familyName || '—')} · 🕐 ${dt(o.createdAt)}</div>
+    <div class="meta">${o.professionalName ? '✅ ' + esc(o.professionalLabel) + ': <b>' + esc(o.professionalName) + '</b>' : '⏳ Nenhum profissional ainda'}</div>
+    <div style="margin-top:6px">${mgrOrderPill(o)} <b>Toque para ver o detalhe ›</b></div>
+  </div>`).join('')
+    : `<div class="empty">Nenhum pedido neste filtro ainda. Quando alguém pedir cuidador, faxina, moto, carro, farmácia ou lojinha, aparece aqui na hora.</div>`;
+  const open = all.find(o => o.id === A.openManagerOrderId);
+  if (open) {
+    h += `<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Detalhe do pedido" onclick="if(event.target===this)A.closeManagerOrder()"><div class="install-panel">
+      <h2 style="margin-top:0">${esc(open.categoryLabel)} — ${esc(open.title)}</h2>
+      <div class="kv"><span>Situação</span><b>${esc(open.statusLabel)}</b></div>
+      <div class="kv"><span>Quem pediu</span><b>${esc(open.familyName || '—')}</b></div>
+      <div class="kv"><span>${esc(open.professionalLabel)}</span><b>${esc(open.professionalName || 'ninguém ainda')}</b></div>
+      <div class="kv"><span>Pedido feito em</span><b>${dt(open.createdAt)}</b></div>
+      <div class="kv"><span>Valor</span><b>${BRL(open.total)}</b></div>
+      ${(open.detail||[]).map(d=>`<div class="kv"><span>${esc(d[0])}</span><b>${esc(d[1])}</b></div>`).join('')}
+      <button class="btn btn-ghost" onclick="A.closeManagerOrder()">Fechar</button>
+    </div></div>`;
+  }
+  return h;
+}
+
 function viewManagerDashboard(){
   const d=A.manager.dashboard;
   let h=`<h1>▦ Painel da Gestora</h1>${banner()}`;

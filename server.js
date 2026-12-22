@@ -174,6 +174,118 @@ function notifyManagerRegistration(user, source) {
     return note;
   } catch (e) { return null; }
 }
+
+// Aba Pedidos da Gestora (Bruno 2026-12-22): todos os pedidos num lugar só —
+// cuidador, faxina, moto, carro, farmácia e lojinha — para bater o olho e
+// entender o que pediram. Antes, plantão/faxina só apareciam como número no
+// Painel/Mapa e entrega/lojinha ficavam enterrados em Finanças.
+const MANAGER_ORDER_STATUS = {
+  awaiting_payment:['aguardando_pagamento','Aguardando pagamento'],
+  pending:['aguardando','Pago · buscando profissional'],
+  no_caregiver:['aguardando','Sem profissional ainda'],
+  paid_waiting_pharmacy:['aguardando','Pago · farmácia separando'],
+  waiting_courier:['aguardando','Aguardando motoqueiro/motorista'],
+  scheduled_paid:['aguardando','Pago e agendado'],
+  paid:['aguardando','Pago · a separar'],
+  preparing:['aguardando','Separando'],
+  ready_pickup:['aguardando','Pronto para retirar'],
+  accepted:['aceito','Profissional confirmou'],
+  courier_accepted:['aceito','Motoqueiro/motorista a caminho da coleta'],
+  arrived:['em_andamento','Chegou ao local'],
+  in_progress:['em_andamento','Em andamento'],
+  collected:['em_andamento','Coletado · a caminho'],
+  out_for_delivery:['em_andamento','Saiu para entrega'],
+  waiting_destination:['em_andamento','Aguardando no destino'],
+  returning:['em_andamento','Voltando'],
+  completed:['concluido','Concluído'],
+  delivered:['concluido','Entregue'],
+  cancelled:['cancelado','Cancelado'],
+  expired_unpaid:['cancelado','Expirado sem pagamento'],
+};
+function managerOrderStatus(o) {
+  const m = MANAGER_ORDER_STATUS[o.status] || ['aguardando', o.status || '—'];
+  return { group: m[0], label: m[1] };
+}
+function managerAddrText(a) {
+  if (!a) return '';
+  return [a.street, a.number, a.neighborhood, a.city].filter(Boolean).join(', ');
+}
+function managerAllOrdersData() {
+  const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
+  const payLabel = o => !o.payment ? 'sem cobrança gerada'
+    : o.payment.status === 'paid' ? 'pago' + (o.payment.paidAt ? ' em ' + new Date(o.payment.paidAt).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo' }) : '')
+    : o.payment.status === 'pending' ? 'aguardando pagamento' : String(o.payment.status || '');
+  const out = [];
+  for (const o of (db.orders || [])) {
+    const cleaning = isCleaningOrder(o);
+    const st = managerOrderStatus(o);
+    const detail = [
+      ['O que pediu', cleaning ? 'Faxina · ' + (CLEANING_SIZES[o.cleaningSize] || 'casa') : 'Plantão de cuidador(a) · ' + durationLabel(o) + (o.place === 'hospital' ? ' · hospital' : ' · em casa')],
+      ['Dia do serviço', [o.date ? o.date.split('-').reverse().join('/') : '', o.windowLabel || '', o.arrivalTime ? 'chegada ' + o.arrivalTime : ''].filter(Boolean).join(' · ')],
+      ['Onde', managerAddrText(o.address) || (o.hospital && o.hospital.name) || ''],
+      ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
+    ];
+    if (o.observation) detail.push(['Observação da família', o.observation]);
+    if (o.elder && (o.elder.name || o.elder.age)) detail.push(['Idoso(a)', [o.elder.name, o.elder.age ? o.elder.age + ' anos' : ''].filter(Boolean).join(' · ')]);
+    out.push({ id:o.id, source:'plantao', category: cleaning ? 'faxina' : 'cuidador',
+      categoryLabel: cleaning ? '🧹 Faxina' : '🧑‍⚕️ Cuidador',
+      title: cleaning ? 'Faxina ' + (CLEANING_SIZES[o.cleaningSize] || '') : 'Plantão ' + durationLabel(o),
+      familyName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
+      professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
+      status:o.status, statusGroup:st.group, statusLabel:st.label,
+      total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
+  }
+  for (const o of (db.deliveryOrders || [])) {
+    if (o.kind === 'shop') continue; // entrega da lojinha já aparece como pedido da lojinha
+    const car = o.vehicleType === 'car';
+    const category = o.kind === 'pharmacy' ? 'farmacia' : car ? 'carro' : 'moto';
+    const kindLabel = { pharmacy:'💊 Farmácia', elderly_ride:'🚗 Carro com idoso', person_ride: car ? '🚗 Corrida de carro' : '🛵 Corrida de moto',
+      caregiver_ride: car ? '🚗 Transporte do cuidador (carro)' : '🛵 Transporte do cuidador (moto)', errand: car ? '🚗 Busca/entrega de carro' : '🛵 Busca/entrega de moto' }[o.kind] || (car ? '🚗 Carro' : '🛵 Moto');
+    const st = managerOrderStatus(o);
+    const items = (o.items || []).map(it => (it.quantity || 1) + 'x ' + (it.name || '')).filter(Boolean).join(', ');
+    const ph = o.pharmacyId ? (db.pharmacies || []).find(x => x.id === o.pharmacyId) : null;
+    const detail = [
+      ['O que pediu', kindLabel + (o.roundTrip ? ' · ida + espera + volta' : '')],
+      ['Itens', items],
+      ['Coleta', managerAddrText(o.pickupAddress)],
+      ['Entrega/destino', managerAddrText(o.dropoffAddress)],
+      ['Farmácia', ph ? ph.name : ''],
+      ['Descrição', o.description || ''],
+      ['Observação', o.note || ''],
+      ['Agendado para', o.scheduledAt ? new Date(o.scheduledAt).toLocaleString('pt-BR', { timeZone:'America/Sao_Paulo' }) : ''],
+      ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
+    ];
+    out.push({ id:o.id, source:'entrega', category, categoryLabel:kindLabel,
+      title: kindLabel.replace(/^\S+\s/, '') + (items ? ' · ' + items.slice(0, 60) : ''),
+      familyName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
+      professionalLabel: car ? 'Motorista' : 'Motoqueiro',
+      status:o.status, statusGroup:st.group, statusLabel:st.label,
+      total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
+  }
+  for (const o of (db.shopOrders || [])) {
+    const st = managerOrderStatus(o);
+    const items = (o.items || []).map(it => (it.quantity || 1) + 'x ' + (it.name || '')).join(', ');
+    const detail = [
+      ['O que pediu', 'Compra na lojinha Prepara Téc'],
+      ['Itens', items],
+      ['Como recebe', o.fulfillment === 'delivery' ? 'Entrega ' + (o.deliveryVehicle === 'car' ? 'de carro' : 'de moto') : 'Buscar na loja'],
+      ['Entrega', managerAddrText(o.address || o.dropoffAddress)],
+      ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
+    ];
+    out.push({ id:o.id, source:'lojinha', category:'lojinha', categoryLabel:'🛒 Lojinha',
+      title: 'Lojinha · ' + items.slice(0, 60),
+      familyName: nameOf(o.userId), professionalName: null, professionalLabel:'Entrega',
+      status:o.status, statusGroup:st.group, statusLabel:st.label,
+      total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
+  }
+  out.sort((a, b) => b.createdAt - a.createdAt);
+  const counts = { total: out.length, byCategory:{}, byStatus:{} };
+  for (const o of out) {
+    counts.byCategory[o.category] = (counts.byCategory[o.category] || 0) + 1;
+    counts.byStatus[o.statusGroup] = (counts.byStatus[o.statusGroup] || 0) + 1;
+  }
+  return { generatedAt: Date.now(), counts, orders: out.slice(0, 300) };
+}
 function managerDashboardData() {
   const now = Date.now();
   const dayMs = 86400000;
@@ -9105,6 +9217,15 @@ async function handleApi(req, res, pathname, body) {
     } else return sendErr(res, 400, 'decisão inválida (ok ou renewal)');
     await saveDb();
     return sendJson(res, 200, sanitizeUser(target, true));
+  }
+  if (method === 'GET' && pathname === '/api/manager/all-orders') {
+    const u = needRole(['manager']); if (!u) return;
+    await refreshLatePayments(db.orders);
+    let changed = expireOrders();
+    if (expireDeliveryOrders()) changed = true;
+    if (expireShopOrders()) changed = true;
+    if (changed) await saveDb();
+    return sendJson(res, 200, managerAllOrdersData());
   }
   if (method === 'GET' && pathname === '/api/manager/orders') {
     const u = needRole(['manager']); if (!u) return;
