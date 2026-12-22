@@ -846,8 +846,8 @@ A.submitChangePassword = async function(ev){
 
 function pushPasswordBannerHtml(){
   const r=A.pushPassword; if(!r||A.user) return '';
-  return `<div class="card" style="border:3px solid #16a34a;background:#f0fdf4;text-align:center">
-    <h3 style="margin:0">🔑 ${r.kind==='senha'?'Essa é sua nova senha':'Seu código'} do CuidaGo</h3>
+  return `<div class="card" style="border:3px solid #dc2626;background:#fee2e2;text-align:center">
+    <h3 class="blink-slow" style="margin:0;color:#b91c1c">🔑 ${r.kind==='senha'?'Essa é sua nova senha':'Seu código'} do CuidaGo</h3>
     <p style="font-size:38px;font-weight:800;letter-spacing:5px;margin:10px 0">${esc(r.value)}</p>
     <button type="button" class="btn btn-green" onclick="A.copyPushPassword()">📋 Copiar ${r.kind==='senha'?'a senha':'o código'}</button>
     <p class="small muted">${r.kind==='senha'?'O campo de senha abaixo já está preenchido: confira seu e-mail e toque em Entrar. Ao entrar, o app pede para criar sua senha definitiva.':'O código abaixo já está preenchido: crie sua senha nova e toque em Redefinir senha.'}</p>
@@ -5124,9 +5124,11 @@ function applyPasswordPendencies(v){
 function passwordRelayPanelHtml(){
   const r=A.passwordRelay; if(!r) return '';
   const first=String(r.name||'a pessoa').trim().split(/\s+/)[0];
+  const channelsHtml=(r.channels||[]).map(c=>`<p class="small" style="margin:4px 0">${c.sent?'✅':'⚠️'} <b>${esc(c.label)}:</b> ${esc(c.detail||'')}</p>`).join('');
   return `<div class="card" style="border:3px solid #16a34a">
-    <h3 style="margin-top:0">📲 Repassar a senha para ${esc(first)} agora</h3>
-    <p class="small">A notificação <b>não chegou</b> no celular dela. A senha provisória é:</p>
+    <h3 style="margin-top:0">📲 Um clique disparou a senha para ${esc(first)}</h3>
+    ${channelsHtml}
+    <p class="small">A senha provisória é:</p>
     <p style="font-size:34px;font-weight:800;letter-spacing:4px;text-align:center;margin:8px 0">${esc(r.provisional)}</p>
     <p class="small muted">Vale 48 horas, uso único. Ela entra com o e-mail ${esc(r.email||'')} e essa senha, e o app obriga criar a senha nova na hora. Confira a identidade antes de passar.</p>
     ${r.whatsappUrl
@@ -5142,7 +5144,7 @@ function passwordRelayPanelHtml(){
     ${r.called?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('ligacao')">✅ Já liguei e falei — marcar resolvido</button>`:''}
     <button type="button" class="btn btn-blue" onclick="A.relayCopy()">📋 Copiar mensagem pronta</button>
     ${r.copied?`<button type="button" class="btn btn-green" onclick="A.relayConfirm('copiar')">✅ Já colei e enviei — marcar resolvido</button>`:''}
-    <button type="button" class="btn btn-ghost btn-sm" onclick="A.passwordRelay=null;render()">Fechar (a pendência continua na lista)</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="A.passwordRelay=null;render()">${r.resolved?'Fechar (já resolvido — contador diminuiu)':'Fechar sem repassar (a pendência continua na lista)'}</button>
   </div>`;
 }
 A.relayWhatsApp = async function(){
@@ -5199,7 +5201,7 @@ function viewManagerPasswords(){
     <div class="meta">${managerRoleLabel(u)}${u.city?' · '+esc(u.city):''} · pediu ${dt(u.requestedAt)}</div>
     <div class="meta">✉️ ${esc(u.email||'—')}${u.phone?' · 📱 '+esc(u.phone):''}</div>
     <p class="small">${esc(u.reasonLabel||'')}</p>
-    <button type="button" class="btn btn-blue" onclick="A.sendProvisional('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória para ${esc(String(u.name||'').trim().split(/\s+/)[0]||'ela')}</button>
+    <button type="button" class="btn btn-blue" onclick="A.sendProvisional('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha — 1 clique dispara tudo para ${esc(String(u.name||'').trim().split(/\s+/)[0]||'ela')}</button>
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.talkToPerson('${esc(u.userId)}','${esc(String(u.name||'').replace(/'/g,''))}')">💬 Falar com ela</button>
   </div>`).join('')
     :`<div class="empty">✅ Ninguém aguardando envio. O automático está dando conta: código e provisória chegam direto no celular de quem pede.</div>`;
@@ -6403,7 +6405,7 @@ function managerProvisionalButton(u){
   return `<button type="button" class="btn btn-blue btn-sm" onclick="A.sendProvisional('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória</button>${pill}`;
 }
 A.sendProvisional = async function(userId, name){
-  if (!confirm('Enviar senha provisória para ' + (name||'esta pessoa') + '?\n\nO sistema gera a senha e manda direto para o celular dela como notificação. Ela entra com essa senha e o app obriga criar a senha nova na hora. Vale 48 horas, uso único. A senha atual dela para de funcionar.')) return;
+  if (!confirm('Enviar senha para ' + (name||'esta pessoa') + ' com UM clique?\n\nDispara de uma vez: alerta na tela do celular dela + e-mail automático (se ligado) + aviso no app. O WhatsApp abre pronto no painel para você tocar, porque automático no WhatsApp exige API oficial paga da Meta. Ela entra e o app obriga criar a senha nova na hora. Vale 48 horas, uso único. A senha atual dela para de funcionar.')) return;
   try {
     const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/send-provisional',{});
     A.msg = r.note || ('Senha provisória enviada para ' + (name||'a pessoa') + '.');
@@ -6411,6 +6413,7 @@ A.sendProvisional = async function(userId, name){
     // Push falhou: abre o painel de repasse (WhatsApp/copiar). A pendência
     // só sai da lista e o contador só cai após confirmar o repasse.
     A.passwordRelay = r.relay || null;
+    if (A.passwordRelay) { A.passwordRelay.channels = r.channels || []; A.passwordRelay.resolved = !!(r.pushSent || r.emailSent); }
     if (r.passwordPendencies) applyPasswordPendencies(r.passwordPendencies);
     try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
     if (A.tab==='passwords') await A.refreshPasswordPendencies(false);

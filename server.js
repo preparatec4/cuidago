@@ -9362,25 +9362,46 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       tag: 'provisoria-' + target.id, url: '/?senha=' + provisional + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
     }, { urgency: 'high', ttl: 172800 });
     const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
-    const emailAuto = push.sent ? { sent: 0 } : await sendEmailAutomatic(target.email, 'Sua nova senha do CuidaGo',
+    // UM CLIQUE dispara tudo que o sistema consegue sozinho (Bruno
+    // 2026-12-22): alerta/push no celular dela + e-mail automático (se a
+    // conta gratuita Resend estiver configurada) + caixa de mensagens do
+    // app (acima). WhatsApp automático NÃO existe sem API oficial da Meta
+    // (número dedicado, template aprovado, custo por mensagem) — o botão
+    // do painel abre o WhatsApp do Bruno com a mensagem pronta, um toque.
+    const emailAuto = await sendEmailAutomatic(target.email, 'Sua nova senha do CuidaGo',
       'Olá, ' + first + '! Aqui é a Prepara Téc, do CuidaGo. Sua senha provisória é: ' + provisional + '. Entre em https://cuidagoapp.com.br com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.');
+    const relay = provisionalRelay(target, provisional);
+    const channels = [
+      { key: 'push', label: '🔔 Alerta na tela do celular dela', sent: !!push.sent,
+        detail: push.sent ? 'Chegou como notificação com a senha, vibrando e ficando na tela.'
+          : 'Não chegou: ela não tem notificações ativas/aparelho inscrito. Sem permissão ou no silencioso, app de link não fura — nem o SOS fura.' },
+      { key: 'email', label: '📧 E-mail automático', sent: !!emailAuto.sent,
+        detail: emailAuto.sent ? 'Enviado para ' + (target.email || 'o e-mail dela') + '.'
+          : (process.env.RESEND_API_KEY ? 'A conta de e-mail recusou/falhou agora — use o botão de e-mail abaixo.'
+            : 'Aguardando sua conta gratuita de e-mail (Resend) ser configurada — use o botão de e-mail abaixo, um toque.') },
+      { key: 'inbox', label: '✉️ Caixa de mensagens do app dela', sent: true,
+        detail: 'Aviso guardado no app: ao abrir, ela vê a faixa vermelha piscando com a senha e botão copiar.' },
+      { key: 'whatsapp', label: '💬 WhatsApp', sent: false,
+        detail: relay.whatsappUrl ? 'Não dispara sozinho sem API oficial paga da Meta. Toque no botão verde abaixo: abre seu WhatsApp com a mensagem pronta.'
+          : 'Sem número válido de WhatsApp no cadastro dela.' },
+    ];
     if (push.sent || emailAuto.sent) {
-      // Chegou no celular dela: resolve e o contador diminui na hora.
+      // Chegou por canal automático: resolve e o contador diminui na hora.
       resolvePasswordHelp(target, 'provisoria_automatica');
       await saveDb();
-      return sendJson(res, 201, { ok: true, pushSent: push.sent, passwordPendencies: passwordPendencyList(),
-        note: 'Senha provisória enviada automaticamente ' + (push.sent ? 'para o celular' : 'para o e-mail') + ' de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.' });
+      return sendJson(res, 201, { ok: true, pushSent: push.sent, emailSent: emailAuto.sent, channels,
+        provisional, relay, passwordPendencies: passwordPendencyList(),
+        note: 'Um clique disparou: ' + channels.filter(c => c.sent).map(c => c.label).join(' + ') + ' para ' + first + '. Ela entra e o app obriga criar a senha nova na hora. Vale 48 horas. Se quiser, toque no WhatsApp abaixo também.' });
     }
-    // Push NÃO chegou: a pendência CONTINUA aberta (contador não cai à
-    // toa) até o Bruno repassar pelo WhatsApp/copiar e confirmar. A
-    // provisória vai no retorno só para a Gestora repassar.
+    // Nenhum canal automático alcançou: a pendência CONTINUA aberta
+    // (contador não cai à toa) até o Bruno repassar e confirmar.
     target.passwordHelp = { status: 'pending',
       requestedAt: (target.passwordHelp && target.passwordHelp.requestedAt) || Date.now(),
       reason: 'sem_push' };
     await saveDb();
-    return sendJson(res, 201, { ok: true, pushSent: 0, passwordPendencies: passwordPendencyList(),
-      provisional, relay: provisionalRelay(target, provisional),
-      note: 'A provisória foi criada, mas NÃO chegou como notificação no celular de ' + first + ' (sem alertas ativos). Repasse pelo WhatsApp ou copie a mensagem abaixo — a pendência só sai da lista quando você confirmar o repasse.' });
+    return sendJson(res, 201, { ok: true, pushSent: 0, emailSent: 0, channels,
+      provisional, relay, passwordPendencies: passwordPendencyList(),
+      note: 'Um clique disparou tudo que dá sozinho, mas o alerta não chegou no celular de ' + first + ' e o e-mail automático ainda não está ligado. Toque no WhatsApp ou no e-mail abaixo — a pendência só sai da lista quando você confirmar o repasse.' });
   }
 
   // Bruno repassou a provisória pelo WhatsApp/copiar e confirmou: resolve
