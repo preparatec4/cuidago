@@ -2255,6 +2255,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   delete rest.asaasCustomerId;
   if (rest.prime !== undefined) rest.prime = primeStatusView(u);
   rest.needsFacePhoto = needsFacePhoto(u);
+  rest.mustChangePassword = !!u.mustChangePassword && u.role !== 'manager';
   rest.hasPhoto = !!u.photo;
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
   rest.currentTermsVersion = TERMS_VERSION;
@@ -2604,6 +2605,25 @@ function authUser(req) {
   if (s.createdAt && Date.now() - s.createdAt > 30 * 86400000) return null;
   const u = findUserById(s.userId);
   return u && !u.deletedAt && !u.disabledAt ? u : null;
+}
+
+// Senha provisória / recuperação automática (Bruno 2026-12-22): a pessoa
+// recebe o código no próprio celular (push) e troca na hora, sem a Gestora
+// repassar manualmente. Provisória tem validade curta, uso único (some ao
+// trocar) e obriga criar senha nova antes de usar o app.
+const WEAK_PASSWORDS = new Set(['123456','1234567','12345678','123456789','123123','111111','000000','654321','senha123','senha1234','cuidago','cuidago123','preparatec','preparatec123','qwerty','abc123','102030','112233']);
+function isWeakPassword(pw) { return WEAK_PASSWORDS.has(String(pw || '').trim().toLowerCase()); }
+function setProvisionalPassword(user, pw, validityMs) {
+  user.salt = crypto.randomBytes(16).toString('hex');
+  user.passwordHash = hashPassword(String(pw), user.salt);
+  user.mustChangePassword = true;
+  user.provisionalSetAt = Date.now();
+  user.provisionalExpiresAt = Date.now() + validityMs;
+}
+function clearProvisional(user) {
+  user.mustChangePassword = false;
+  user.provisionalSetAt = null;
+  user.provisionalExpiresAt = null;
 }
 
 // --- Horário fixo dos plantões (America/Sao_Paulo) ---------------------------
@@ -4968,6 +4988,34 @@ async function handleApi(req, res, pathname, body) {
     return u;
   };
 
+  // Mensagem na caixa de entrada da pessoa (sem expor telefone), igual ao
+  // canal das mensagens da Gestora. Não envia push: quem chama decide.
+  const notifyPersonInbox = (target, title, message, kind) => {
+    const manager = db.users.find(x => x.role === 'manager' && !x.deletedAt);
+    const now = Date.now();
+    const alert = { id: nextId('al'), kind: kind || 'password_notice', title, message,
+      target: 'person', targetLabel: 'Individual: ' + (target.name || 'Pessoa cadastrada'),
+      recipientName: target.name || '', recipientRoleLabel: '',
+      recipientIds: [target.id], recipientCount: 1,
+      pushSent: 0, pushFailed: 0, createdBy: manager ? manager.id : null, createdAt: now };
+    db.alerts.push(alert);
+    db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id,
+      fromUserId: manager ? manager.id : null, fromRole: 'manager',
+      title, text: message, kind: kind || 'password_notice', broadcastId: alert.id, createdAt: now, readAt: null });
+    return alert;
+  };
+  // Troca obrigatória: com senha provisória, a sessão só serve para trocar
+  // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
+  {
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/change-password','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
+    if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
+      const gateUser = authUser(req);
+      if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
+        return sendErr(res, 403, 'Crie sua senha nova agora para continuar usando o CuidaGo.', { code: 'must_change_password' });
+      }
+    }
+  }
+
   // Aceite dos termos SOMENTE no cadastro (Bruno 14/12): sem bloqueio de novo aceite p/ contas existentes.
   if (method === 'POST' && pathname === '/api/auth/accept-terms') {
     const u = needAuth(); if (!u) return;
@@ -5113,6 +5161,14 @@ async function handleApi(req, res, pathname, body) {
       return sendErr(res, 401, 'e-mail ou senha inválidos');
     }
     if (u.disabledAt) return sendErr(res, 403, 'Sua conta foi desativada pela Gestora. Fale com a Prepara Téc.');
+    if (u.role !== 'manager' && u.mustChangePassword && u.provisionalExpiresAt && Date.now() > u.provisionalExpiresAt) {
+      return sendErr(res, 403, 'Sua senha provisória venceu. Toque em "Esqueci minha senha" para receber um código novo no seu celular e criar sua senha.');
+    }
+    // Provisórias antigas (definidas antes desta regra, ex.: 123456) e
+    // cadastro manual que nunca trocou a senha: obriga trocar ao entrar.
+    if (u.role !== 'manager' && !u.mustChangePassword && (isWeakPassword(password) || (u.createdManuallyByManager && !u.passwordChangedAt))) {
+      u.mustChangePassword = true;
+    }
     if (!String(u.passwordHash || '').startsWith('scrypt$')) u.passwordHash = hashPassword(password, u.salt);
     refreshCertStatus(u);
     const token = newToken();
@@ -5126,22 +5182,36 @@ async function handleApi(req, res, pathname, body) {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (authRateLimited(req, 'forgot:' + cleanEmail, 5)) return sendErr(res, 429, 'Muitas solicitações. Aguarde alguns minutos e tente de novo.');
     const u = findUserByEmail(cleanEmail);
-    // Nunca devolver o código a quem pede: ele vai para a Gestora, que
-    // confere a identidade e passa para a pessoa (sem e-mail/SMS no app).
-    if (u && u.role !== 'manager') {
+    // Automático (Bruno 2026-12-22): o código vai direto para o celular
+    // cadastrado da pessoa, por notificação push — a Gestora não repassa
+    // manualmente. Só se o push não entregar é que a Gestora recebe o
+    // código para conferir a identidade e passar (sem e-mail/SMS no app).
+    // O código nunca volta na resposta de quem pediu.
+    if (u && u.role !== 'manager' && !u.disabledAt) {
       const code = String(crypto.randomInt(100000, 1000000));
       db.resetCodes[cleanEmail] = { codeHash: crypto.createHash('sha256').update(cleanEmail + ':' + code).digest('hex'), expiresAt: Date.now() + 15 * 60 * 1000, attempts: 0 };
-      if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
-      db.managerNotifications.unshift({ id: nextId('mn'), kind: 'password_reset', userId: u.id,
-        title: '🔑 Pedido de recuperação de senha',
-        body: (u.name || 'Pessoa cadastrada') + ' (' + cleanEmail + ') pediu recuperação. Código válido por 15 minutos: ' + code + '. Confira a identidade antes de passar o código.',
-        createdAt: Date.now(), readAt: null });
-      db.managerNotifications = db.managerNotifications.slice(0, 200);
-      const manager = db.users.find(x => x.role === 'manager' && !x.deletedAt);
-      if (manager) sendPushToUsers([manager.id], { title: '🔑 Recuperação de senha no CuidaGo', body: (u.name || cleanEmail) + ' pediu recuperação. Abra a Gestora para ver o código.', tag: 'reset-' + u.id, url: '/', kind: 'password_reset' }, { urgency: 'high', ttl: 3600 });
+      notifyPersonInbox(u, '🔑 Recuperação de senha',
+        'Foi pedido um código para redefinir sua senha do CuidaGo. O código chegou como notificação neste celular e vale 15 minutos. Se não foi você, ignore: sua senha continua a mesma.',
+        'password_reset_notice');
       await saveDb();
+      const push = await sendPushToUsers([u.id], {
+        title: '🔑 Seu código do CuidaGo: ' + code,
+        body: 'Digite este código na tela "Esqueci minha senha" e crie sua senha nova. Vale 15 minutos e só pode ser usado uma vez.',
+        tag: 'reset-code-' + u.id, url: '/', kind: 'password_reset_code', requireInteraction: true,
+      }, { urgency: 'high', ttl: 900 });
+      if (!push.sent) {
+        if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
+        db.managerNotifications.unshift({ id: nextId('mn'), kind: 'password_reset', userId: u.id,
+          title: '🔑 Recuperação de senha sem push',
+          body: (u.name || 'Pessoa cadastrada') + ' (' + cleanEmail + ') pediu recuperação, mas o código não chegou no celular dela (sem notificação ativa). Código válido por 15 minutos: ' + code + '. Confira a identidade antes de passar o código.',
+          createdAt: Date.now(), readAt: null });
+        db.managerNotifications = db.managerNotifications.slice(0, 200);
+        const manager = db.users.find(x => x.role === 'manager' && !x.deletedAt);
+        if (manager) sendPushToUsers([manager.id], { title: '🔑 Recuperação de senha no CuidaGo', body: (u.name || cleanEmail) + ' pediu recuperação e o código não chegou no celular dela. Abra a Gestora para ver o código.', tag: 'reset-' + u.id, url: '/', kind: 'password_reset' }, { urgency: 'high', ttl: 3600 });
+        await saveDb();
+      }
     }
-    return sendJson(res, 200, { ok: true, message: 'Se este e-mail tiver conta, o pedido foi enviado para a Gestora da Prepara Téc. Fale com a Prepara Téc para receber o código e redefinir sua senha.' });
+    return sendJson(res, 200, { ok: true, message: 'Se este e-mail tiver conta, enviamos um código de 6 números para o celular cadastrado dela, como notificação. Digite o código abaixo e crie sua senha nova — vale 15 minutos. Se não chegar, fale com a Prepara Téc.' });
   }
 
   if (method === 'POST' && pathname === '/api/auth/reset') {
@@ -5159,13 +5229,40 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'manager') {
       return sendErr(res, 403, 'A senha da Gestora só pode ser recuperada na Área da Gestora, com o código secreto do Render.');
     }
+    if (isWeakPassword(newPassword)) return sendErr(res, 400, 'Essa senha é fácil demais de adivinhar. Crie outra, com letras e números.');
     u.salt = crypto.randomBytes(16).toString('hex');
     u.passwordHash = hashPassword(newPassword, u.salt);
     u.passwordChangedAt = Date.now();
+    clearProvisional(u);
     db.sessions = db.sessions.filter(x => x.userId !== u.id);
     delete db.resetCodes[cleanEmail];
     await saveDb();
     return sendJson(res, 200, { ok: true });
+  }
+
+  // Troca de senha logado(a): obrigatória após provisória, disponível
+  // também para quem quer trocar por conta própria.
+  if (method === 'POST' && pathname === '/api/auth/change-password') {
+    const u = needAuth(); if (!u) return;
+    if (u.role === 'manager') return sendErr(res, 403, 'A senha da Gestora é trocada na Área da Gestora.');
+    const { currentPassword, newPassword } = body || {};
+    if (!currentPassword || !verifyPassword(currentPassword, u.salt, u.passwordHash)) {
+      return sendErr(res, 401, 'A senha atual/provisória não confere. Confira e tente de novo.');
+    }
+    if (!newPassword || String(newPassword).length < 6) return sendErr(res, 400, 'A nova senha precisa ter pelo menos 6 caracteres.');
+    if (String(newPassword) === String(currentPassword)) return sendErr(res, 400, 'A nova senha precisa ser diferente da provisória.');
+    if (isWeakPassword(newPassword)) return sendErr(res, 400, 'Essa senha é fácil demais de adivinhar. Crie outra, com letras e números.');
+    u.salt = crypto.randomBytes(16).toString('hex');
+    u.passwordHash = hashPassword(newPassword, u.salt);
+    u.passwordChangedAt = Date.now();
+    clearProvisional(u);
+    const myToken = (req.headers.authorization || '').replace(/^Bearer\s+/, '');
+    db.sessions = db.sessions.filter(x => x.userId !== u.id || x.token === myToken);
+    notifyPersonInbox(u, '🔑 Senha trocada',
+      'Sua senha do CuidaGo foi trocada agora. Se não foi você, fale com a Prepara Téc imediatamente.',
+      'password_changed_notice');
+    await saveDb();
+    return sendJson(res, 200, { ok: true, user: sanitizeUser(u, true) });
   }
 
   if (method === 'GET' && pathname === '/api/terms') {
@@ -9074,6 +9171,38 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { ok: true, alert, person: sanitizeUser(target, true),
       note: 'Notificação enviada para ' + (target.name || 'a pessoa') + ': alerta vermelho no topo do app dela, mensagem na caixa de entrada' + (push.sent ? ' e push no celular.' : ' (push não entregue — o alerta aparece quando ela abrir o app).') });
   }
+  // Gestora toca e o SISTEMA gera e envia a senha provisória para o
+  // celular da pessoa (Bruno 2026-12-22): nada de inventar 123456 nem
+  // repassar manualmente. Vale 48h, uso único, troca obrigatória ao entrar.
+  const mSendProvisional = pathname.match(/^\/api\/manager\/people\/([^/]+)\/send-provisional$/);
+  if (method === 'POST' && mSendProvisional) {
+    const u = needRole(['manager']); if (!u) return;
+    const target = findUserById(decodeURIComponent(mSendProvisional[1]));
+    if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
+    if (target.disabledAt) return sendErr(res, 409, 'Esta conta está desativada/bloqueada. Libere a conta antes de enviar a senha.');
+    const provisional = String(crypto.randomInt(100000, 1000000));
+    setProvisionalPassword(target, provisional, 48 * 3600000);
+    db.sessions = db.sessions.filter(x => x.userId !== target.id);
+    // A provisória em si vai só no push (e no retorno à Gestora se o push
+    // falhar) — nunca fica guardada em texto na caixa de mensagens.
+    notifyPersonInbox(target, '🔑 Senha provisória enviada',
+      'A Prepara Téc enviou uma senha provisória para o seu celular. Entre com seu e-mail e essa senha e crie sua senha nova na hora — o app vai pedir. Vale 48 horas e só pode ser usada uma vez.',
+      'password_provisional_notice');
+    await saveDb();
+    const push = await sendPushToUsers([target.id], {
+      title: '🔑 Sua senha provisória do CuidaGo: ' + provisional,
+      body: 'Entre com seu e-mail e essa senha e crie sua senha nova na hora. Vale 48 horas, uso único.',
+      tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
+    }, { urgency: 'high', ttl: 172800 });
+    const first = String(target.name || 'a pessoa').trim().split(/\s+/)[0];
+    return sendJson(res, 201, { ok: true, pushSent: push.sent,
+      // Sem push entregue, a Gestora recebe a provisória para repassar
+      // conferindo a identidade (mesmo fallback da recuperação).
+      provisional: push.sent ? undefined : provisional,
+      note: push.sent
+        ? 'Senha provisória enviada automaticamente para o celular de ' + first + '. Ela entra com ela e o app obriga criar a senha nova na hora. Vale 48 horas.'
+        : 'A provisória foi criada, mas não chegou como notificação no celular de ' + first + ' (sem alertas ativos). Passe para ela conferindo a identidade: ' + provisional + ' — vale 48 horas e o app obriga trocar ao entrar.' });
+  }
   if (method === 'GET' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
     await saveDb();
@@ -9117,6 +9246,7 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('u'), role, professionalType, name: String(name).trim(), email: cleanEmail,
       phone: String(phone).trim(), cpf: cpf ? String(cpf).trim() : '',
       passwordHash: hashPassword(String(password), salt), salt,
+      mustChangePassword: true, provisionalSetAt: Date.now(), provisionalExpiresAt: Date.now() + 7 * 86400000,
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
@@ -9173,9 +9303,16 @@ async function handleApi(req, res, pathname, body) {
     }
     if (b.password) {
       if (String(b.password).length < 6) return sendErr(res, 400, 'Senha provisória com pelo menos 6 caracteres.');
-      target.salt = crypto.randomBytes(16).toString('hex');
-      target.passwordHash = hashPassword(String(b.password), target.salt);
+      setProvisionalPassword(target, b.password, 48 * 3600000);
       db.sessions = db.sessions.filter(x => x.userId !== target.id);
+      notifyPersonInbox(target, '🔑 Senha provisória definida',
+        'A Prepara Téc definiu uma senha provisória para você entrar no CuidaGo. Entre com ela e crie sua senha nova na hora — o app vai pedir. A provisória vale 48 horas. Se você não sabe qual é, toque em "Esqueci minha senha" na tela de entrada e receba um código no seu celular.',
+        'password_provisional_notice');
+      sendPushToUsers([target.id], {
+        title: '🔑 Senha provisória do CuidaGo',
+        body: 'A Prepara Téc definiu uma senha provisória para você. Entre com ela e crie sua senha nova na hora. Vale 48 horas.',
+        tag: 'provisoria-' + target.id, url: '/', kind: 'password_provisional', requireInteraction: true,
+      }, { urgency: 'high', ttl: 172800 });
     }
     if (['courier','driver'].includes(target.role)) {
       if (b.cnh != null) target.cnh = String(b.cnh).slice(0, 40);

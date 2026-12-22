@@ -303,7 +303,7 @@ function cacheUserSnapshot(u){
       online:u.online, approvalStatus:u.approvalStatus, certReview:u.certReview,
       renewalDeadline:u.renewalDeadline, experienceYears:u.experienceYears, city:u.city,
       plate:u.plate, vehicle:u.vehicle, vehicles:u.vehicles, pharmacyName:u.pharmacyName,
-      savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto), needsFacePhoto:!!u.needsFacePhoto,
+      savedCard:u.savedCard || null, prime:u.prime || null, hasPhoto:!!(u.photo||u.hasPhoto), needsFacePhoto:!!u.needsFacePhoto, mustChangePassword:!!u.mustChangePassword,
       hasCertPhoto:!!(u.certPhoto||u.hasCertPhoto) };
     localStorage.setItem('cuidago_user', JSON.stringify(snap));
   } catch(e){}
@@ -578,6 +578,7 @@ function render(preserveScroll){
   const sosOverlay = (A.user && A.user.role === 'family') ? sosOverlayHtml() : '';
   const voiceHelp = (A.user && A.user.role === 'family' && ['app','order','chat'].includes(A.screen)) ? voiceHelpHtml() : '';
   const installUi = sosOverlay ? '' : installBannerHtml() + installHelpHtml();
+  if (A.user && A.user.mustChangePassword && A.user.role !== 'manager') { app.innerHTML = sosOverlay + viewChangePassword(); finish(); return; }
   if (A.screen === 'role') { app.innerHTML = sosOverlay + installUi + viewRole(); finish(); return; }
   if (A.screen === 'auth') { app.innerHTML = sosOverlay + installUi + viewAuth(); finish(); return; }
   if (A.screen === 'order' && A.currentOrder) { app.innerHTML = sosOverlay + installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewOrderDetail() + voiceHelp; wireOrderTimers(); finish(); return; }
@@ -785,6 +786,43 @@ function viewRole(){
   </div>`;
 }
 
+/* Troca obrigatória após senha provisória (Bruno 2026-12-22): entrou com
+   a provisória, cria a senha nova na hora antes de usar o app. */
+function viewChangePassword(){
+  const first = String((A.user && A.user.name) || '').trim().split(/\s+/)[0];
+  return `<h1>🔑 Crie sua senha nova${first ? ', ' + esc(first) : ''}</h1>${banner()}
+  <div class="card">
+    <p>Você entrou com uma <b>senha provisória</b>. Para sua segurança, crie agora a sua senha definitiva — é rapidinho e só você vai saber.</p>
+    <form onsubmit="return A.submitChangePassword(event)">
+      <label>Senha provisória (a que você usou para entrar)</label>
+      <input name="currentPassword" type="password" required placeholder="••••••••" autocomplete="current-password">
+      <label>Sua nova senha</label>
+      <input name="newPassword" type="password" required minlength="6" placeholder="Mínimo 6 caracteres, letras e números" autocomplete="new-password">
+      <label>Repita a nova senha</label>
+      <input name="confirmPassword" type="password" required minlength="6" placeholder="Repita a nova senha" autocomplete="new-password">
+      <button class="btn btn-green" type="submit">Salvar minha senha e entrar</button>
+    </form>
+    <button class="btn btn-ghost" onclick="A.logout()">Sair</button>
+  </div>`;
+}
+A.submitChangePassword = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  const newPassword = String(f.get('newPassword') || '');
+  if (newPassword !== String(f.get('confirmPassword') || '')) { A.err='A nova senha e a repetição não são iguais. Confira e tente de novo.'; render(); return false; }
+  try {
+    const data = await api('POST','/auth/change-password',{currentPassword:f.get('currentPassword'),newPassword});
+    A.user = data.user || A.user; A.user.mustChangePassword = false;
+    cacheUserSnapshot(A.user);
+    A.msg = '✅ Senha criada! Agora é só usar o CuidaGo.';
+    A.screen = 'app'; A.tab = 'home';
+    render();
+    await loadCommon(); startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
+    render();
+  } catch(e){ A.err = e.message; render(); }
+  return false;
+};
+
 /* ---------- auth ---------- */
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
@@ -832,7 +870,7 @@ function viewAuth(){
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
     <button class="btn btn-ghost" onclick="A.setAuthMode('forgot')">Esqueci minha senha</button>`;
   } else if (mode === 'forgot') {
-    h += `<p class="muted">Informe seu e-mail. O pedido vai para a Gestora da Prepara Téc, que confere sua identidade e passa o código para você redefinir a senha aqui.</p>
+    h += `<p class="muted">Informe seu e-mail. Enviamos um <b>código de 6 números como notificação para o celular cadastrado</b> — digite o código abaixo e crie sua senha nova na hora. O código vale 15 minutos. Se não chegar, fale com a Prepara Téc.</p>
     <form onsubmit="return A.submitForgot(event)">
       <label>E-mail</label><input name="email" type="email" required>
       <button class="btn btn-blue" type="submit">Enviar código</button>
@@ -954,6 +992,7 @@ async function afterLogin(data){
   A.user = data.user;
   A.err=''; A.msg='';
   A.screen = 'app'; A.tab = A.user.role === 'manager' ? 'dashboard' : 'home';
+  if (A.user.mustChangePassword && A.user.role !== 'manager') { cacheUserSnapshot(A.user); render(); return; }
   await loadCommon();
   await applyDeepLink();
   startPolling(); initPush().then(()=>{ autoEnableAlerts(true); render(); });
@@ -1055,7 +1094,7 @@ A.submitForgot = async function(ev){
     const data = await api('POST','/auth/forgot',{email:f.get('email')});
     A.forgotEmail = f.get('email');
     const box = $('#forgot-code');
-    if (box) box.innerHTML = `<div class="ok">${esc(data.message||'Pedido enviado para a Gestora. Fale com a Prepara Téc para receber o código.')}</div>`;
+    if (box) box.innerHTML = `<div class="ok">${esc(data.message||'Código enviado para o celular cadastrado. Digite abaixo e crie sua senha nova.')}</div>`;
     const rf = $('#reset-form'); if (rf) rf.classList.remove('hidden');
   } catch(e){ A.err = e.message; render(); }
   return false;
@@ -6091,6 +6130,21 @@ function managerTalkButton(u){
   const first = String(u.name || '').trim().split(/\s+/)[0] || 'a pessoa';
   return `<button type="button" class="btn btn-green btn-sm" onclick="A.talkToPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">💬 Falar com ${esc(first)}</button>`;
 }
+function managerProvisionalButton(u){
+  if (!u || !u.id) return '';
+  const pill = u.mustChangePassword ? '<span class="pill amber">🔑 provisória aguardando troca</span>' : '';
+  return `<button type="button" class="btn btn-blue btn-sm" onclick="A.sendProvisional('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔑 Enviar senha provisória</button>${pill}`;
+}
+A.sendProvisional = async function(userId, name){
+  if (!confirm('Enviar senha provisória para ' + (name||'esta pessoa') + '?\n\nO sistema gera a senha e manda direto para o celular dela como notificação. Ela entra com essa senha e o app obriga criar a senha nova na hora. Vale 48 horas, uso único. A senha atual dela para de funcionar.')) return;
+  try {
+    const r = await api('POST','/manager/people/'+encodeURIComponent(userId)+'/send-provisional',{});
+    A.msg = r.note || ('Senha provisória enviada para ' + (name||'a pessoa') + '.');
+    A.err='';
+    try { A.manager.people = await api('GET','/manager/people'); } catch(e){}
+  } catch(e){ A.err=e.message; A.msg=''; }
+  render();
+};
 A.notifyFacePhoto = async function(userId, name){
   if (!confirm('Notificar ' + (name||'esta pessoa') + ' agora?\n\nVai aparecer um ALERTA VERMELHO no topo do app dela: “Favor colocar a foto do seu rosto”, com botão para tirar a foto pela câmera. Também chega mensagem e push no celular, se ela tiver ativado.')) return;
   try {
@@ -6142,7 +6196,7 @@ function viewManagerPeople(){
       ${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}
     </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
-    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
     <button type="button" class="btn btn-ghost btn-sm" onclick="A.certReview('${u.id}','renewal')">Pedir renovação (1 mês)</button>
     ${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cuidador(a)')">Excluir cuidador(a)</button>
     </div>${managerEditPersonHtml(u)}</div>`;
@@ -6162,7 +6216,7 @@ function viewManagerPeople(){
     <div class="person-status">${status} ${u.sex==='female'?'<span class="pill blue">👩 mulher</span>':u.sex==='male'?'<span class="pill blue">👨 homem</span>':'<span class="pill amber">sexo não informado</span>'}</div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('Atestado', hasBg?u.backgroundCheck.dataUrl:null, `A.openManagerBackgroundCheck('${u.id}')`, 'sem atestado')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','faxineiro(a)')">Excluir faxineiro(a)</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   const couriers = people.filter(u=>['courier','driver'].includes(u.role));
   const pharmacyUsers = people.filter(u=>u.role==='pharmacy');
@@ -6192,7 +6246,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'&&hasBg&&!blocked?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Liberar</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Bloquear</button>`:''}
-    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','motoqueiro')">Excluir</button></div>${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('pharmacy');
@@ -6208,7 +6262,7 @@ function viewManagerPeople(){
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
     ${u.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.approvePerson('${u.id}','approve')">✅ Aprovar farmácia</button>`:''}
     ${u.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.approvePerson('${u.id}','reject')">Recusar</button>`:''}
-    ${managerTalkButton(u)}${managerNotifyPhotoButton(u)}
+    ${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}
     <button class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','empresa')">Excluir</button></div>${u.disabledAt?'<span class="pill red">desativada</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += managerPersonFormHtml('family');
@@ -6220,7 +6274,7 @@ function viewManagerPeople(){
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')}</div></div></div>
     ${verificationPillsHtml(u)}
     <div class="doc-thumbs">${docThumbHtml('RG/CNH', (managerDocumentOf(u,'rg-cnh')||{}).dataUrl||null, `A.openManagerDocument('${u.id}','rg-cnh')`, 'sem documento')}</div>
-    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">${managerTalkButton(u)}${managerProvisionalButton(u)}${managerNotifyPhotoButton(u)}${managerBlockButton(u)}<button type="button" class="btn btn-red btn-sm" onclick="A.deleteManagerPerson('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}','cliente')">Excluir cliente</button></div>${u.disabledAt?'<span class="pill red">desativado</span>':''}${managerEditPersonHtml(u)}</div>`;
   });
   h += `<form class="card" onsubmit="return A.changeManagerEmail(event)">
   <h3 style="margin-top:0">✉️ Meu e-mail de login da Gestora</h3>
