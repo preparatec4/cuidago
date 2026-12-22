@@ -267,7 +267,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .person-head{display:flex;gap:10px;align-items:center}
 .person-head h3{margin:0;font-size:17px}
 .person-avatar{width:56px;height:56px;flex:none;border-radius:50%;object-fit:cover;background:#eef6ff;border:2px solid var(--line)}
-.person-avatar-fallback{display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--blue-dark);font-size:20px}
+.person-avatar-fallback{display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;color:var(--blue-dark);font-size:20px}
 .doc-thumbs{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
 .doc-thumb{width:104px;text-align:center}
 .doc-thumb img{width:104px;height:78px;object-fit:contain;background:#f4f8ff;border:1px solid var(--line);border-radius:10px;display:block}

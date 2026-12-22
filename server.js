@@ -2403,6 +2403,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   delete rest.asaasCustomerId;
   if (rest.prime !== undefined) rest.prime = primeStatusView(u);
   rest.needsFacePhoto = needsFacePhoto(u);
+  rest.photoSuspect = photoSuspect(u);
   rest.mustChangePassword = !!u.mustChangePassword && u.role !== 'manager';
   rest.hasPhoto = !!u.photo;
   rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
@@ -2583,6 +2584,8 @@ async function validateRegistrationDocument(kind,dataUrl,ctx){
     const dim=imageDimensions(file);
     if(!dim||dim.width<600||dim.height<350) return {ok:false,error:'A foto do '+label+' está pequena ou ilegível. Tire outra foto da página inteira, de perto e com boa luz.'};
   }
+  const docFlatness=imageFlatness(file);
+  if(docFlatness!=null && docFlatness<0.025) return {ok:false,error:'Isso parece desenho/ícone, não foto do '+label+'. Envie a foto real do documento, inteira e legível, ou o PDF oficial.'};
   if(documentHashInUse(file.sha256,ctx&&ctx.exceptUserId)) return {ok:false,error:'Este mesmo arquivo já foi usado em outro cadastro. Envie o documento da própria pessoa/empresa.'};
   let raw='';
   try{ raw=await extractDocumentText(file); }
@@ -2623,7 +2626,7 @@ async function validateRegistrationDocument(kind,dataUrl,ctx){
       :'O CNPJ desse documento não confere com o CNPJ digitado. Confira o número e envie o documento da própria loja.';
   }
   if(!ok) return {ok:false,error:reason};
-  return {ok:true,file,meta:{status:'verified',method:file.mime==='application/pdf'?'pdf-texto-ou-ocr':'ocr-foto',checkedAt:Date.now(),sha256:file.sha256,nameMatched:!!nameOk,numberMatched:!!(cpfOk||(ctx&&ctx.cnpj&&docNumberMatches(raw,ctx.cnpj))||(ctx&&ctx.cnh&&docNumberMatches(raw,ctx.cnh))),needsVisualReview:file.mime==='application/pdf'}};
+  return {ok:true,file,meta:{status:'verified',method:file.mime==='application/pdf'?'pdf-texto-ou-ocr':'ocr-foto',checkedAt:Date.now(),sha256:file.sha256,nameMatched:!!nameOk,numberMatched:!!(cpfOk||(ctx&&ctx.cnpj&&docNumberMatches(raw,ctx.cnpj))||(ctx&&ctx.cnh&&docNumberMatches(raw,ctx.cnh))),needsVisualReview:file.mime==='application/pdf'||(docFlatness!=null&&docFlatness<0.05),flatness:docFlatness==null?null:Math.round(docFlatness*1000)/1000}};
 }
 function validateLiveSelfie(photo,proof,exceptUserId){
   const file=parseDataUrlFile(photo,false);
@@ -2638,10 +2641,23 @@ function validateLiveSelfie(photo,proof,exceptUserId){
   const capturedAt=Number(proof.capturedAt||0);
   if(!capturedAt||capturedAt<session.createdAt-5000||capturedAt>Date.now()+60000) return {ok:false,error:'A foto do rosto precisa ser tirada agora pela câmera. Capture de novo.'};
   if(proof.faceDetected===false) return {ok:false,error:'Não reconheci um rosto na câmera. Fique de frente, com boa luz, e tire de novo.'};
+  const flatness=imageFlatness(file);
+  if(flatness!=null && flatness<0.028) return {ok:false,error:'Isso parece desenho/avatar ou foto sem nitidez, não foto de verdade. Aponte a câmera para o seu rosto de verdade, com boa luz, e tire a foto na hora.'};
   if(documentHashInUse(file.sha256,exceptUserId)) return {ok:false,error:'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.'};
-  return {ok:true,file,nonce,meta:{status:'live-camera',method:proof.faceDetected?'camera-ao-vivo-rosto-detectado':'camera-ao-vivo',checkedAt:Date.now(),capturedAt,sha256:file.sha256,faceDetected:proof.faceDetected===true,needsVisualReview:proof.faceDetected!==true}};
+  return {ok:true,file,nonce,meta:{status:'live-camera',method:proof.faceDetected?'camera-ao-vivo-rosto-detectado':'camera-ao-vivo',checkedAt:Date.now(),capturedAt,sha256:file.sha256,faceDetected:proof.faceDetected===true,needsVisualReview:proof.faceDetected!==true||(flatness!=null&&flatness<0.06),flatness:flatness==null?null:Math.round(flatness*1000)/1000}};
 }
 function consumeLiveSelfie(check){ const s=identityCaptureSessions.get(check&&check.nonce); if(s) s.usedAt=Date.now(); }
+// Desenho/avatar/ícone (Bruno 2026-12-22): imagem chapada, de poucas cores,
+// comprime quase nada — foto real de rosto/documento tem textura e pesa
+// muito mais por pixel. Limite honesto: isso barra desenho simples/ícone;
+// ilustração detalhada ou foto de tela pode passar, por isso foto sem
+// rosto detectado e documento em PDF ficam com selo "conferir" na Gestora.
+function imageFlatness(file){
+  if(!file || !String(file.mime||'').startsWith('image/')) return null;
+  const dim=imageDimensions(file);
+  if(!dim || !dim.width || !dim.height) return null;
+  return file.buffer.length/(dim.width*dim.height);
+}
 
 function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroundCheck.dataUrl); }
 // Foto do rosto (Bruno 2026-12-22): cadastro novo já exige selfie ao vivo,
@@ -2649,13 +2665,22 @@ function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroun
 // alerta vermelho no topo, botão na Gestora para notificar, e sem foto
 // não pede nem aceita serviço (família não pede; profissional não fica
 // online nem aceita). Some sozinho quando a foto é colocada.
-function needsFacePhoto(u) { return !!(u && u.role !== 'manager' && !u.deletedAt && !u.photo); }
+// Loja/farmácia NÃO tira foto do rosto (Bruno 2026-12-22): a imagem dela
+// é o LOGOTIPO. Rosto real ao vivo é obrigatório só para cliente/família,
+// cuidador, faxineiro, motorista e motoqueiro. Foto antiga/de galeria/sem
+// prova ao vivo (pode ser desenho/avatar) conta como SEM foto: alerta
+// vermelho e bloqueio até refazer pela câmera.
+const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver'];
+function photoIsLive(u){ return !!(u && u.photo && u.identityVerification && u.identityVerification.status==='live-camera'); }
+function photoSuspect(u){ return !!(u && FACE_PHOTO_ROLES.includes(u.role) && u.photo && !photoIsLive(u)); }
+function needsFacePhoto(u) { return !!(u && FACE_PHOTO_ROLES.includes(u.role) && !u.deletedAt && !photoIsLive(u)); }
 const FACE_PHOTO_TITLE = '⚠️ Favor colocar a foto do seu rosto';
 const FACE_PHOTO_MESSAGE = 'Seu cadastro no CuidaGo está sem a foto do rosto, que é obrigatória por segurança. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço. Obrigado! — Equipe Prepara Téc/CuidaGo';
 function facePhotoError(u) {
-  return needsFacePhoto(u)
-    ? 'Falta a foto do seu rosto. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço.'
-    : null;
+  if (!needsFacePhoto(u)) return null;
+  return photoSuspect(u)
+    ? 'Sua foto atual não foi tirada ao vivo pela câmera (pode ser desenho/avatar). Toque no aviso vermelho no topo do app e tire a foto do seu rosto de verdade agora. Sem a foto real, você não consegue pedir nem aceitar serviço.'
+    : 'Falta a foto do seu rosto. Toque no aviso vermelho no topo do app e tire a foto agora pela câmera (foto da galeria não é aceita). Sem a foto, você não consegue pedir nem aceitar serviço.';
 }
 // Cuidador só trabalha com certificado E atestado (Bruno 2026-12-15, foto da
 // Gestora): pendente de documento não fica online, não recebe chamado e não
@@ -2663,7 +2688,7 @@ function facePhotoError(u) {
 function caregiverDocumentError(u) {
   if (!u || u.role !== 'caregiver') return null;
   const missing = [];
-  if (!u.photo) missing.push('foto do rosto tirada ao vivo');
+  if (needsFacePhoto(u)) missing.push('foto do rosto tirada ao vivo');
   if (!isCleaner(u) && !u.certPhoto) missing.push('certificado');
   if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
   return missing.length
@@ -2678,7 +2703,7 @@ function caregiverCanWork(u) {
 function transportBackgroundCheckError(u) {
   if (!['courier','driver'].includes(u && u.role)) return null;
   const missing=[];
-  if (!u.photo) missing.push('foto do rosto tirada ao vivo');
+  if (needsFacePhoto(u)) missing.push('foto do rosto tirada ao vivo');
   if (!u.cnhPhoto && !(u.documents||[]).some(d=>d.type==='cnh'&&d.dataUrl)) missing.push('foto da CNH conferida');
   if (!hasBackgroundCheck(u)) missing.push('atestado de bons antecedentes');
   return missing.length ? 'Envie na aba Conta: ' + missing.join(' e ') + '. Sem documento conferido, motorista/motoqueiro não fica online nem recebe corridas.' : null;
@@ -5280,7 +5305,10 @@ async function handleApi(req, res, pathname, body) {
     const sex = normalizeSex(rawSex);
     if (role === 'caregiver' && !sex) return sendErr(res, 400, professionalType === 'cleaner' ? 'Informe se você é mulher ou homem.' : 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
-    const selfieCheck = validateLiveSelfie(photo, identityCapture, null);
+    // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
+    const selfieCheck = role === 'pharmacy'
+      ? { ok:true, meta:{ status:'store-logo', method:'loja-usa-logotipo', checkedAt:Date.now() } }
+      : validateLiveSelfie(photo, identityCapture, null);
     if (!selfieCheck.ok) return sendErr(res, 422, selfieCheck.error, { field: 'photo' });
     if (['courier','driver'].includes(role)) {
       if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.');
@@ -5302,14 +5330,14 @@ async function handleApi(req, res, pathname, body) {
       if (!check.ok) return sendErr(res, check.status || 422, check.error, { field });
       documentVerification[kind] = check.meta;
     }
-    consumeLiveSelfie(selfieCheck);
+    if (role !== 'pharmacy') consumeLiveSelfie(selfieCheck);
     const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
     const user = {
       id: nextId('u'), role, professionalType, name: String(name).trim().slice(0, 160), email: String(email).trim().slice(0, 160), phone: String(phone).trim().slice(0, 40), cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
       passwordHash: hashPassword(password, salt), salt,
-      photo: photo || null,
+      photo: role === 'pharmacy' ? null : (photo || null),
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' && professionalType !== 'cleaner' ? certPhoto : null,
@@ -5374,7 +5402,7 @@ async function handleApi(req, res, pathname, body) {
     // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
     // mesmo e-mail/documento nao criam duas contas (houve await de OCR).
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
-    if (documentHashInUse(selfieCheck.meta.sha256, null)) return sendErr(res, 409, 'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.');
+    if (role !== 'pharmacy' && documentHashInUse(selfieCheck.meta.sha256, null)) return sendErr(res, 409, 'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.');
     if (role === 'family' && referralCode && db.settings.referral && db.settings.referral.enabled) {
       const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
       if (referrer) user.referredBy = referrer.id;
@@ -6061,6 +6089,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/me/photo') {
     const u = needAuth(); if (!u) return;
+    if (u.role === 'pharmacy') return sendErr(res, 400, 'Loja não precisa de foto do rosto: a imagem da loja é o logotipo, na aba Conta.');
     const check = validateLiveSelfie(body && body.photo, body && body.identityCapture, u.id);
     if (!check.ok) return sendErr(res, 422, check.error, { field: 'photo' });
     consumeLiveSelfie(check);
@@ -9589,7 +9618,8 @@ async function handleApi(req, res, pathname, body) {
     const target = findUserById(decodeURIComponent(mNotifyPhoto[1]));
     if (!target || target.deletedAt || target.role === 'manager') return sendErr(res, 404, 'Pessoa não encontrada.');
     if (target.disabledAt) return sendErr(res, 409, 'Esta conta está desativada/bloqueada. Libere a conta antes de notificar.');
-    if (!needsFacePhoto(target)) return sendErr(res, 409, (target.name || 'Esta pessoa') + ' já tem foto do rosto no cadastro. Não precisa notificar.');
+    if (target.role === 'pharmacy') return sendErr(res, 409, 'Loja não precisa de foto do rosto: a imagem dela é o logotipo.');
+    if (!needsFacePhoto(target)) return sendErr(res, 409, (target.name || 'Esta pessoa') + ' já tem foto do rosto ao vivo no cadastro. Não precisa notificar.');
     const now = Date.now();
     const alert = { id: nextId('al'), kind: 'face_photo_required',
       title: FACE_PHOTO_TITLE, message: FACE_PHOTO_MESSAGE,
@@ -9811,7 +9841,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
-      certPhoto: null, cnhPhoto: null, identityVerification: { status:'pending-live-selfie', method:'cadastro-manual-gestora' }, documentVerification: manualDocumentVerification, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
+      certPhoto: null, cnhPhoto: null, identityVerification: role === 'pharmacy' ? { status:'store-logo', method:'loja-usa-logotipo' } : { status:'pending-live-selfie', method:'cadastro-manual-gestora' }, documentVerification: manualDocumentVerification, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
       // Entra automático; sem documento ainda fica marcado como pendente
       // de documento nas listas da Gestora (certificado/atestado faltando).
       certReview: role === 'caregiver' ? 'approved' : null,

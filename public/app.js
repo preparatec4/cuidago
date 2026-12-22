@@ -560,8 +560,11 @@ function clearDeliveryDraft(prefix){
    VERMELHO no topo de toda tela, com botão direto para tirar a foto
    pela câmera ao vivo. Some sozinho quando a foto é colocada. */
 function userNeedsFacePhoto(u){
-  if (!u || u.role==='manager') return false;
-  if (typeof u.needsFacePhoto==='boolean' && (u.photo || u.hasPhoto || u.needsFacePhoto)) return u.needsFacePhoto && !u.photo && !u.hasPhoto;
+  // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
+  if (!u || u.role==='manager' || u.role==='pharmacy') return false;
+  // Servidor manda: foto antiga/sem prova ao vivo (pode ser desenho)
+  // também precisa refazer, mesmo tendo alguma imagem no cadastro.
+  if (typeof u.needsFacePhoto==='boolean') return u.needsFacePhoto;
   return !u.photo && !u.hasPhoto;
 }
 /* Mensagem nova da Prepara Téc piscando (Bruno 2026-12-22): faixa pulsante
@@ -576,7 +579,7 @@ function facePhotoAlertHtml(){
   if (!userNeedsFacePhoto(A.user)) return '';
   return `<div class="face-photo-alert" role="alert">
     <div class="face-photo-alert-title">⚠️ Favor colocar a foto do seu rosto</div>
-    <p>Seu cadastro está <b>sem a foto do rosto</b>, que é obrigatória por segurança. Sem a foto, você <b>não consegue pedir nem aceitar serviço</b>.</p>
+    <p>${A.user.photoSuspect?'Sua foto atual <b>não foi tirada ao vivo pela câmera</b> (pode ser desenho/avatar).':'Seu cadastro está <b>sem a foto do rosto</b>, que é obrigatória por segurança.'} Sem a foto real, você <b>não consegue pedir nem aceitar serviço</b>.</p>
     <button type="button" class="face-photo-alert-btn" onclick="A.openFacePhoto()">📷 Tirar foto do rosto agora</button>
     <p class="face-photo-alert-note">Foto tirada na hora pela câmera. Foto da galeria não é aceita.</p>
   </div>`;
@@ -989,7 +992,9 @@ function viewAuth(){
       <label>Resposta da pergunta de segurança <span class="pill red">obrigatório</span></label>
       <input name="securityAnswer" required maxlength="140" placeholder="Só você sabe — guarde bem" autocomplete="off">
       <p class="small muted">🔑 Se um dia esquecer a senha, você responde essa pergunta e cria a senha nova na hora, sozinho(a). A resposta fica guardada protegida, nunca aparece para ninguém.</p>
-      ${liveSelfieHtml('registration','Foto do rosto ao vivo')}
+      ${role==='pharmacy'
+        ? '<div class="card"><h3 style="margin-top:0">🏪 Loja não tira foto do rosto</h3><p class="small muted">A imagem da sua loja é o <b>logotipo</b> — coloque ele aqui embaixo, no campo do logotipo. Foto do rosto ao vivo é só para cliente, cuidador, faxineiro, motorista e motoqueiro.</p></div>'
+        : liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='cleaner' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
       <select name="sex" required>
@@ -1115,10 +1120,9 @@ A.submitRegister = async function(ev){
   const f = new FormData(ev.target);
   const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), securityQuestion: f.get('securityQuestion'), securityAnswer: f.get('securityAnswer'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
   try {
-    if (!A.registrationSelfie || !A.registrationSelfie.dataUrl) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
+    if (A.authRole !== 'pharmacy' && (!A.registrationSelfie || !A.registrationSelfie.dataUrl)) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
     if (!body.termsAccepted) throw new Error('É obrigatório ler e aceitar os Termos de Uso.');
-    body.photo = A.registrationSelfie.dataUrl;
-    body.identityCapture = A.registrationSelfie.identityCapture;
+    if (A.authRole !== 'pharmacy') { body.photo = A.registrationSelfie.dataUrl; body.identityCapture = A.registrationSelfie.identityCapture; }
     const submitBtn = ev.target.querySelector('button[type="submit"]');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '🔎 Conferindo rosto e documentos…'; }
     if (A.authRole === 'cleaner') {
@@ -2741,9 +2745,10 @@ function viewWalletGeneric(title){
   return h;
 }
 function accountPhotoCardHtml(){
+  if (!A.user || A.user.role==='pharmacy' || A.user.role==='manager') return '';
   const missing = userNeedsFacePhoto(A.user);
   return `<div class="card" id="account-photo-card" style="${missing?'border:3px solid var(--red)':''}"><h3>${missing?'⚠️ Foto do rosto — falta colocar':'Foto do rosto'}</h3>
-  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">` : '<p class="small" style="color:var(--red-dark)"><b>Sem foto do rosto.</b> Tire agora pela câmera para liberar seu cadastro.</p>'}
+  ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">${A.user.photoSuspect?'<p class="small" style="color:var(--red-dark)"><b>⚠️ Esta foto não foi tirada ao vivo (pode ser desenho/avatar).</b> Tire a foto do seu rosto de verdade agora pela câmera para liberar seu cadastro.</p>':''}` : '<p class="small" style="color:var(--red-dark)"><b>Sem foto do rosto.</b> Tire agora pela câmera para liberar seu cadastro.</p>'}
   ${liveSelfieHtml('account', missing?'Colocar foto do rosto ao vivo':'Trocar foto do rosto ao vivo')}
   <button class="btn btn-blue btn-sm" onclick="A.uploadPhoto()">Salvar foto tirada agora</button></div>`;
 }
@@ -6562,7 +6567,8 @@ function managerBlockButton(u){
 function personAvatarHtml(u){
   if (u.photo) return `<img class="person-avatar" src="${esc(u.photo)}" alt="Foto de ${esc(u.name||'')}" loading="lazy">`;
   const ini = String(u.name||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]||'').join('').toUpperCase() || '?';
-  return `<div class="person-avatar person-avatar-fallback" aria-hidden="true">${esc(ini)}</div>`;
+  // Iniciais em círculo NÃO são foto: é o desenho de "sem foto" (Bruno 22/12).
+  return `<div class="person-avatar person-avatar-fallback" title="Sem foto do rosto — só iniciais" aria-label="Sem foto do rosto">${esc(ini)}<span style="display:block;font-size:9px;line-height:1">sem foto</span></div>`;
 }
 function docThumbHtml(label, dataUrl, openCall, missingText){
   const isImage = dataUrl && String(dataUrl).startsWith('data:image/');
@@ -6570,17 +6576,18 @@ function docThumbHtml(label, dataUrl, openCall, missingText){
     ? `<img src="${esc(dataUrl)}" alt="${esc(label)}" loading="lazy">`
     : dataUrl
       ? `<div class="doc-missing" style="background:#f4f8ff;border-style:solid;border-color:var(--line);color:var(--blue-dark)">📄 PDF enviado</div>`
-      : `<div class="doc-missing">${esc(missingText||'não enviado')}</div>`;
+      : `<div class="doc-missing">⚠️ ${esc(missingText||'não enviado')} — documento não enviado</div>`;
   return `<div class="doc-thumb">${visual}<div class="doc-label">${esc(label)}</div>${dataUrl&&openCall?`<button type="button" class="btn btn-ghost btn-sm" onclick="${openCall}">Abrir</button>`:''}</div>`;
 }
 function verificationPillsHtml(u){
   const v=u.documentVerification||{}; const labels={certificate:'certificado',background:'atestado',identity:'RG/CNH',cnh:'CNH',cnpj:'CNPJ'};
   const pills=[];
-  if(u.identityVerification&&u.identityVerification.status==='live-camera'&&u.identityVerification.needsVisualReview) pills.push('<span class="pill amber">📸 rosto ao vivo — conferir foto</span>');
+  if(u.role==='pharmacy') pills.push('<span class="pill green">🏪 loja usa logotipo — sem foto de rosto</span>');
+  else if(u.identityVerification&&u.identityVerification.status==='live-camera'&&u.identityVerification.needsVisualReview) pills.push('<span class="pill amber">📸 rosto ao vivo — conferir foto (pode ser desenho/tela)</span>');
   else if(u.identityVerification&&u.identityVerification.status==='live-camera') pills.push('<span class="pill green">📸 rosto ao vivo</span>');
-  else if(u.photo) pills.push('<span class="pill amber">foto antiga/sem prova ao vivo</span>');
+  else if(u.photo) pills.push('<span class="pill red">⚠️ FOTO SUSPEITA — antiga/sem prova ao vivo, pode ser desenho: refazer</span>');
   else pills.push('<span class="pill red">⚠️ SEM FOTO DO ROSTO</span>');
-  Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push(v[k].needsVisualReview?'<span class="pill amber">📄 '+labels[k]+' em PDF — conferir</span>':'<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
+  Object.keys(labels).forEach(k=>{ if(v[k]&&v[k].status==='verified') pills.push(v[k].needsVisualReview?'<span class="pill amber">📄 '+labels[k]+' — conferir documento (PDF ou imagem chapada)</span>':'<span class="pill green">✅ '+labels[k]+' conferido</span>'); });
   // Pergunta de segurança (Bruno 2026-12-22): Bruno acompanha quem ainda
   // não definiu; a resposta nunca aparece para ninguém.
   if (u.role!=='manager') pills.push(u.hasSecurityQuestion
@@ -6590,7 +6597,8 @@ function verificationPillsHtml(u){
 }
 function managerDocumentOf(u,type){ return ((u&&u.documents)||[]).find(d=>d.type===type)||null; }
 function managerNotifyPhotoButton(u){
-  if (!u || u.photo) return '';
+  if (!u || u.role==='pharmacy' || u.role==='manager') return '';
+  if (u.photo && !u.photoSuspect && !u.needsFacePhoto) return '';
   const last = u.photoNotifiedAt ? `<span class="pill amber">notificado(a) em ${dt(u.photoNotifiedAt)}${u.photoNotifyCount>1?' ('+u.photoNotifyCount+'x)':''}</span>` : '';
   return `<button type="button" class="btn btn-red btn-sm" onclick="A.notifyFacePhoto('${u.id}','${esc(String(u.name||'').replace(/'/g,''))}')">🔔 Notificar: falta foto do rosto</button>${last}`;
 }
@@ -6758,7 +6766,7 @@ function viewManagerPeople(){
   <p class="small muted">Aprove para a farmácia cadastrar produtos e vender. Comissão você define em Finanças.</p>`;
   if (!pharmacyUsers.length) h += `<div class="empty">Nenhuma farmácia cadastrada ainda.</div>`;
   pharmacyUsers.forEach(u=>{
-    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><h3>${esc(u.name||'')}</h3>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
+    h += `<div class="card" id="manager-person-${u.id}" style="${A.highlightPersonId===u.id?'border:3px solid var(--blue)':''}"><div class="person-head">${u.pharmacy&&u.pharmacy.logo?`<img class="person-avatar" src="${esc(u.pharmacy.logo)}" alt="Logotipo da loja" loading="lazy">`:'<div class="person-avatar person-avatar-fallback" aria-hidden="true">🏪</div>'}<div><h3>${esc(u.name||'')}</h3></div></div>${Date.now()-(u.createdAt||0)<86400000?'<span class="pill blue">novo hoje</span>':''}
     <div class="meta">${esc(u.email||'')} · ${esc(u.phone||'')} · CNPJ ${esc(u.cnpj||'—')}</div>
     <span class="pill ${u.approvalStatus==='approved'?'green':u.approvalStatus==='rejected'?'red':'amber'}">${u.approvalStatus==='approved'?'aprovada':u.approvalStatus==='rejected'?'recusada':'aguardando aprovação'}</span>
     ${verificationPillsHtml(u)}
