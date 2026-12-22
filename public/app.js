@@ -2278,7 +2278,7 @@ function viewCourier(){
   <label class="toggle"><input type="checkbox" ${d.online?'checked':''} onchange="A.setCourierOnline(this.checked)"><span class="slider"></span></label></div>
   <p class="small muted">📍 Online ou em corrida, sua localização vai para a Gestora e para quem pediu acompanhar. Só encomendas e transporte do cuidador — nunca idoso/pessoa doente.</p></div>`;
   h += pushBannerHtml();
-  const mine = (d.myOrders||[]).filter(o=>['courier_accepted','collected'].includes(o.status));
+  const mine = (d.myOrders||[]).filter(o=>['courier_accepted','collected','waiting_destination','returning','ready_pickup'].includes(o.status));
   if (mine.length) h += `<h2>Corrida atual</h2>` + mine.map(o=>deliveryOrderHtml(o,'courier')).join('');
   h += `<h2>Corridas disponíveis</h2>`;
   if (!d.online) h += `<div class="empty">Fique online para ver corridas perto da coleta.</div>`;
@@ -2294,7 +2294,7 @@ A.setCourierOnline = async function(on){
 };
 function shareCourierLocation(force){
   if (!A.user || !['courier','driver'].includes(A.user.role)) return;
-  const d=A.delivery||{}; const active=(d.myOrders||[]).some(o=>['courier_accepted','collected'].includes(o.status));
+  const d=A.delivery||{}; const active=(d.myOrders||[]).some(o=>['courier_accepted','collected','waiting_destination','returning','ready_pickup'].includes(o.status));
   if (!d.online && !active) return;
   const now=Date.now(); if (!force && now-(A.lastCourierLocAt||0)<12000) return;
   if (!navigator.geolocation) return;
@@ -4843,7 +4843,7 @@ function viewManagerDashboard(){
   const notes=d.notifications||[];
   h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
   if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
-  h+=notes.length?notes.slice(0,20).map(n=>`<div class="card" onclick="A.openManagerNotification('${esc(n.id)}')" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>Toque para abrir ›</b></div></div>`).join('')
+  h+=notes.length?notes.slice(0,50).map(n=>`<div class="card" onclick="A.openManagerNotification('${esc(n.id)}')" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>Toque para abrir ›</b></div></div>`).join('')
     :'<div class="empty">Nenhum aviso registrado ainda. Quando alguém se cadastrar ou pedir recuperação de senha, aparece aqui e vibra no seu celular.</div>';
   const openNote=notes.find(n=>n.id===A.openManagerNotificationId);
   if(openNote){
@@ -6264,6 +6264,7 @@ async function applyDeepLink(){
   try {
     if (abrir==='pedidos' && A.user.role==='caregiver') { A.screen='app'; A.tab='home'; render(); }
     else if (abrir==='sos' && A.user.role==='family') { A.screen='app'; A.tab='home'; render(); }
+    else if (abrir==='sos' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; A.msg='🚨 SOS Família acionado — veja os SOS abertos no Painel.'; render(); if(A.refreshManagerDashboard) A.refreshManagerDashboard(true); }
     else if (abrir.startsWith('pedido:')) { const id=abrir.slice(7); if (id) await A.openOrder(id); }
     else if (abrir.startsWith('lojinha:')) {
       A.highlightShopOrderId = abrir.slice(8);

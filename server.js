@@ -933,7 +933,10 @@ function ensureDeclinedPayment(ctx, reason, last4, quote) {
   ctx.payment.cardAttemptAt = null;
   if (ctx.order && ctx.kind !== 'delivery-extra' && ctx.kind !== 'tip') {
     ctx.order.paymentExpiresAt = Math.max(ctx.order.paymentExpiresAt || 0, Date.now() + 30 * 60000);
-    if (ctx.order.status === 'expired_unpaid') ctx.order.status = 'awaiting_payment';
+    if (ctx.order.status === 'expired_unpaid') {
+      reReserveRestoredCredit(ctx.order, ctx.order.familyId || ctx.order.userId, { orderId: ctx.order.id, shopOrderId: ctx.order.id, deliveryOrderId: ctx.order.id });
+      ctx.order.status = 'awaiting_payment';
+    }
   }
 }
 
@@ -1118,7 +1121,9 @@ function markOrderPaid(order, via) {
   if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
   if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', createdAt: Date.now() };
   if (order.payment.status === 'paid') return false;
+  if (order.status === 'awaiting_payment') reReserveRestoredCredit(order, order.familyId, { orderId: order.id });
   order.payment.status = 'paid';
+  order.payment.paidChargeId = order.payment.paidChargeId || order.payment.chargeId || null;
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
@@ -1209,6 +1214,19 @@ function reserveAppCredit(userId, total, refs) {
       kind: 'family_credit_use', note: 'Crédito no app abatido do pagamento', createdAt: Date.now() });
   }
   return { creditApplied, chargeAmount };
+}
+// Pedido expirado (credito devolvido) que revive/paga tarde: debita de novo
+// o credito INTEGRAL abatido, mesmo se o saldo ja foi gasto em outro pedido
+// (saldo pode ficar negativo por dentro e abate creditos futuros). Sem isso
+// a familia ficava com o servico E o credito de volta (revisao 22/12).
+function reReserveRestoredCredit(record, userId, refs) {
+  if (!record || !record.creditRestored || !(record.creditApplied > 0)) return false;
+  db.walletEntries.push({ id: nextId('w'), userId, orderId: (refs && refs.orderId) || null,
+    shopOrderId: (refs && refs.shopOrderId) || null, deliveryOrderId: (refs && refs.deliveryOrderId) || null,
+    tipId: (refs && refs.tipId) || null, type: 'debit', amount: round2(record.creditApplied), status: 'done',
+    kind: 'family_credit_use', note: 'Crédito no app abatido do pagamento (pedido reaberto)', createdAt: Date.now() });
+  record.creditRestored = false;
+  return true;
 }
 function restoreAppCredit(record, userId, note) {
   if (!record || !(record.creditApplied > 0) || record.creditRestored) return false;
@@ -2732,6 +2750,18 @@ function processPreferredReleases(now) {
   }
   return changed;
 }
+// Chegada combinada (arrivalTime) resolvida DENTRO da janela do plantao:
+// noturno 19h-07h com chegada 01:00/06:30 cai na madrugada do dia seguinte,
+// nunca na madrugada do dia inicial (revisao 22/12).
+function arrivalReferenceMs(order) {
+  if (!order || !order.arrivalTime || !order.date) return null;
+  const win = orderPlannedWindow(order);
+  for (const d of [order.date, addDaysStr(order.date, 1), addDaysStr(order.date, -1)]) {
+    const at = spTimeMs(d, order.arrivalTime);
+    if (at != null && at >= win.startsAt - 2 * 3600000 && at <= win.endsAt) return at;
+  }
+  return null;
+}
 function spTimeMs(date, time) {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(time || ''));
   const base = spDateMs(date, 0);
@@ -2895,8 +2925,7 @@ function processOrderAutomations() {
     try {
       if (o.status !== 'pending' || o.caregiverId || !(o.payment && o.payment.status === 'paid')) continue;
       const win = orderPlannedWindow(o);
-      const arrivalAt = o.arrivalTime ? spTimeMs(o.date, o.arrivalTime) : null;
-      const startsAt = arrivalAt && arrivalAt > win.startsAt - 12 * 3600000 && arrivalAt < win.endsAt ? arrivalAt : win.startsAt;
+      const startsAt = arrivalReferenceMs(o) || win.startsAt;
       const rotulo = isCleaningOrder(o) ? 'faxina' : 'plantão';
       const alertStage = Date.now() >= startsAt ? 'inicio' : (Date.now() >= startsAt - 2 * 3600000 ? 'antes' : null);
       if (alertStage && o.noAcceptAlertStage !== alertStage && Date.now() < win.endsAt) {
@@ -3207,7 +3236,7 @@ async function executeManagerCancel(order, manager, opts) {
     order.refundChoice = choice;
     if (order.payment && order.payment.status === 'paid') order.payment.status = 'refunded';
   }
-  releaseOrderBenefits(order); // voucher volta, cupom libera
+  releaseOrderBenefits(order, preview.caregiverPart > 0);
   order.cancelledBy = 'manager';
   order.cancelPhase = preview.phase;
   order.cancelFee = preview.fee;
@@ -3249,7 +3278,7 @@ async function executeManagerCancel(order, manager, opts) {
 
 function orderView(order, viewer) {
   const o = { ...order, durationLabel: durationLabel(order) }; delete o._prevChargeIds; delete o.duplicateCredits;
-  if (!viewer || viewer.role !== 'manager') delete o.managerCancel; // detalhe interno da Gestora
+  if (!viewer || viewer.role !== 'manager') { delete o.managerCancel; delete o.withdrawals; delete o.refusedBy; delete o.dispatchLog; delete o.familyChoiceLog; } // detalhe interno da Gestora
   if (o.payment) { o.payment = { ...o.payment }; delete o.payment.invoiceUrl; }
   if (viewer) {
     const fam = findUserById(order.familyId);
@@ -3433,7 +3462,10 @@ function findUsableCoupon(code) {
   if (c.maxUses && (c.usedCount || 0) >= c.maxUses) return null;
   return c;
 }
-function releaseOrderBenefits(order) {
+function releaseOrderBenefits(order, keepBenefits) {
+  // Taxa/proporcional ja pago ao cuidador = beneficio consumido: voucher e
+  // cupom NAO voltam p/ reutilizar (senao cuidado gratis repetido, 22/12).
+  if (keepBenefits) { order.voucherRestored = true; order.couponReleased = true; return; }
   if (order.voucherId && !order.voucherRestored) {
     const v = (db.vouchers || []).find(x => x.id === order.voucherId);
     if (v && v.status === 'used' && v.usedOrderId === order.id) { v.status = 'available'; v.usedOrderId = null; v.usedAt = null; }
@@ -3529,8 +3561,9 @@ async function materializeRecurrencesInner(familyId) {
       if (shiftTimeLockError(date, rec.duration, rec.shift)) continue;
       const occStartsAt = rec.duration === 24 ? spDateMs(date, 7)
         : spDateMs(date, rec.shift === 'night' ? 19 : 7);
-      // Ocorrencia que ja comecou nao nasce cobrando periodo parcial/passado.
-      if (occStartsAt && occStartsAt <= Date.now()) continue;
+      // Ocorrencia que ja comecou ha mais de 3h nao nasce; dentro das
+      // primeiras 3h ainda nasce (familia pode pedir dentro do turno).
+      if (occStartsAt && occStartsAt <= Date.now() - 3 * 3600000) continue;
       const baseTotal = computePrice(db.settings, rec.place, rec.duration, rec.level, rec.shift);
       if (baseTotal == null) continue;
       const dynP = applyDynamic(baseTotal, date, rec.shift, rec.duration);
@@ -3563,7 +3596,7 @@ async function materializeRecurrencesInner(familyId) {
         medicationReminders: [],
         recurrenceId: rec.id, recurrenceKey: key,
         status: 'awaiting_payment',
-        paymentExpiresAt: Math.min(Date.now() + 7 * 86400000, occStartsAt || Date.now() + 7 * 86400000),
+        paymentExpiresAt: occStartsAt ? occStartsAt + 3 * 3600000 : Date.now() + 7 * 86400000,
         dispatchedAt: null, paidAt: null, refundChoice: null,
         lat: rec.lat != null ? rec.lat : null, lng: rec.lng != null ? rec.lng : null, geocoded: rec.lat != null,
         startedAtReal: null, endsAt: null, completedAt: null, caregiverLat: null, caregiverLng: null, caregiverLocAt: null,
@@ -3591,6 +3624,7 @@ async function materializeRecurrencesInner(familyId) {
       db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: rec.familyId, fromUserId: 'manager', fromRole: 'manager',
         text: '🔁 Lembrete do plantão recorrente de ' + date.split('-').reverse().join('/') + ': pague para liberar o chamado aos cuidadores.', kind: 'system', createdAt: Date.now() });
       changed = true;
+      sendPushToUsers([rec.familyId], { title: '🔁 Plantão recorrente de ' + date.split('-').reverse().join('/'), body: 'Pague para liberar o chamado aos cuidadores.', tag: 'recorrencia-' + order.id, url: '/?abrir=pedido:' + order.id, kind: 'recurrence', orderId: order.id }, { urgency: 'high', ttl: 86400 });
       if (order.status === 'pending') pushNewOrder(order);
     }
   }
@@ -3604,6 +3638,7 @@ async function materializeRecurrencesInner(familyId) {
 // pagamento confirmado (webhook/polling Asaas; simulado sem provedor real).
 async function creditTipIfPaid(tip) {
   if (!tip || tip.status !== 'paid' || tip.credited) return false;
+  reReserveRestoredCredit(tip, tip.familyId, { orderId: tip.orderId, tipId: tip.id });
   const order = findOrder(tip.orderId);
   if (!order) return false;
   tip.credited = true; tip.creditedAt = Date.now();
@@ -3968,11 +4003,9 @@ function markShopOrderPaid(order, via) {
   }
   // Pagou tarde apos expirar: credito ja devolvido e re-reservado, senao
   // a familia ficava com a mercadoria E o credito de volta.
-  if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
-    const re = reserveAppCredit(order.userId, order.creditApplied, { shopOrderId: order.id });
-    order.creditApplied = re.creditApplied; order.creditRestored = false;
-  }
+  if (['awaiting_payment','expired_unpaid'].includes(order.status)) reReserveRestoredCredit(order, order.userId, { shopOrderId: order.id });
   order.payment.status = 'paid';
+  order.payment.paidChargeId = order.payment.paidChargeId || order.payment.chargeId || null;
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
@@ -4412,11 +4445,9 @@ function markDeliveryOrderPaid(order, via) {
       deliveryNotify(order, managerIds(), '⚠️ Pagamento de farmácia confirmado após expirar, sem estoque: R$ ' + amount.toFixed(2).replace('.', ',') + ' creditados no app da família.', '⚠️ Farmácia: pagamento sem estoque');
     });
   }
-  if (order.status === 'expired_unpaid' && order.creditRestored && order.creditApplied > 0) {
-    const re = reserveAppCredit(order.familyId, order.creditApplied, { deliveryOrderId: order.id });
-    order.creditApplied = re.creditApplied; order.creditRestored = false;
-  }
+  if (['awaiting_payment','expired_unpaid'].includes(order.status)) reReserveRestoredCredit(order, order.familyId, { deliveryOrderId: order.id });
   order.payment.status = 'paid';
+  order.payment.paidChargeId = order.payment.paidChargeId || order.payment.chargeId || null;
   order.payment.paidAt = Date.now();
   order.payment.paidVia = via || null;
   order.paidAt = order.payment.paidAt;
@@ -4571,7 +4602,9 @@ function applyDeliveryExtra(order, extra) {
     } catch (e) { /* aviso nao desfaz */ }
     return true;
   }
+  reReserveRestoredCredit(extra, order.familyId, { deliveryOrderId: order.id });
   extra.appliedAt = Date.now(); extra.status = 'paid'; extra.paidAt = extra.paidAt || Date.now();
+  extra.paidChargeId = extra.paidChargeId || extra.chargeId || null;
   order.total = round2(order.total + extra.amount);
   order.deliveryFee = round2(order.deliveryFee + extra.amount);
   if (extra.purpose === 'bonus') {
@@ -5057,6 +5090,8 @@ async function handleApi(req, res, pathname, body) {
       || (pay.externalReference && String(pay.externalReference).startsWith('shop:')
         ? (db.shopOrders || []).find(o => o.id === String(pay.externalReference).slice(5)) : null));
     if (shopOrder) {
+      const foreignCharge = shopOrder.payment && shopOrder.payment.chargeId && pay.id !== shopOrder.payment.chargeId && pay.id !== shopOrder.payment.paidChargeId;
+      if (foreignCharge && ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { await saveDb(); return sendJson(res, 200, { ok: true, ignored: 'cobranca antiga estornada' }); }
       const state = shopOrder.payment ? syncAsaasPayment(shopOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') {
         if (shopOrder.payment.status === 'paid' && shopOrder.payment.paidChargeId && pay.id !== shopOrder.payment.paidChargeId) {
@@ -5081,6 +5116,8 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { ok: true });
     }
     if (deliveryOrder) {
+      const foreignCharge = deliveryOrder.payment && deliveryOrder.payment.chargeId && pay.id !== deliveryOrder.payment.chargeId && pay.id !== deliveryOrder.payment.paidChargeId;
+      if (foreignCharge && ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { await saveDb(); return sendJson(res, 200, { ok: true, ignored: 'cobranca antiga estornada' }); }
       const state = deliveryOrder.payment ? syncAsaasPayment(deliveryOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') {
         if (deliveryOrder.payment.status === 'paid' && deliveryOrder.payment.paidChargeId && pay.id !== deliveryOrder.payment.paidChargeId) {
@@ -5123,6 +5160,8 @@ async function handleApi(req, res, pathname, body) {
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
     if (order) {
+      const foreignCharge = order.payment && order.payment.chargeId && pay.id !== order.payment.chargeId && pay.id !== order.payment.paidChargeId;
+      if (foreignCharge && ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { await saveDb(); return sendJson(res, 200, { ok: true, ignored: 'cobranca antiga estornada' }); }
       const state = order.payment ? syncAsaasPayment(order.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
       if (state === 'confirmed') {
         if (order.payment.status === 'paid' && order.payment.paidChargeId && pay.id !== order.payment.paidChargeId) {
@@ -7077,7 +7116,11 @@ async function handleApi(req, res, pathname, body) {
     }
     let scheduledAtMs = null;
     if (kind === 'elderly_ride' && b.scheduledAt) {
-      scheduledAtMs = Number(b.scheduledAt) || Date.parse(b.scheduledAt);
+      // datetime-local vem sem fuso ("2026-12-24T09:00"): e horario de
+      // Sao Paulo, nao UTC do servidor (revisao 22/12: agendar 9h chamava 5h30).
+      const rawSched = String(b.scheduledAt).trim();
+      const naive = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)/.exec(rawSched);
+      scheduledAtMs = Number(b.scheduledAt) || (naive ? spTimeMs(naive[1], naive[2] + ':' + naive[3]) : Date.parse(rawSched));
       if (!scheduledAtMs || Number.isNaN(scheduledAtMs)) return sendErr(res, 400, 'Data/hora do agendamento inválida.');
       if (scheduledAtMs < Date.now() - 15 * 60000) return sendErr(res, 400, 'Esse horário já passou. Escolha um horário que ainda vai chegar.');
       if (scheduledAtMs > Date.now() + 60 * 86400000) return sendErr(res, 400, 'Agende para no máximo 60 dias.');
@@ -7522,6 +7565,7 @@ async function handleApi(req, res, pathname, body) {
       const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr);
       if (!u.online) return sendErr(res, 409, 'Fique online para aceitar corrida.');
       if (order.status !== 'waiting_courier' || order.courierId) return sendErr(res, 409, 'Esta corrida já foi aceita ou encerrada.');
+      if ((order.refusedCourierIds || []).includes(u.id)) return sendErr(res, 403, 'Você desistiu desta corrida. Ela está aberta para outro condutor.');
       if (extraBlocking(order))
         return sendErr(res, 409, 'A família ainda não pagou o valor extra desta corrida. Aguarde a confirmação para aceitar.');
       if (order.scheduledAt && order.scheduledAt > Date.now() + 30 * 60000)
@@ -7974,7 +8018,7 @@ async function handleApi(req, res, pathname, body) {
     const medMade = materializeMedicationReminders(medClean.templates, order, u.id, { requireFuture: true });
     if (medMade.error) return sendErr(res, 400, medMade.error);
     if (arrival) {
-      const arrivalAt = spTimeMs(orderDate, arrival);
+      const arrivalAt = arrivalReferenceMs(order);
       const early = (medMade.reminders || []).find(r => arrivalAt && r.scheduledAt < arrivalAt);
       if (early) return sendErr(res, 400, 'O lembrete das ' + early.time + ' é antes da chegada combinada (' + arrival + '). Escolha um horário depois que o cuidador chegar.');
     }
@@ -8121,6 +8165,7 @@ async function handleApi(req, res, pathname, body) {
       if (!r) return sendErr(res, 404, 'Lembrete de remédio não encontrado.');
       if (r.status === 'given') return sendJson(res, 200, { order: orderView(order, u), note: 'Este remédio já estava marcado como dado.' });
       if (r.status === 'cancelled') return sendErr(res, 409, 'Este lembrete foi cancelado pela família.');
+      if (r.scheduledAt && Date.now() < r.scheduledAt - 30 * 60000) return sendErr(res, 409, 'Ainda não chegou o horário deste remédio (' + (r.time || '') + '). Marque como dado perto do horário, depois de dar de verdade.');
       r.status = 'given'; r.givenAt = Date.now(); r.givenBy = u.id; r.givenByName = u.name;
       r.note = String((body && body.note) || '').slice(0, 300);
       const text = '✅ Remédio marcado como dado: ' + medicationLabel(r) + ' — confirmado por ' + (u.name || 'cuidador(a)') + ' no app.';
@@ -8313,7 +8358,7 @@ async function handleApi(req, res, pathname, body) {
           await resolveNoCaregiver(order, choice, preview.refundable,
             preview.phase === 'antes_chegada' ? 'cancelamento antes da chegada (taxa de atendimento retida)' : 'cancelamento durante o plantão (proporcional retido)');
         } catch (e) { return sendErr(res, 502, 'Não foi possível concluir: ' + e.message + ' Tente de novo ou escolha crédito no app.'); }
-        releaseOrderBenefits(order); // voucher volta, cupom libera (igual Gestora)
+        releaseOrderBenefits(order, caregiverPart > 0); // igual Gestora
         // Parte retida é dividida: cuidador (deslocamento/tempo) + Gestora.
         if (caregiverPart > 0) await payoutCaregiver(order, caregiverPart, preview.phase === 'antes_chegada' ? 'cancel_fee' : 'proportional');
         if (kept - caregiverPart > 0) db.walletEntries.push({ id: nextId('w'), userId: manager ? manager.id : 'manager', orderId: order.id, type: 'credit', amount: round2(kept - caregiverPart), status: 'available', createdAt: Date.now() });
@@ -8390,8 +8435,10 @@ async function handleApi(req, res, pathname, body) {
       order.status = 'pending';
       order.dispatchedAt = Date.now();
       if (order.preferredCaregiverId === u.id) order.preferredStatus = 'released';
-      order.sexPreferenceStatus = ['female','male'].includes(order.caregiverSexPreference) ? 'awaiting_favorite' : order.sexPreferenceStatus;
-      prepareSexPreferenceDispatch(order);
+      if (order.sexPreferenceStatus !== 'released') { // ja liberado p/ todos: nao fecha de novo
+        order.sexPreferenceStatus = ['female','male'].includes(order.caregiverSexPreference) ? 'awaiting_favorite' : order.sexPreferenceStatus;
+        prepareSexPreferenceDispatch(order);
+      }
       db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: order.familyId, fromUserId: 'manager', fromRole: 'manager', kind: 'caregiver_withdraw',
         text: '⚠️ O profissional que tinha aceitado não poderá ir. Já reabrimos o chamado para outro profissional, sem você pagar de novo. A Gestora foi avisada.', createdAt: Date.now() });
       db.messages.push({ id: nextId('m'), orderId: order.id, toUserId: null, fromUserId: u.id, fromRole: 'caregiver', kind: 'caregiver_withdraw_manager',
@@ -8419,8 +8466,7 @@ async function handleApi(req, res, pathname, body) {
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (order.status !== 'accepted') return sendErr(res, 409, 'pedido não está aguardando chegada');
       const arriveWin = orderPlannedWindow(order);
-      const arriveAt = order.arrivalTime ? spTimeMs(order.date, order.arrivalTime) : null;
-      const arriveRef = arriveAt && arriveAt > arriveWin.startsAt && arriveAt < arriveWin.endsAt ? arriveAt : arriveWin.startsAt;
+      const arriveRef = arrivalReferenceMs(order) || arriveWin.startsAt;
       if (Date.now() < arriveRef - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora. A chegada só pode ser marcada perto do horário combinado.');
       if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já passou do horário. Fale com a Gestora.');
       const alat = Number(body && body.lat), alng = Number(body && body.lng);
@@ -8439,7 +8485,7 @@ async function handleApi(req, res, pathname, body) {
       if (order.caregiverId !== u.id) return sendErr(res, 403, 'este pedido não é seu');
       if (isBlocked(u)) return sendErr(res, 403, 'Seu certificado está bloqueado.');
       if (order.status !== 'arrived') return sendErr(res, 409, 'Primeiro confirme a chegada no endereço (GPS até 300 m), depois inicie o plantão.');
-      if (Date.now() < orderPlannedWindow(order).startsAt - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora de iniciar.');
+      if (Date.now() < (arrivalReferenceMs(order) || orderPlannedWindow(order).startsAt) - 2 * 3600000) return sendErr(res, 409, 'Este plantão é agendado e ainda não chegou a hora de iniciar.');
       if (Date.now() > shiftEndsAt(order)) return sendErr(res, 409, 'Este plantão já passou do horário. Fale com a Gestora.');
       const lat = Number(body && body.lat), lng = Number(body && body.lng);
       const near = await requireNearAddress(order, lat, lng, 'iniciar o plantão');
@@ -8622,7 +8668,7 @@ async function handleApi(req, res, pathname, body) {
       const allowed = u.role === 'manager' || order.familyId === u.id || order.caregiverId === u.id || !!shareForOrder(order.id, u.id);
       if (!allowed) return sendErr(res, 403, 'sem permissão');
       const visible = db.messages.filter(m => m.orderId === order.id &&
-        (u.role === 'manager' || !m.toUserId || m.toUserId === u.id || m.fromUserId === u.id));
+        (u.role === 'manager' || (m.kind !== 'caregiver_withdraw_manager' && (!m.toUserId || m.toUserId === u.id || m.fromUserId === u.id))));
       return sendJson(res, 200, visible.sort((a, b) => a.createdAt - b.createdAt));
     }
 
@@ -8646,8 +8692,9 @@ async function handleApi(req, res, pathname, body) {
   }
 
   if (method === 'GET' && pathname === '/api/sos') {
-    const u = needRole(['family']); if (!u) return;
-    return sendJson(res, 200, db.sosAlerts.filter(a => a.familyId === u.id).sort((a,b)=>b.createdAt-a.createdAt));
+    const u = needRole(['family','manager']); if (!u) return;
+    const list = u.role === 'manager' ? db.sosAlerts : db.sosAlerts.filter(a => a.familyId === u.id);
+    return sendJson(res, 200, list.sort((a,b)=>b.createdAt-a.createdAt));
   }
   if (method === 'POST' && pathname.startsWith('/api/sos/') && pathname.endsWith('/seen')) {
     const u = needRole(['family']); if (!u) return;
@@ -8665,8 +8712,9 @@ async function handleApi(req, res, pathname, body) {
       .filter(o => o.familyId === u.id || o.caregiverId === u.id)
       .map(o => o.id);
     const list = db.messages.filter(m =>
-      m.toUserId === u.id || m.fromUserId === u.id ||
-      (m.orderId && myOrderIds.includes(m.orderId) && !m.toUserId));
+      (u.role === 'manager' || m.kind !== 'caregiver_withdraw_manager') &&
+      (m.toUserId === u.id || m.fromUserId === u.id ||
+      (m.orderId && myOrderIds.includes(m.orderId) && !m.toUserId)));
     return sendJson(res, 200, list.sort((a, b) => b.createdAt - a.createdAt));
   }
 
@@ -9146,7 +9194,8 @@ initDb()
     ensureAutomaticAnticipation(true).then(cfg => { ensureAsaasWebhookEvents(true).catch(() => {});
       if (cfg) console.log('Antecipacao automatica Asaas:', cfg.enabled ? 'LIGADA' : 'nao ligou: ' + cfg.error);
     }).catch(() => {});
-    setInterval(() => { try { if (processOrderAutomations()) saveDb(); } catch(e){} }, 30000);
+    setInterval(() => { try { if (processOrderAutomations()) saveDb(); } catch(e){} materializeRecurrences().catch(() => {}); }, 30000);
+    materializeRecurrences().catch(() => {});
     server.listen(PORT, () => {
       console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);
     });
