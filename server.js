@@ -4357,7 +4357,7 @@ function pharmacyOf(user) {
 }
 function pharmacyView(ph, viewer) {
   if (!ph) return null;
-  const out = { id: ph.id, name: ph.name, address: ph.address, phone: ph.phone,
+  const out = { id: ph.id, name: ph.name, storeType: ph.storeType || '', address: ph.address, phone: ph.phone,
     city: ph.address && ph.address.city || '', status: ph.status,
     ownDelivery: ph.ownDelivery !== false, motoDelivery: ph.motoDelivery !== false,
     createdAt: ph.createdAt };
@@ -5038,7 +5038,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5139,6 +5139,7 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'pharmacy') {
       const addr = await ensureAddressGeo(cleanAddress(pharmacyAddress));
       const ph = { id: nextId('pharm'), ownerUserId: user.id, name: String(pharmacyName).trim().slice(0, 160),
+        storeType: ['farmacia','mercado','padaria','comida','loja'].includes(storeType) ? storeType : 'loja',
         cnpj: String(cnpj).slice(0, 30), email, phone, responsible: String(responsible || name).slice(0, 160),
         address: addr, status: 'pending', ownDelivery: ownDelivery !== false,
         motoDelivery: motoDelivery !== false, createdAt: Date.now() };

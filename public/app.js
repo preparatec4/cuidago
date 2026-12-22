@@ -405,16 +405,20 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
 // endereco/idoso/pedidos da conta anterior. Limpa todo estado do usuario.
 function clearUserState(){
   A.orderFields = {}; A.extras = null; A.mine = []; A.currentOrder = null;
-  A.messages = []; A.alerts = []; A.cardDrafts = {}; A.pharmCart = {};
+  A.messages = []; A.alerts = []; A.cardDrafts = {}; A.pharmCart = {}; A.pharmId=''; A.openStoreId='';
   A.addressConfirmed = ''; A.addressNote = ''; A.confirmedGeo = null;
   A.hospitalResults = []; A.addrSuggestions = []; A.hospitalGeo = null;
   A.orderForm = { service: 'caregiver', cleaningSize: 'small', cleaningArrival: '08:00', place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true };
 }
-A.openStores = async function(){ A.goTab('delivery');
+// Bruno 2026-12-22: "Lojas de entrega" e SO para os lojistas. Nada de
+// pedir moto/carro ali dentro (isso ja existe no botao da frente e na
+// aba Entrega). Clicar na loja abre os produtos dela.
+A.openStores = async function(){ A.goTab('stores');
   try { await reloadDelivery(); } catch(e){}
-  if (A.tab==='delivery' && !isEditing()) render();
-  setTimeout(()=>{ const el=document.getElementById('lojas-parceiras'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); }, 120);
+  if (A.tab==='stores' && !isEditing()) render();
+  window.scrollTo(0,0);
 };
+A.toggleStore = function(id){ A.openStoreId = (A.openStoreId===id ? '' : id); render(); };
 A.logout = function(){ const t=A.token; if(t) fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+t}}).catch(()=>{}); saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; clearUserState(); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
 A.goRole = function(role){ stopLiveSelfie('registration'); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
@@ -711,7 +715,7 @@ function voiceScreenExplanation(){
     home:'Você está no início. O botão vermelho grande pede cuidador. Abaixo ficam seus pedidos ativos, produtos da nossa lojinha em rodízio e seus favoritos.',
     order:'Aqui você pede o cuidador. Escolha casa ou hospital, data e turno, nível do idoso, endereço e pagamento. Se quiser, cadastre o lembrete de remédio, que é opcional. Primeiro paga, depois o chamado libera.',
     orders:'Aqui ficam todos os seus pedidos: aguardando pagamento, buscando cuidador, em andamento, concluídos e cancelados.',
-    delivery:'Aqui você pede entrega de farmácia, mercado, lojas ou encomenda. Você paga antes por Pix ou cartão e acompanha pelo app.',
+    delivery:'Na aba Entrega você pede moto/carro e encomenda. Para comprar de farmácia, mercado, padaria e outras lojas, toque no botão roxo Lojas de entrega na tela inicial, escolha a loja e veja os produtos. Você paga antes por Pix ou cartão.',
     tutorial:'Este é o tutorial. Ele explica passo a passo como pedir cuidador, pagar e acompanhar o plantão.',
     shop:'Esta é a lojinha da Prepara Téc, com utensílios de cuidado do idoso. Adicione ao carrinho. Buscar na loja não tem taxa e você agenda dia e horário. Na entrega, a taxa pela distância aparece antes de pagar.',
     reports:'Aqui ficam os relatórios e sinais vitais dos plantões concluídos.',
@@ -734,7 +738,7 @@ function voiceAnswerFor(q){
   if (has('endereco','hospital','upa','casa')) return 'No pedido, primeiro escolha casa ou hospital. Depois digite o endereço ou o nome do hospital e toque na opção certa que aparece. Confira número, bairro e cidade antes de pagar.';
   if (has('data','turno','12','24','noite','dia')) return 'O plantão de doze horas é dia, das sete às dezenove, ou noite, das dezenove às sete. No de vinte e quatro horas, você escolhe entrar agora com vinte e quatro cheias, entrar agora proporcional até às sete, ou agendar das sete às sete.';
   if (has('acompanhar','filho','familia','codigo')) return 'Na tela do plantão, em Acompanhamento da família, gere um código e envie para outro filho ou familiar. Quem entra com o código só vê localização, relatório e sinais vitais. Não cancela nem paga.';
-  if (has('entrega','farmacia','mercado','moto','carro')) return 'Na aba Entrega você pede farmácia, mercado, lojas em geral ou encomenda. Pague antes por Pix ou cartão. Idoso só viaja de carro, nunca de moto.';
+  if (has('entrega','farmacia','mercado','moto','carro')) return 'Para comprar de farmácia, mercado, padaria ou outra loja, toque no botão roxo Lojas de entrega na tela inicial e escolha a loja. Moto, carro e encomenda ficam no botão Pedir carro ou moto e na aba Entrega. Pague antes por Pix ou cartão. Idoso só viaja de carro, nunca de moto.';
   if (has('cadastro','login','senha','entrar')) return 'Entre como cliente e família com seu e-mail e senha. Se esqueceu a senha, toque em esqueci minha senha na tela de entrada e siga o código enviado.';
   if (has('pedir','cuidador','plantao','como funciona')) return 'Toque em Pedir cuidador. Escolha casa ou hospital, data e turno, como está o idoso, endereço e pagamento. Pague Pix ou cartão. Confirmando o pagamento, o chamado libera para os cuidadores e você acompanha tudo no app.';
   return 'Posso ajudar com pedir cuidador, pagamento Pix ou cartão, favorito, remédio, lojinha, entrega, cancelamento e emergência. Toque numa pergunta pronta ou fale de outro jeito, por exemplo: como pago no Pix?';
@@ -966,6 +970,7 @@ function viewAuth(){
       <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, incluindo o atestado, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
+      <label>Tipo da loja</label><select name="storeType"><option value="farmacia">💊 Farmácia</option><option value="mercado">🛒 Supermercado / mercado</option><option value="padaria">🥖 Padaria</option><option value="comida">🍔 Comida / restaurante / lanche</option><option value="loja">🏪 Outra loja</option></select>
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
       <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
       <label>Rua da loja / farmácia</label><input name="phStreet" required placeholder="Rua">
@@ -1067,7 +1072,7 @@ A.submitRegister = async function(ev){
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
     } else if (A.authRole === 'pharmacy') {
-      body.pharmacyName = f.get('pharmacyName'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
+      body.pharmacyName = f.get('pharmacyName'); body.storeType = f.get('storeType'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
       body.pharmacyAddress = { street:f.get('phStreet'), number:f.get('phNumber'), neighborhood:f.get('phNeighborhood'), city:f.get('phCity') };
       const cnpjDocument = f.get('cnpjDocument');
       if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
@@ -1281,7 +1286,7 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(true); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render(true);
       if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(true); } catch(e){} }
-      if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride')) { try { await reloadDelivery(); render(true); } catch(e){} }
+      if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride'||A.tab==='stores')) { try { await reloadDelivery(); render(true); } catch(e){} }
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(true); }
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
       if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(true); } catch(e){} }
@@ -1876,22 +1881,35 @@ function storeGrossPreview(net, pct){
   const n=Number(net)||0, c=Math.min(90,Math.max(0,Number(pct)||0));
   return Math.round((n/(1-c/100))*100)/100;
 }
-function viewDeliveryFamily(opts){
-  opts = opts || {};
+
+// Tipo da loja para a lista de lojistas (farmacia, mercado, padaria,
+// comida). Cadastro novo escolhe o tipo; loja antiga infere pelo nome.
+function storeTypeInfo(ph){
+  const t = String((ph&&ph.storeType)||'').toLowerCase();
+  const n = String((ph&&ph.name)||'').toLowerCase();
+  if (t==='farmacia' || /farm[aá]cia|drogaria/.test(n)) return {icon:'💊', label:'Farmácia'};
+  if (t==='mercado' || /supermercado|mercado|mercearia|hortifruti/.test(n)) return {icon:'🛒', label:'Supermercado'};
+  if (t==='padaria' || /padaria|panificadora|confeitaria/.test(n)) return {icon:'🥖', label:'Padaria'};
+  if (t==='comida' || /restaurante|lanche|pizza|hamburg|marmita|a[cç]a[ií]|comida/.test(n)) return {icon:'🍔', label:'Comida'};
+  return {icon:'🏪', label:'Loja'};
+}
+// SO lojistas: lista de lojas aprovadas; clicar abre produtos/carrinho/
+// pedido daquela loja. Sem atalho de moto/carro/encomenda aqui dentro —
+// a entrega pela loja ou motoqueiro e escolha do fechamento do pedido.
+function storesOnlyHtml(){
   const d = A.delivery || { pharmacies:[], products:[], myOrders:[], config:{} };
-  const cfg = d.config || {};
-  let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — lojas e encomendas</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
-  <div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Só encomendas:</b> remédio, fralda, documento, exame. <b>Não transportamos pessoa/idoso de moto.</b> Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.</div>
-  <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>${prepaidNote()}`;
-  if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
+  let h = '';
   const pharmacies = (d.pharmacies||[]).filter(ph=>ph.status==='approved');
-  h += `<h2 id="lojas-parceiras">🏪 Lojas parceiras — farmácia, supermercado e quem vende</h2>`;
+  h += `<p class="small muted">Toque numa loja para ver os produtos dela e fazer o pedido. Você paga antes, Pix ou cartão.</p>`;
   if (!pharmacies.length) h += (d.pendingStores>0
     ? `<div class="empty">🏪 <b>${d.pendingStores} loja(s) já se cadastraram</b> e estão aguardando aprovação da Gestora.<br>Assim que a Gestora aprovar e a loja cadastrar os produtos, ela aparece aqui para você pedir.</div>`
     : `<div class="empty">Nenhuma loja parceira aprovada ainda.<br>Quando uma farmácia, supermercado ou outra loja se cadastrar e a Gestora aprovar, ela aparece aqui com os produtos.</div>`);
   pharmacies.forEach(ph=>{
     const products = (d.products||[]).filter(pr=>pr.pharmacyId===ph.id && pr.active);
-    h += `<div class="card"><h3>${esc(ph.name)}</h3><p class="small muted">📍 ${esc(addrText(ph.address))}</p>`;
+    const ti = storeTypeInfo(ph);
+    const open = A.openStoreId===ph.id;
+    h += `<div class="card"><div onclick="A.toggleStore('${ph.id}')" style="cursor:pointer"><h3 style="margin:0">${ti.icon} ${esc(ph.name)} <span class="pill blue">${ti.label}</span></h3><p class="small muted">📍 ${esc(addrText(ph.address))} · ${products.length?products.length+' produto(s)':'ainda sem produtos'} · <b>${open?'toque para fechar ▲':'toque para ver os produtos ›'}</b></p></div>`;
+    if (!open) { h += `</div>`; return; }
     if (!products.length) h += `<p class="small muted">✅ Loja aprovada — ainda está cadastrando os produtos e preços. Volte daqui a pouco para pedir.</p>`;
     products.forEach(pr=>{
       const qty = Math.max(0, Math.round(Number((A.pharmCart||{})[pr.id])||0));
@@ -1916,7 +1934,7 @@ function viewDeliveryFamily(opts){
   if (cartItems.length) {
     const subtotal = Math.round(cartItems.reduce((a,it)=>a+it.line,0)*100)/100;
     const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
-    h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho da loja</h3>
+    h += `<div class="card"><h3 style="margin-top:0">🧺 Carrinho${cartPharmacy?' — '+esc(cartPharmacy.name):''}</h3>
     ${cartItems.map(it=>`<div class="kv"><span>${it.qty}x ${esc(it.pr.name)} <span class="small muted">(${BRL(it.unit)} cada)</span></span><b>${BRL(it.line)}</b></div>`).join('')}
     <div class="kv"><span>Produtos</span><b>${BRL(subtotal)}</b></div>
     <p class="small muted"><b>O preço dos produtos é fixo</b> e não muda conforme quem entrega. Na entrega CuidaGo, a taxa pela distância entra separada; na entrega da loja, não há taxa de entrega do CuidaGo.</p>
@@ -1937,6 +1955,20 @@ function viewDeliveryFamily(opts){
     <button class="${A.deliveryMethod==='card'?'on':''}" onclick="A.deliveryMethod='card';render()">Cartão</button></div>
     <button class="btn btn-green" onclick="A.pharmacyCheckout()">Pagar antes e fechar pedido</button></div>`;
   }
+  return h;
+}
+function viewStores(){
+  return `<h1>🛒 Lojas de entrega</h1>${banner()}
+  <p class="small muted"><b>Farmácia, mercado, comida e muito mais — pediu, chegou.</b></p>` + storesOnlyHtml();
+}
+function viewDeliveryFamily(opts){
+  opts = opts || {};
+  const d = A.delivery || { pharmacies:[], products:[], myOrders:[], config:{} };
+  const cfg = d.config || {};
+  let h = (opts.skipOrders ? `<h2>🛵 CuidaGo Entrega — encomenda e carro para o idoso</h2>` : `<h1>🛵 CuidaGo Entrega</h1>${banner()}`) + `
+  <div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">📦 <b>Só encomendas:</b> remédio, fralda, documento, exame. <b>Não transportamos pessoa/idoso de moto.</b> Não envie dinheiro vivo, joias, armas, drogas ou itens proibidos.</div>
+  <p class="small muted">Corrida a partir de ${BRL(cfg.minFee||6)} (base ${BRL(cfg.baseFee||2)} + ${BRL(cfg.perKm||1.1)}/km + ${BRL(cfg.perMinute||0.15)}/min estimado). Você paga antes, Pix ou cartão.</p>${prepaidNote()}`;
+  if (!opts.skipOrders && (d.myOrders||[]).length) h += `<h2>Meus pedidos de entrega</h2>` + d.myOrders.map(o=>deliveryOrderHtml(o, A.user.role)).join('');
   const saved = ((A.extras||{}).savedAddresses||[])[0] || {};
   h += `<div class="card"><h3 style="margin-top:0">🚗 Carro para o idoso</h3>
   <p class="small muted">Consulta, exame ou hospital — durante o plantão ou agendado. <b>Idoso só de carro, nunca de moto.</b> Preço a partir de ${BRL(cfg.carMinFee||8)}; você vê o valor antes de confirmar e paga Pix/cartão.</p>
@@ -2355,7 +2387,7 @@ function viewDeliveryCaregiver(){
   accepted.forEach(o=>{ h += caregiverRideHtml(o); });
   const others = (d.myOrders||[]).filter(x=>!accepted.some(o=>o.id===x.shiftOrderId));
   if (others.length) h += `<h2>Meus pedidos e corridas</h2>` + others.map(o=>deliveryOrderHtml(o,'caregiver')).join('');
-  h += `<div class="cert-banner ok">🏪 <b>Você também pode comprar:</b> farmácia, padaria, mercado e outras lojas parceiras aqui embaixo, além de busca/entrega de encomenda, carro para o idoso e produtos na aba <b>Loja</b> 🛒. Você paga Pix ou cartão, igual à família.<br><button type="button" class="btn btn-blue btn-sm" onclick="document.getElementById('lojas-parceiras')&&document.getElementById('lojas-parceiras').scrollIntoView({behavior:'smooth'})">🏪 Ver lojas parceiras</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.goTab('shop')">🛒 Abrir Loja</button></div>`;
+  h += `<div class="cert-banner ok">🏪 <b>Você também pode comprar:</b> farmácia, padaria, mercado e outras lojas parceiras aqui embaixo, além de busca/entrega de encomenda, carro para o idoso e produtos na aba <b>Loja</b> 🛒. Você paga Pix ou cartão, igual à família.<br><button type="button" class="btn btn-blue btn-sm" onclick="A.openStores()">🛒 Lojas de entrega</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.goTab('shop')">🛒 Abrir Loja</button></div>`;
   h += viewDeliveryFamily({skipOrders:true});
   return h;
 }
@@ -2557,6 +2589,7 @@ function viewAccountGeneric(title, extra){
 function viewFamily(){
   if (A.tab==='ride') return viewPersonRide();
   if (A.tab==='delivery') return viewDeliveryFamily();
+  if (A.tab==='stores') return viewStores();
   if (A.tab==='shop') return viewShop();
   if (A.tab==='order') return viewOrderForm();
   if (A.tab==='orders') return viewFamilyOrders();
@@ -3694,6 +3727,7 @@ function certBannerHtml(){
 function viewCaregiver(){
   if (A.tab==='tutorial') return viewTutorialCuidador();
   if (A.tab==='delivery') return viewDeliveryCaregiver();
+  if (A.tab==='stores') return viewStores();
   if (A.tab==='shop') return viewShop();
   if (A.tab==='agenda') return viewCaregiverAgenda();
   if (A.tab==='prime') return viewPrime();
