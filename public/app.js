@@ -3026,7 +3026,7 @@ function viewRentalsFamily(){
   let h=`<h1>🛏️ Locação de camas e utensílios hospitalares</h1>${banner()}
   <img src="svc-cama-v2.jpg" alt="Cama hospitalar, cadeira de rodas e cadeira de banho para alugar" style="width:100%;border-radius:18px;display:block;margin:4px 0 10px">
   <div class="row" style="gap:8px;margin:0 0 10px;flex-wrap:wrap"><span class="pill blue">🛏️ Cama hospitalar</span><span class="pill blue">♿ Cadeira de rodas</span><span class="pill blue">🪑 Cadeira de banho</span></div>
-  <p class="small muted">Alugue <b>cama hospitalar, cadeira de rodas, cadeira de banho</b> e outros utensílios de locadores cadastrados e aprovados. O preço é <b>por mês, já com tudo</b>: você paga primeiro por Pix ou cartão, o locador entrega, monta e retira por conta dele, e o contato abre no chat depois do pagamento.</p>${prepaidNote()}`;
+  <p class="small muted">Alugue <b>cama hospitalar, cadeira de rodas, cadeira de banho</b> e outros utensílios de locadores cadastrados e aprovados. O preço é <b>por mês, já com tudo</b>: você paga primeiro por Pix ou cartão, o locador entrega, monta e retira por conta dele, e o contato abre no chat depois do pagamento.</p><div class="cert-banner" style="background:#fff7e6;border:2px solid #f59e0b;font-size:15px">💳 <b>PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo:</b> quando a locação for pelo CuidaGo, <b>não existe pagamento por fora</b> — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação. Tudo é pago aqui no app, por Pix ou cartão, antes do contato. Se alguém pedir dinheiro, Pix direto ou pagamento na entrega, <b>não pague</b> e avise a Gestora pelo app.</div>${prepaidNote()}`;
   if ((d.myOrders||[]).length) h += `<h2>Meus pedidos de locação</h2>` + d.myOrders.map(rentalOrderFamilyHtml).join('');
   const sel=(d.items||[]).find(it=>it.id===A.rentalSelectItem);
   if (sel) {
@@ -3041,6 +3041,7 @@ function viewRentalsFamily(){
     <label>Observação (opcional)</label><input name="note" placeholder="Ex.: é para minha mãe, casa térrea">
     <label>Como você vai pagar?</label><select name="paymentMethod"><option value="pix">Pix — libera na hora</option><option value="card">Cartão de crédito</option></select>
     <p class="small muted">Você paga <b>antes</b>, aqui no app. Só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. Não existe pagar na entrega nem depois.</p>
+    <div class="cert-banner" style="background:#fff7e6;border:2px solid #f59e0b;font-size:15px">💳 <b>PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo:</b> quando a locação for pelo CuidaGo, <b>não existe pagamento por fora</b> — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação. Tudo é pago aqui no app, por Pix ou cartão, antes do contato. Se alguém pedir dinheiro, Pix direto ou pagamento na entrega, <b>não pague</b> e avise a Gestora pelo app.</div>
     <div class="card" style="border:2px solid #1e50c8;background:#f4f8ff">
       <h3 style="margin-top:0">📄 Termo de locação — ${esc((sel.contract&&sel.contract.company)||sel.ownerName||'locador')}</h3>
       <p class="small">Leia antes de pagar. O <b>CuidaGo, juntamente com a Prepara Téc, é só a empresa intermediadora</b>: quem aluga, entrega, busca, leva, monta e retira é o locador. O aceite vale para <b>esta locação</b> e fica registrado com data, hora e versão.</p>
@@ -3207,6 +3208,7 @@ function rentalContractOwnerHtml(d){
   return `<form class="card" style="border:2px solid #1e50c8" onsubmit="return A.submitRentalContract(event)">
   <h3 style="margin-top:0">📄 Meu contrato de locação</h3>
   <div class="cert-banner" style="background:#eef4ff;border:1px solid #1e50c8"><b>Parte fixa travada:</b> o CuidaGo, juntamente com a Prepara Téc, é só a empresa intermediadora. Responsabilidade do aluguel, entregar, buscar, levar, montar, retirar, higiene e manutenção é toda sua, locador. Pagamento só dentro do app, antes do contato, com a comissão do CuidaGo. <b>Isso você não consegue tirar nem alterar.</b> Você edita só a sua parte abaixo.</div>
+  <div class="cert-banner" style="background:#fff7e6;border:2px solid #f59e0b;font-size:15px">💳 <b>PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo:</b> quando a locação for pelo CuidaGo, <b>não existe pagamento por fora</b> — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação. Tudo é pago aqui no app, por Pix ou cartão, antes do contato. Se alguém pedir dinheiro, Pix direto ou pagamento na entrega, <b>não pague</b> e avise a Gestora pelo app.</div>
   <p class="small">${esc(status)}</p>
   <div class="cert-banner ok">🔒 <b>Dados da empresa puxados do seu cadastro</b> (fonte única, travados aqui para não divergir):<br>
   Empresa: <b>${esc(f.companyName||'')}</b>${f.cnpj?' · CNPJ/CPF '+esc(f.cnpj):''} · Responsável: ${esc(f.responsible||'')}<br>
