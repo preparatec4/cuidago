@@ -5415,7 +5415,7 @@ function serveStatic(req, res, pathname, search) {
   const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
   let decodedPath = cleanPath;
   try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
-  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -5427,7 +5427,7 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
