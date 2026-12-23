@@ -386,10 +386,10 @@ function setTabbar(){
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'rental'
     ? [['home','Pedidos','🛏️'],['items','Meus itens','🧰'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['rentals','Locações','🛏️'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
-  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}</button>`).join('');
+  bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}${id==='rentals'&&A.managerRentalPending>0?`<span class="msg-badge blink">${A.managerRentalPending}</span>`:''}</button>`).join('');
   if (A.user.role==='manager') { const on=bar.querySelector('button.on'); if (on) on.scrollIntoView({block:'nearest',inline:'center'}); }
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
@@ -1443,7 +1443,7 @@ async function loadCommon(){
   if (A.user && A.user.role === 'manager') {
     // Pessoas/Finanças/Anúncios carregam só ao abrir a aba (são as respostas
     // mais pesadas, com fotos e documentos). A abertura é o Monitoramento.
-    job(api('GET','/manager/dashboard'), v => { A.manager.dashboard = v; A.manager.notifications = v.notifications || []; A.managerPasswordPending=(v.attention&&v.attention.passwordPending)||0; if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set((v.notifications||[]).map(n=>n.id)); });
+    job(api('GET','/manager/dashboard'), v => { A.manager.dashboard = v; A.manager.notifications = v.notifications || []; A.managerPasswordPending=(v.attention&&v.attention.passwordPending)||0; A.managerRentalPending=(v.attention&&v.attention.rentalsPending)||0; if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds = new Set((v.notifications||[]).map(n=>n.id)); });
     job(api('GET','/manager/monitoring'), v => { A.manager.monitoring = v; A.monitorSignature = monitoringSignature(v); });
     job(api('GET','/manager/orders'), v => { A.manager.orders = v; });
   }
@@ -3000,6 +3000,8 @@ function rentalOrderFamilyHtml(o){
 function viewRentalsFamily(){
   const d=A.rentals||{items:[],myOrders:[]};
   let h=`<h1>🛏️ Locação de camas e utensílios hospitalares</h1>${banner()}
+  <img src="svc-cama-v2.jpg" alt="Cama hospitalar, cadeira de rodas e cadeira de banho para alugar" style="width:100%;border-radius:18px;display:block;margin:4px 0 10px">
+  <div class="row" style="gap:8px;margin:0 0 10px;flex-wrap:wrap"><span class="pill blue">🛏️ Cama hospitalar</span><span class="pill blue">♿ Cadeira de rodas</span><span class="pill blue">🪑 Cadeira de banho</span></div>
   <p class="small muted">Alugue <b>cama hospitalar, cadeira de rodas, cadeira de banho</b> e outros utensílios de locadores cadastrados e aprovados. O preço é <b>por mês, já com tudo</b>: você paga primeiro por Pix ou cartão, o locador entrega, monta e retira por conta dele, e o contato abre no chat depois do pagamento.</p>${prepaidNote()}`;
   if ((d.myOrders||[]).length) h += `<h2>Meus pedidos de locação</h2>` + d.myOrders.map(rentalOrderFamilyHtml).join('');
   const sel=(d.items||[]).find(it=>it.id===A.rentalSelectItem);
@@ -3165,6 +3167,8 @@ A.saveRentalProfile = async function(ev){
 function viewManagerRentals(){
   const d=A.manager.rentals||{owners:[],items:[],orders:[],commissionPct:15};
   let h=`<h1>🛏️ Locações — camas e utensílios</h1>${banner()}
+  <img src="svc-cama-v2.jpg" alt="Cama hospitalar, cadeira de rodas e cadeira de banho" style="width:100%;border-radius:18px;display:block;margin:4px 0 10px">
+  <div class="monitor-stats"><div><b>${d.owners.length}</b><span>locadores cadastrados</span></div><div class="${d.owners.filter(x=>x.approvalStatus==='pending').length?'warn':''}"><b>${d.owners.filter(x=>x.approvalStatus==='pending').length}</b><span>aguardando aprovação</span></div><div><b>${d.items.length}</b><span>itens cadastrados</span></div><div><b>${d.orders.length}</b><span>pedidos de locação</span></div></div>
   <form class="card" onsubmit="return A.saveRentalPct(event)"><h3 style="margin-top:0">Taxa das locações</h3>
   <p class="small muted">O locador digita quanto quer <b>receber por mês</b> e o app coloca a taxa por cima no preço da família (família vê só o total). Ex. com ${d.commissionPct}%: locador quer R$ 300,00 → família paga <b>${BRL(storeGrossPreview(300,d.commissionPct))}</b>, locador recebe R$ 300,00, você fica com ${BRL(storeGrossPreview(300,d.commissionPct)-300)}. Também fica em <b>Preços</b>.</p>
   <label>Taxa da locação (%)</label><input name="commissionPct" type="number" min="0" max="90" step="0.01" value="${d.commissionPct}">
@@ -3599,7 +3603,7 @@ function viewFamilyHome(){
     <button class="svc-tile svc-blue btn-glow btn-glow-blue" onclick="A.orderForm.service='cleaning';A.goTab('order')"><img class="svc-photo" src="svc-faxina.jpg" alt="Profissional fazendo faxina em casa"><span class="svc-name">Peça sua faxina aqui</span><span class="svc-sub">Preço na tela antes de pagar</span></button>
     <button class="svc-tile svc-cyan" onclick="A.goTab('ride')"><img class="svc-photo svc-photo-carro" src="svc-carro-moto.jpg?v=2" alt="Motoqueiro e carro na rua"><span class="svc-name">Peça carro ou moto aqui</span><span class="svc-sub">Transporte, entrega ou buscar o idoso</span></button>
     <button class="svc-tile svc-purple btn-glow btn-glow-purple" onclick="A.openStores()"><img class="svc-photo" src="svc-lojas.jpg" alt="Loja com sacola de entrega"><span class="svc-name">Farmácia, mercado e padaria</span><span class="svc-sub">Peça aqui e receba em casa — pediu, chegou</span></button>
-    <button class="svc-tile svc-orange" onclick="A.openRentals()"><img class="svc-photo" src="svc-cama.jpg" alt="Cama hospitalar e cadeira de rodas em casa"><span class="svc-name">Camas hospitalares e insumos</span><span class="svc-sub">Alugue cama, cadeira de rodas e de banho — entrega em casa</span></button>
+    <button class="svc-tile svc-orange" onclick="A.openRentals()"><img class="svc-photo" src="svc-cama-v2.jpg" alt="Cama hospitalar, cadeira de rodas e cadeira de banho em casa"><span class="svc-name">Camas hospitalares e insumos</span><span class="svc-sub">Alugue cama, cadeira de rodas e de banho — entrega em casa</span></button>
   </div>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
@@ -5607,6 +5611,7 @@ function viewManager(){
 A.refreshManagerDashboard = async function(renderAfter){
   try { const v=await api('GET','/manager/dashboard'); A.manager.dashboard=v; A.manager.notifications=v.notifications||[];
     A.managerPasswordPending=(v.attention&&v.attention.passwordPending)||0;
+    A.managerRentalPending=(v.attention&&v.attention.rentalsPending)||0;
     if (!A.managerNotificationSeenIds) A.managerNotificationSeenIds=new Set((v.notifications||[]).map(n=>n.id));
     if (renderAfter && A.tab==='dashboard' && !isEditing()) render();
   } catch(e){ if(renderAfter){A.err=e.message;render();} }
@@ -5853,6 +5858,18 @@ function viewManagerDashboard(){
     <div onclick="A.managerOrdersTab('all','all')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.active||0}</b><span>plantões ativos · toque para ver</span></div>
     <div class="${at.openSos?'danger':''}" onclick="A.goTab('monitoring')" style="cursor:pointer" title="Toque para ver no monitoramento"><b>${at.openSos||0}</b><span>SOS abertos · toque para ver</span></div>
   </div>`;
+  const rent=d.rentals||{}; const rentBy=by.rental||{};
+  h+=`<div class="card" style="border:3px solid #ea580c"><h3 style="margin-top:0">🛏️ Locações — camas hospitalares e insumos</h3>
+    <div class="monitor-stats">
+      <div onclick="A.goTab('rentals')" style="cursor:pointer"><b>${rent.owners!=null?rent.owners:(rentBy.total||0)}</b><span>locadores cadastrados · toque para gerir</span></div>
+      <div class="${rent.pending?'warn':''}" onclick="A.goTab('rentals')" style="cursor:pointer"><b>${rent.pending!=null?rent.pending:(rentBy.pending||0)}</b><span>aguardando sua aprovação</span></div>
+      <div><b>${rent.approved||0}</b><span>locadores aprovados</span></div>
+      <div><b>${rentBy.today||0}</b><span>cadastraram hoje</span></div>
+      <div><b>${rent.items||0}</b><span>itens para alugar</span></div>
+      <div><b>${rent.ordersActive||0}</b><span>locações em andamento</span></div>
+    </div>
+    <button class="btn btn-green" onclick="A.goTab('rentals')">🛏️ Abrir Locações — aprovar locador, ver itens e pedidos</button>
+    <p class="small muted">Cama hospitalar, cadeira de rodas e cadeira de banho: o locador põe o preço dele, o app joga sua taxa por cima (editável em Locações e em Preços), a família paga primeiro e o locador entrega, monta e retira.</p></div>`;
   const vis=d.visits||{};
   /* Origem das visitas (Bruno 2026-12-23): cada canal com numero proprio,
      mesmo zerado, mantendo o link compartilhado e detalhando o que veio
@@ -5882,7 +5899,7 @@ function viewManagerDashboard(){
     <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
     <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
-    ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
+    ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
   </div>${by.transportBoth?`<p class="small muted">${by.transportBoth} pessoa(s) com moto e carro contam nos dois: motoqueiros e motoristas.</p>`:''}`;
   h+=`<div class="card"><h3 style="margin-top:0">💰 Dinheiro</h3>
@@ -5897,6 +5914,7 @@ function viewManagerDashboard(){
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('finances')">▤ Finanças</button>
     <button class="btn btn-red btn-sm" onclick="A.goTab('radar')">◎ Radar de famílias</button>
     <button class="btn btn-blue btn-sm" onclick="A.goTab('buscador')">🔎 Buscador de Clientes</button>
+    <button class="btn btn-green btn-sm" onclick="A.goTab('rentals')">🛏️ Locações de camas</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">✉ Mensagens</button>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
     ${at.passwordPending>0?`<div class="cert-banner" style="background:#fee2e2;border:2px solid #dc2626"><b>🔑 ${at.passwordPending} pessoa(s) aguardando envio de senha.</b> O automático não alcançou o celular dela(s). Toque para abrir só quem precisa e enviar daqui.<br><button type="button" class="btn btn-red btn-sm" onclick="A.openPasswordPendencies('')">🔑 Abrir Senhas pendentes</button></div>`:''}
