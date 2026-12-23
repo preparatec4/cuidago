@@ -6364,7 +6364,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
-  '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4',
+  '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg',
   '.apk': 'application/vnd.android.package-archive',
   '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
