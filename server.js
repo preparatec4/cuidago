@@ -346,6 +346,21 @@ function managerStatementData() {
   const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
   const paidAt = o => (o && o.payment && o.payment.paidAt) || o.paidAt || o.createdAt || 0;
   const isPaid = o => o && o.payment && o.payment.status === 'paid';
+  // Taxa Asaas registrada de verdade: antecipacao registrada ou diferenca
+  // valor x liquido oficial guardada do Asaas. Sem registro: null
+  // ("nao registrado" no relatorio fiscal — nunca estimar como fato).
+  const feeInfo = o => {
+    const p = (o && o.payment) || {};
+    if (p.anticipation && p.anticipation.fee != null && isFinite(Number(p.anticipation.fee)))
+      return { fee: round2(Number(p.anticipation.fee)), feeLabel: 'taxa de antecipação registrada' };
+    if (p.asaasValue != null && p.asaasNetValue != null)
+      return { fee: round2(Math.max(0, p.asaasValue - p.asaasNetValue)), feeLabel: 'taxa Asaas (valor − líquido oficial)' };
+    return { fee: null, feeLabel: 'não registrado' };
+  };
+  const payFields = o => ({ ...feeInfo(o),
+    chargeId: (o.payment && o.payment.chargeId) || null,
+    paymentAmount: o.payment && o.payment.amount != null ? round2(o.payment.amount) : null,
+    provider: (o.payment && o.payment.provider) || null });
   const rows = [];
   for (const o of (db.orders || [])) {
     if (!isPaid(o)) continue;
@@ -358,7 +373,7 @@ function managerStatementData() {
       clientName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
       professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
       total: round2(o.total || 0), professionalPart: round2((o.split && o.split.caregiver) || 0),
-      housePart: round2((o.split && o.split.manager) || 0), fee: 0,
+      housePart: round2((o.split && o.split.manager) || 0), ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.deliveryOrders || [])) {
@@ -380,7 +395,7 @@ function managerStatementData() {
       professionalLabel: loja ? 'Loja + entrega' : (car ? 'Motorista' : 'Motoqueiro'),
       total: round2(o.total || 0),
       professionalPart: round2((o.courierAmount || 0) + (o.pharmacyAmount || 0)),
-      housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)), fee: 0,
+      housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)), ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.shopOrders || [])) {
@@ -391,7 +406,7 @@ function managerStatementData() {
       itemsText: shopItems || null,
       clientName: nameOf(o.userId), professionalName: null, professionalLabel: 'Entrega',
       total: round2(o.total || 0), professionalPart: 0,
-      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), fee: 0,
+      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.rentalOrders || [])) {
@@ -402,8 +417,30 @@ function managerStatementData() {
       clientName: nameOf(o.familyId), professionalName: nameOf(o.ownerId),
       professionalLabel: 'Locador',
       total: round2(o.total || 0), professionalPart: round2(o.rentalAmount || 0),
-      housePart: round2(o.platformAmount || 0), fee: 0,
+      housePart: round2(o.platformAmount || 0), ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
+  }
+  // Prime pago (receita 100% da casa) e gorjetas pagas (100% do cuidador).
+  // Limitacao honesta: o Prime guarda so a cobranca mais recente por pessoa.
+  for (const u of (db.users || [])) {
+    const p = u.prime && u.prime.payment;
+    if (!p || p.status !== 'paid') continue;
+    rows.push({ id: 'prime-' + u.id, at: p.paidAt || p.createdAt || 0, category: 'prime',
+      categoryLabel: '⭐ Prime', whatLabel: 'Assinatura Prime (30 dias)',
+      clientName: u.name || null, professionalName: null, professionalLabel: 'Prepara Téc/CuidaGo',
+      total: round2(p.amount || 0), professionalPart: 0, housePart: round2(p.amount || 0),
+      ...payFields({ payment: p }), method: u.prime.method || p.method || null, status: 'completed' });
+  }
+  for (const t of (db.tips || [])) {
+    if (t.status !== 'paid') continue;
+    rows.push({ id: t.id, at: t.paidAt || t.createdAt || 0, category: 'gorjeta',
+      categoryLabel: '💝 Gorjeta', whatLabel: 'Gorjeta para o cuidador (100% dele)',
+      clientName: nameOf(t.familyId), professionalName: nameOf(t.caregiverId),
+      professionalLabel: 'Cuidador(a)',
+      total: round2(t.amount || 0), professionalPart: round2(t.amount || 0), housePart: 0,
+      fee: null, feeLabel: 'não registrado', chargeId: t.chargeId || null,
+      paymentAmount: t.chargeAmount != null ? round2(t.chargeAmount) : null,
+      provider: t.provider || null, method: t.method || null, status: 'completed' });
   }
   rows.sort((a, b) => b.at - a.at);
   const sum = (list, fn) => round2(list.reduce((a, x) => a + (Number(fn(x)) || 0), 0));
@@ -416,12 +453,20 @@ function managerStatementData() {
   }
   // Estornos e créditos devolvidos ao cliente (valores reais registrados).
   const refunds = [];
-  for (const o of [...(db.orders || []), ...(db.deliveryOrders || []), ...(db.shopOrders || []), ...(db.rentalOrders || [])]) {
+  const refundSources = [
+    ...(db.orders || []).map(o => [o, isCleaningOrder(o) ? 'faxina' : 'cuidador', isCleaningOrder(o) ? '🧹 Faxina' : '🧑‍⚕️ Cuidador', nameOf(o.caregiverId)]),
+    ...(db.deliveryOrders || []).filter(o => o.kind !== 'shop').map(o => [o, (o.kind === 'pharmacy' || o.pharmacyId) ? 'lojas' : 'transporte', (o.kind === 'pharmacy' || o.pharmacyId) ? '💊 Lojas de entrega' : '🛵🚗 Moto/carro', nameOf(o.courierId)]),
+    ...(db.shopOrders || []).map(o => [o, 'lojinha', '🛒 Lojinha Prepara Téc', null]),
+    ...(db.rentalOrders || []).map(o => [o, 'locacao', '🛏️ Locações', nameOf(o.ownerId)]),
+  ];
+  for (const [o, category, categoryLabel, professionalName] of refundSources) {
     const st = o.payment && o.payment.status;
     if (st === 'refunded' || st === 'credited' || ['refund', 'credit'].includes(o.refundChoice)) {
       refunds.push({ id: o.id, at: o.refundResolvedAt || o.updatedAt || o.createdAt || 0,
         kind: st === 'credited' || o.refundChoice === 'credit' ? 'crédito no app' : 'estorno',
+        category, categoryLabel, professionalName,
         clientName: nameOf(o.familyId || o.userId),
+        total: round2(o.total || 0),
         amount: round2(o.refundableAmount != null ? o.refundableAmount : (o.total || 0)) });
     }
   }
@@ -568,6 +613,119 @@ function managerStatementData() {
       payoutDoneTotal: sum(payouts.filter(p => p.done), p => p.amount),
       pendingPayoutTotal: sum(pendingPayouts, p => p.amount),
       openHousePart } };
+}
+
+
+// Relatorio fiscal mensal da Gestora (Bruno 2026-12-23): separa o que so
+// PASSOU pelo Asaas (repasse de terceiro) do que e receita da casa
+// (comissao), para contador/MEI/IR nao tratarem o bruto como faturamento.
+// So dados reais registrados; taxa Asaas sem registro = "nao registrado".
+function fiscalMonthKey(at) {
+  return new Date((at || 0) - 3 * 3600000).toISOString().slice(0, 7); // America/Sao_Paulo
+}
+function managerFiscalReport(monthRaw) {
+  const nowKey = fiscalMonthKey(Date.now());
+  const month = /^\d{4}-\d{2}$/.test(String(monthRaw || '')) ? String(monthRaw) : nowKey;
+  const st = managerStatementData();
+  const rows = (st.rows || []).filter(r => fiscalMonthKey(r.at) === month)
+    .sort((a, b) => a.at - b.at);
+  const refunds = (st.refunds || []).filter(r => fiscalMonthKey(r.at) === month)
+    .sort((a, b) => a.at - b.at);
+  const sum = (list, fn) => round2(list.reduce((a, x) => a + (Number(fn(x)) || 0), 0));
+  const gross = sum(rows, r => r.total);
+  const repasse = sum(rows, r => r.professionalPart);
+  const commissionGross = sum(rows, r => r.housePart);
+  const feesKnown = sum(rows.filter(r => r.fee != null), r => r.fee);
+  const feesUnknownCount = rows.filter(r => r.fee == null).length;
+  const refundTotal = sum(refunds, r => r.amount);
+  const byCategory = {};
+  for (const r of rows) {
+    const c = byCategory[r.category] || (byCategory[r.category] = { category: r.category, label: r.categoryLabel, count: 0, gross: 0, repasse: 0, commission: 0, feesKnown: 0, feesUnknownCount: 0 });
+    c.count++; c.gross = round2(c.gross + r.total); c.repasse = round2(c.repasse + r.professionalPart);
+    c.commission = round2(c.commission + r.housePart);
+    if (r.fee != null) c.feesKnown = round2(c.feesKnown + r.fee); else c.feesUnknownCount++;
+  }
+  const byReceiver = {};
+  for (const r of rows) {
+    const name = r.professionalName || (r.professionalPart > 0 ? '(recebedor não identificado no pedido)' : 'Prepara Téc/CuidaGo (receita própria)');
+    const k = name + '|' + (r.professionalLabel || '');
+    const c = byReceiver[k] || (byReceiver[k] = { name, label: r.professionalLabel || '', count: 0, gross: 0, repasse: 0, commission: 0 });
+    c.count++; c.gross = round2(c.gross + r.total); c.repasse = round2(c.repasse + r.professionalPart);
+    c.commission = round2(c.commission + r.housePart);
+  }
+  const months = [...new Set([...(st.rows || []), ...(st.refunds || [])].map(r => fiscalMonthKey(r.at)).filter(m => /^\d{4}-\d{2}$/.test(m)))].sort().reverse();
+  if (!months.includes(nowKey)) months.unshift(nowKey);
+  return {
+    month, months, generatedAt: Date.now(),
+    totals: {
+      count: rows.length, gross, repasse, commissionGross,
+      feesKnown, feesUnknownCount,
+      // Liquida so apos taxas REGISTRADAS; se houver taxa nao registrada,
+      // o valor real pode ser menor — a tela avisa, nao estima.
+      commissionNetAfterKnownFees: round2(commissionGross - feesKnown),
+      refundCount: refunds.length, refundTotal,
+      grossMinusRefunds: round2(gross - refundTotal),
+      unclassified: round2(gross - repasse - commissionGross),
+    },
+    byCategory: Object.values(byCategory).sort((a, b) => b.gross - a.gross),
+    byReceiver: Object.values(byReceiver).sort((a, b) => (b.repasse + b.commission) - (a.repasse + a.commission)),
+    rows, refunds,
+    notes: [
+      'Valor bruto = tudo que o cliente pagou e passou pelo Asaas. Não é faturamento da Prepara Téc/CuidaGo.',
+      'Repasse = parte do profissional/locador/lojista (dinheiro de terceiro). Comissão bruta = parte da casa antes das taxas do Asaas.',
+      'Taxa Asaas só aparece quando registrada de verdade (antecipação registrada ou valor × líquido oficial do Asaas). Sem registro: "não registrado" — confira no extrato do Asaas, aqui não se estima.',
+      'Estornos/créditos do mês são listados à parte; um estorno pode se referir a pagamento de mês anterior. Confira com o contador antes de fechar o mês.',
+      'Prime guarda só a cobrança mais recente de cada pessoa; renovações antigas podem não aparecer aqui.',
+      'Relatório de apoio ao contador — não substitui nota fiscal nem a conferência no Asaas.',
+    ],
+  };
+}
+function fiscalReportCsv(rep) {
+  const num = v => v == null ? 'não registrado' : Number(v).toFixed(2).replace('.', ',');
+  const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const when = at => at ? new Date(at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '';
+  const L = [];
+  L.push('Relatório fiscal CuidaGo/Prepara Téc — mês ' + rep.month);
+  L.push('Gerado em;' + when(rep.generatedAt));
+  L.push('');
+  L.push('RESUMO DO MÊS');
+  L.push('Valor bruto que passou pelo Asaas (NÃO é faturamento da casa);' + num(rep.totals.gross));
+  L.push('Repasse a profissionais/locadores/lojistas (dinheiro de terceiro);' + num(rep.totals.repasse));
+  L.push('Comissão bruta da casa (receita antes das taxas Asaas);' + num(rep.totals.commissionGross));
+  L.push('Taxas Asaas registradas;' + num(rep.totals.feesKnown) + ';pedidos sem taxa registrada;' + rep.totals.feesUnknownCount);
+  L.push('Comissão após taxas registradas (pode baixar se houver taxa não registrada);' + num(rep.totals.commissionNetAfterKnownFees));
+  L.push('Estornos/créditos registrados no mês;' + num(rep.totals.refundTotal) + ';quantidade;' + rep.totals.refundCount);
+  L.push('Bruto menos estornos do mês (conferir com contador);' + num(rep.totals.grossMinusRefunds));
+  if (Math.abs(rep.totals.unclassified) >= 0.01)
+    L.push('Diferença não classificada (bruto − repasse − comissão; ex.: taxa de entrega da lojinha);' + num(rep.totals.unclassified));
+  L.push('');
+  L.push('POR TIPO DE SERVIÇO');
+  L.push(['Tipo','Pedidos pagos','Bruto','Repasse','Comissão bruta','Taxas registradas','Sem taxa registrada'].join(';'));
+  for (const c of rep.byCategory)
+    L.push([cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission), num(c.feesKnown), c.feesUnknownCount].join(';'));
+  L.push('');
+  L.push('POR RECEBEDOR');
+  L.push(['Recebedor','Papel','Pedidos','Bruto','Repasse ao recebedor','Comissão da casa'].join(';'));
+  for (const c of rep.byReceiver)
+    L.push([cell(c.name), cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission)].join(';'));
+  L.push('');
+  L.push('DETALHE POR PEDIDO PAGO');
+  L.push(['Data/hora do pagamento','Pedido','Tipo','Descrição','Cliente','Recebedor','Método','Cobrança Asaas','Bruto pago','Repasse','Comissão bruta','Taxa Asaas','Status do pedido'].join(';'));
+  for (const r of rep.rows)
+    L.push([when(r.at), cell(r.id), cell(r.categoryLabel), cell(r.whatLabel || ''), cell(r.clientName || ''),
+      cell(r.professionalName || ''), cell(r.method || ''), cell(r.chargeId || ''),
+      num(r.total), num(r.professionalPart), num(r.housePart),
+      r.fee == null ? 'não registrado' : num(r.fee), cell(r.status || '')].join(';'));
+  L.push('');
+  L.push('ESTORNOS E CRÉDITOS DO MÊS');
+  L.push(['Data/hora','Pedido','Tipo','Natureza','Cliente','Recebedor','Valor devolvido/creditado','Total do pedido'].join(';'));
+  for (const r of rep.refunds)
+    L.push([when(r.at), cell(r.id), cell(r.categoryLabel || ''), cell(r.kind), cell(r.clientName || ''),
+      cell(r.professionalName || ''), num(r.amount), num(r.total)].join(';'));
+  L.push('');
+  L.push('OBSERVAÇÕES');
+  for (const n of rep.notes) L.push(cell(n));
+  return '\uFEFF' + L.join('\r\n') + '\r\n';
 }
 
 // Contador de visitas (Bruno 2026-12-22): conta aberturas reais do site/app
@@ -1128,6 +1286,10 @@ function syncAsaasPayment(payment, pay, event, trustedEvent) {
   if (!payment || !pay) return null;
   payment.asaasStatus = pay.status || payment.asaasStatus || null;
   payment.asaasBillingType = pay.billingType || payment.asaasBillingType || null;
+  // Valores oficiais da cobranca (relatorio fiscal): taxa Asaas real =
+  // valor - liquido, quando o Asaas informa. Sem isso, taxa = nao registrada.
+  if (pay.value != null && isFinite(Number(pay.value))) payment.asaasValue = round2(Number(pay.value));
+  if (pay.netValue != null && isFinite(Number(pay.netValue))) payment.asaasNetValue = round2(Number(pay.netValue));
   if (event) { payment.lastWebhookEvent = event; payment.lastWebhookAt = Date.now(); }
   payment.checkError = null;
   // Confirmacao SO pelo status oficial reconsultado no Asaas: evento do
@@ -7693,6 +7855,21 @@ async function handleApi(req, res, pathname, body) {
       catch (e) { asaas.error = e.message; }
     }
     return sendJson(res, 200, { ...data, asaas });
+  }
+  if (method === 'GET' && pathname === '/api/manager/fiscal-report') {
+    const u = needRole(['manager']); if (!u) return;
+    const month = new URL(req.url, 'http://localhost').searchParams.get('month');
+    return sendJson(res, 200, managerFiscalReport(month));
+  }
+  if (method === 'GET' && pathname === '/api/manager/fiscal-report.csv') {
+    const u = needRole(['manager']); if (!u) return;
+    const month = new URL(req.url, 'http://localhost').searchParams.get('month');
+    const rep = managerFiscalReport(month);
+    const bodyCsv = Buffer.from(fiscalReportCsv(rep), 'utf8');
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="cuidago-relatorio-fiscal-' + rep.month + '.csv"',
+      'Content-Length': bodyCsv.length });
+    return res.end(bodyCsv);
   }
   if (method === 'GET' && pathname === '/api/manager/finances') {
     const u = needRole(['manager']); if (!u) return;

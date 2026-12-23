@@ -6718,8 +6718,87 @@ A.decideSupport = async function(id, decision){
 A.refreshStatement = async function(){
   try { A.manager.statement = await api('GET','/manager/statement'); }
   catch(e){ A.err = e.message; }
+  if (!A.manager.fiscal) A.refreshFiscal(A.fiscalMonth);
   if (A.tab==='statement' && !isEditing()) render();
 };
+A.refreshFiscal = async function(month){
+  try { A.manager.fiscal = await api('GET','/manager/fiscal-report' + (month ? '?month=' + encodeURIComponent(month) : ''));
+    A.fiscalMonth = A.manager.fiscal.month; }
+  catch(e){ A.err = e.message; }
+  if (A.tab==='statement' && !isEditing()) render();
+};
+A.fiscalMonthChange = function(month){ A.fiscalMonth = month; A.manager.fiscal = null; render(); A.refreshFiscal(month); };
+A.downloadFiscalCsv = async function(){
+  try {
+    const res = await fetch('/api/manager/fiscal-report.csv?month=' + encodeURIComponent(A.fiscalMonth || ''),
+      { headers: A.token ? { 'Authorization': 'Bearer ' + A.token } : {} });
+    if (!res.ok) throw new Error('Não consegui gerar o CSV agora (erro ' + res.status + ').');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cuidago-relatorio-fiscal-' + (A.fiscalMonth || '') + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    A.msg = 'CSV do relatório fiscal baixado — é esse arquivo que você manda para o contador.';
+  } catch(e){ A.err = e.message; }
+  render();
+};
+A.printFiscal = function(){
+  const f = A.manager.fiscal; if (!f) return;
+  const t = f.totals;
+  const rowsHtml = (f.rows||[]).map(r => '<tr><td>' + dt(r.at) + '</td><td>' + esc(r.categoryLabel) + '<br><small>' + esc(r.whatLabel||'') + '</small></td><td>' + esc(r.clientName||'') + '</td><td>' + esc(r.professionalName||'—') + '</td><td style="text-align:right">' + BRL(r.total) + '</td><td style="text-align:right">' + BRL(r.professionalPart) + '</td><td style="text-align:right">' + BRL(r.housePart) + '</td><td style="text-align:right">' + (r.fee==null ? 'não registrado' : BRL(r.fee)) + '</td></tr>').join('');
+  const w = window.open('', '_blank');
+  if (!w) { A.err = 'O navegador bloqueou a janela de impressão. Baixe o CSV ou libere pop-ups para imprimir.'; render(); return; }
+  w.document.write('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório fiscal CuidaGo ' + esc(f.month) + '</title>'
+    + '<style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #ccc;padding:5px;text-align:left}.kv{display:flex;justify-content:space-between;border-bottom:1px solid #eee;padding:5px 0}small{color:#555}</style></head><body>'
+    + '<h1>Relatório fiscal CuidaGo/Prepara Téc — ' + esc(f.month) + '</h1>'
+    + '<p>Bruto que passou pelo Asaas <b>não é faturamento da casa</b>: a maior parte é repasse de terceiro. Receita da casa = comissão.</p>'
+    + '<div class="kv"><span>Valor bruto que passou pelo Asaas</span><b>' + BRL(t.gross) + '</b></div>'
+    + '<div class="kv"><span>Repasse a profissionais/locadores/lojistas</span><b>' + BRL(t.repasse) + '</b></div>'
+    + '<div class="kv"><span>Comissão bruta da casa</span><b>' + BRL(t.commissionGross) + '</b></div>'
+    + '<div class="kv"><span>Taxas Asaas registradas (' + t.feesUnknownCount + ' pedido(s) sem taxa registrada)</span><b>' + BRL(t.feesKnown) + '</b></div>'
+    + '<div class="kv"><span>Comissão após taxas registradas</span><b>' + BRL(t.commissionNetAfterKnownFees) + '</b></div>'
+    + '<div class="kv"><span>Estornos/créditos do mês</span><b>' + BRL(t.refundTotal) + '</b></div>'
+    + '<h2>Detalhe por pedido pago</h2><table><tr><th>Pagamento</th><th>Tipo</th><th>Cliente</th><th>Recebedor</th><th>Bruto</th><th>Repasse</th><th>Comissão</th><th>Taxa Asaas</th></tr>'
+    + (rowsHtml || '<tr><td colspan="8">Nenhum pedido pago neste mês.</td></tr>') + '</table>'
+    + '<h2>Observações</h2>' + (f.notes||[]).map(n => '<p><small>' + esc(n) + '</small></p>').join('')
+    + '<script>window.onload=function(){window.print()}<\/script></body></html>');
+  w.document.close();
+};
+function fiscalReportHtml(){
+  const f = A.manager.fiscal;
+  const monthLabel = m => { const p = String(m||'').split('-'); const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+    return p.length === 2 ? (names[Number(p[1])-1] || p[1]) + '/' + p[0] : m; };
+  if (!f) return `<div class="card" style="border:2px solid #7c3aed"><h3 style="margin-top:0">🧾 Relatório fiscal (contador / MEI / imposto)</h3><p class="small muted">Carregando o relatório do mês…</p></div>`;
+  const t = f.totals;
+  return `<div class="card" style="border:2px solid #7c3aed">
+  <h3 style="margin-top:0">🧾 Relatório fiscal (contador / MEI / imposto)</h3>
+  <p class="small">O dinheiro que passa pelo seu Asaas <b>não é todo seu</b>: a maior parte é <b>repasse</b> de quem trabalhou/alugou/vendeu. Sua receita é só a <b>comissão</b>. Este relatório separa isso mês a mês para o contador não tratar o bruto como faturamento.</p>
+  <label>Mês do relatório</label>
+  <select onchange="A.fiscalMonthChange(this.value)">${(f.months||[f.month]).map(m => `<option value="${esc(m)}" ${m===f.month?'selected':''}>${esc(monthLabel(m))}</option>`).join('')}</select>
+  <div class="kv"><span>💵 Bruto que passou pelo Asaas (${t.count} pedido(s) pagos) — <b>não é seu faturamento</b></span><b>${BRL(t.gross)}</b></div>
+  <div class="kv"><span>↪️ Repasse a profissionais/locadores/lojistas (dinheiro de terceiro)</span><b>${BRL(t.repasse)}</b></div>
+  <div class="kv"><span><b>✅ Sua comissão bruta (sua receita antes das taxas)</b></span><b>${BRL(t.commissionGross)}</b></div>
+  <div class="kv"><span>🏦 Taxas Asaas registradas${t.feesUnknownCount ? ' · ⚠️ ' + t.feesUnknownCount + ' pedido(s) sem taxa registrada (conferir no Asaas)' : ''}</span><b>${BRL(t.feesKnown)}</b></div>
+  <div class="kv"><span><b>Sua comissão após taxas registradas</b>${t.feesUnknownCount ? ' (pode baixar com as taxas não registradas)' : ''}</span><b>${BRL(t.commissionNetAfterKnownFees)}</b></div>
+  <div class="kv"><span>↩️ Estornos/créditos registrados no mês (${t.refundCount})</span><b>${BRL(t.refundTotal)}</b></div>
+  ${Math.abs(t.unclassified) >= 0.01 ? `<div class="kv"><span>❔ Diferença não classificada (bruto − repasse − comissão; ex.: entrega da lojinha)</span><b>${BRL(t.unclassified)}</b></div>` : ''}
+  ${(f.byCategory||[]).length ? `<h4 style="margin:12px 0 4px">Por tipo de serviço</h4>` + f.byCategory.map(c =>
+    `<div class="kv"><span>${esc(c.label)} · ${c.count} pago(s)</span><span>bruto <b>${BRL(c.gross)}</b> · repasse <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : '<p class="small muted">Nenhum pedido pago neste mês — relatório zerado, sem número inventado.</p>'}
+  ${(f.byReceiver||[]).length ? `<h4 style="margin:12px 0 4px">Por recebedor</h4>` + f.byReceiver.slice(0,30).map(c =>
+    `<div class="kv"><span>${esc(c.name)}${c.label ? ' · ' + esc(c.label) : ''} · ${c.count} pedido(s)</span><span>repasse <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : ''}
+  ${(f.rows||[]).length ? `<h4 style="margin:12px 0 4px">Detalhe por pedido pago</h4>` + f.rows.slice(0,100).map(r =>
+    `<div class="card" style="margin:6px 0"><div class="kv"><span>${esc(r.categoryLabel)} · ${esc(r.whatLabel||'')}<br><span class="small muted">${dt(r.at)} · ${esc(r.clientName||'cliente')}${r.professionalName ? ' → ' + esc(r.professionalName) : ''}${r.method ? ' · ' + esc(r.method) : ''}${r.chargeId ? ' · cobrança ' + esc(r.chargeId) : ''}</span></span><b>${BRL(r.total)}</b></div>
+    <div class="small muted">Repasse: ${BRL(r.professionalPart)} · <b>Sua comissão: ${BRL(r.housePart)}</b> · Taxa Asaas: ${r.fee==null ? 'não registrado' : BRL(r.fee)}</div></div>`).join('') : ''}
+  ${(f.refunds||[]).length ? `<h4 style="margin:12px 0 4px">Estornos e créditos do mês</h4>` + f.refunds.map(r =>
+    `<div class="kv"><span>${esc(r.categoryLabel||'')} · ${esc(r.kind)} · ${dt(r.at)} · ${esc(r.clientName||'')}</span><b>- ${BRL(r.amount)}</b></div>`).join('') : ''}
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+    <button class="btn btn-blue" style="width:auto" onclick="A.downloadFiscalCsv()">⬇️ Baixar CSV para o contador</button>
+    <button class="btn btn-ghost" style="width:auto" onclick="A.printFiscal()">🖨️ Imprimir / salvar PDF</button>
+  </div>
+  <p class="small muted">${(f.notes||[]).map(n => esc(n)).join('<br>')}</p>
+  </div>`;
+}
 A.toggleStatementDetail = function(){ A.statementDetailOpen = !A.statementDetailOpen; render();
   if (A.statementDetailOpen) { const el = document.getElementById('st-detail'); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); } };
 A.toggleStatementItem = function(id){ A.statementOpenItem = A.statementOpenItem === id ? null : id; render(); };
@@ -6801,6 +6880,7 @@ function viewManagerStatement(){
   • <b>Recebimentos</b> — cada pagamento de cliente, um por um, com a divisão.<br>
   • <b>Estorno</b> — dinheiro devolvido ao cliente (cancelamento ou crédito no app).</p>
   <p class="small muted">Divisão: cuidador e faxina 78% profissional / 22% sua; moto e carro 80% / 20%; lojas taxa embutida no preço (a loja recebe o valor dela inteiro).</p></div>
+  ${fiscalReportHtml()}
   <div class="card"><h3 style="margin-top:0">💸 Sacar a sua parte</h3>
   <div class="kv"><span>Disponível para saque agora (sua parte liberada)</span><b>${BRL(bal.available||0)}</b></div>
   <label>Valor do saque (R$)</label><input id="st-wd-amount" type="number" min="1" step="0.01" placeholder="Ex.: 200,00">
