@@ -2664,6 +2664,12 @@ function normalizeDb(parsed) {
   out.megaAulao.config = { ...seed.megaAulao.config, ...(out.megaAulao.config || {}) };
   if (!Array.isArray(out.megaAulao.config.times) || !out.megaAulao.config.times.length) out.megaAulao.config.times = seed.megaAulao.config.times;
   if (!Array.isArray(out.megaAulao.registrations)) out.megaAulao.registrations = [];
+  // Limpeza unica do cadastro de teste de producao (2026-12-23): remove so
+  // o registro de teste identificado, para nao segurar vaga nem poluir a lista.
+  if (out.megaAulao.testCleanup20261223 !== true) {
+    out.megaAulao.registrations = out.megaAulao.registrations.filter(r => !(r && r.id === 'mega_412_651544b9' && r.name === 'TESTE MUSE APAGAR'));
+    out.megaAulao.testCleanup20261223 = true;
+  }
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
