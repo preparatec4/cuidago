@@ -10356,7 +10356,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       sendPushToUsers([target.id], {
         title: '🔑 Senha provisória do CuidaGo',
         body: 'A Prepara Téc definiu uma senha provisória para você. Entre com ela e crie sua senha nova na hora. Vale 48 horas.',
-        tag: 'provisoria-' + target.id, url: '/?senha=' + provisional + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
+        tag: 'provisoria-' + target.id, url: '/?senha=' + encodeURIComponent(String(b.password)) + '&email=' + encodeURIComponent(target.email || ''), kind: 'password_provisional', requireInteraction: true,
       }, { urgency: 'high', ttl: 172800 });
     }
     if (['courier','driver'].includes(target.role)) {
