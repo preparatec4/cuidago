@@ -16,13 +16,13 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null },
   buscadorFilter: 'all', buscadorEditSubId: '', buscadorEditPkgId: '', buscadorSearch: '',
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messagePersonName: '', messageTitle: '', messageBody: '', messageImage: '', unreadMessages: 0, orderMsgDraft: '',
-  extras: null, demand: null, shop: null, delivery: null, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
+  extras: null, demand: null, shop: null, delivery: null, rentals: null, rentalSelectItem: '', rentalChats: {}, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
   monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
   cancelShiftId: null, cancelShiftFields: {},
@@ -255,7 +255,7 @@ function moneyNote(){
    bem destacado se a familia pagou Pix (cai imediato no fim) ou cartao
    (cai em ate 2 dias uteis), antes de aceitar e depois de aceito. */
 function payMethodBanner(method, contexto){
-  const fim = contexto==='corrida' ? 'no fim da corrida' : contexto==='pedido' ? 'na conclusão do pedido' : 'no fim do plantão';
+  const fim = contexto==='corrida' ? 'no fim da corrida' : contexto==='pedido' ? 'na conclusão do pedido' : contexto==='locacao' ? 'na entrega confirmada' : 'no fim do plantão';
   if (method==='pix') return `<div class="cert-banner ok" style="font-size:1.05em;border:2px solid #1a9e54">⚡ <b>Pagamento em Pix</b> — seu dinheiro cai <b>imediato ${fim}</b>.</div>`;
   if (method==='card') return `<div class="cert-banner" style="font-size:1.05em;background:#fff4d6;border:2px solid #d9a400">💳 <b>Pagamento em cartão</b> — seu dinheiro cai em <b>até 2 dias úteis</b> depois do fim. Não cai na hora.</div>`;
   if (method==='wallet') return `<div class="cert-banner ok" style="font-size:1.05em;border:2px solid #1a9e54">💰 <b>Pagamento com crédito da carteira</b> — cai <b>imediato ${fim}</b>.</div>`;
@@ -375,7 +375,7 @@ function setTabbar(){
   if (!A.user) { bar.classList.add('hidden'); bar.innerHTML=''; $('#btn-logout').classList.add('hidden'); $('#top-role').classList.add('hidden'); return; }
   $('#btn-logout').classList.remove('hidden');
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
-  roleEl.textContent = isCleanerUser(A.user) ? 'Faxineiro(a)' : ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',manager:'Gestora'})[A.user.role] || 'Gestora';
+  roleEl.textContent = isCleanerUser(A.user) ? 'Faxineiro(a)' : ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',rental:'Locador',manager:'Gestora'})[A.user.role] || 'Gestora';
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
@@ -384,7 +384,9 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : A.user.role === 'rental'
+    ? [['home','Pedidos','🛏️'],['items','Meus itens','🧰'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['rentals','Locações','🛏️'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}</button>`).join('');
@@ -406,12 +408,14 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
     ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); }); }
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
   if (A.user && A.user.role==='manager' && tab==='buscador') A.refreshBuscador();
+  if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
+  if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 // Bruno 2026-12-22: trocar de conta no MESMO aparelho nao pode herdar
 // endereco/idoso/pedidos da conta anterior. Limpa todo estado do usuario.
 function clearUserState(){
-  A.orderFields = {}; A.extras = null; A.mine = []; A.currentOrder = null;
+  A.orderFields = {}; A.extras = null; A.mine = []; A.currentOrder = null; A.rentals = null; A.rentalSelectItem=''; A.rentalChats = {};
   A.messages = []; A.alerts = []; A.cardDrafts = {}; A.pharmCart = {}; A.pharmId=''; A.openStoreId='';
   A.addressConfirmed = ''; A.addressNote = ''; A.confirmedGeo = null;
   A.hospitalResults = []; A.addrSuggestions = []; A.hospitalGeo = null;
@@ -616,6 +620,7 @@ function render(preserveScroll){
   else if (A.user.role === 'caregiver') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewCaregiver();
   else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewCourier();
   else if (A.user.role === 'pharmacy') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewPharmacy();
+  else if (A.user.role === 'rental') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewRentalOwner();
   else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
   finish();
@@ -896,6 +901,7 @@ function viewRole(){
     ${card('cleaner','🧹','Sou faxineiro(a)','Receba pedidos de faxina e ganhe por serviço.')}
     ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
+    ${card('rental','🛏️','Locações — camas e utensílios','Alugue cama hospitalar, cadeira de rodas e utensílios. Você põe seu preço; a família paga antes.') }
   </div>${visitCounterHtml()}`;
 }
 
@@ -986,7 +992,7 @@ async function handleGoogleReturn(){
 }
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
-  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
+  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',rental:'Locações — camas e utensílios',manager:'Gestora'})[role] || 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}${visitCounterHtml()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
@@ -1140,6 +1146,15 @@ function viewAuth(){
       <input name="backgroundCheck" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">Tire o atestado no site da Polícia Civil e envie aqui a <b>foto legível ou o PDF</b>. O app confere na hora se é atestado de antecedentes e se está no seu nome/CPF; documento errado bloqueia o cadastro e não fica online. <a href="https://www.mg.gov.br/servico/obter-o-atestado-de-antecedentes-criminais" target="_blank" rel="noopener">Abrir o serviço oficial de Minas Gerais</a>. Só você e a Gestora veem este documento.</p>
       <p class="small muted">✅ <b>Liberação imediata:</b> com cadastro e documentos completos, incluindo o atestado, você já fica online e começa a trabalhar, sem esperar aprovação. Idoso nunca vai de moto — só de carro.</p>`
+      : role==='rental' ? `
+      <label>Nome da empresa / nome que a família vai ver (opcional)</label><input name="rentalName" placeholder="Ex.: Locações Silva — camas hospitalares">
+      <label>Cidade principal</label><input name="city" required placeholder="Ex.: Contagem" list="cuidago-cidades">
+      <label>Cidades/bairros onde você entrega, monta e retira <span class="pill red">obrigatório</span></label>
+      <input name="rentalAreas" required placeholder="Ex.: Contagem, Betim e BH — Eldorado, Centro, Barreiro">
+      <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
+      <input name="docPhoto" type="file" accept="image/*" required>
+      <p class="small muted">Envie a foto inteira e legível do seu RG ou CNH. O app confere na hora se é RG/CNH e se está no seu nome/CPF; foto errada bloqueia o cadastro.</p>
+      <p class="small muted">🛏️ <b>Como funciona:</b> você cadastra suas camas e utensílios com o preço mensal que <b>você quer receber</b>; o app coloca a taxa por cima no preço da família, sem descontar de você. A família <b>paga primeiro</b> (Pix ou cartão) e só depois você recebe o pedido e o contato. Entrega, montagem e retirada são por sua conta. Seu cadastro passa pela <b>aprovação da Gestora</b> antes de aparecer para a família.</p>`
       : role==='pharmacy' ? `
       <label>Nome da loja / farmácia</label><input name="pharmacyName" required placeholder="Nome da loja">
       <label>Logotipo / foto da loja (aparece na lista para o cliente)</label>
@@ -1171,6 +1186,7 @@ function viewAuth(){
 function termsSummary(role){
   const base='Aceito os Termos de Uso. Entendo que a Prepara Téc/CuidaGo é intermediária (plataforma de tecnologia), sem retirar direitos previstos em lei. ';
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
+  if(role==='rental') return base+'Sei que cadastro quanto quero receber por mês e o app embute a taxa no preço da família, sem descontar do meu valor. A família paga antes (Pix imediato na entrega confirmada; cartão em até 2 dias úteis) e só depois recebo o pedido e o contato. Entrega, montagem, higiene, manutenção e retirada são minha responsabilidade, e meu cadastro passa pela aprovação da Gestora.';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
   if(role==='cleaner') return base+'Sei que Pix cai imediato no fim da faxina e cartão cai em até 2 dias úteis. Respondo pela faxina que eu prestar. Transporte até o local é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
@@ -1245,6 +1261,11 @@ A.submitRegister = async function(ev){
       body.cnhPhoto = await documentFileToDataURL(cnhPhoto,'CNH');
       const moto = f.get('motoPhoto');
       if (moto && moto.size) body.motoPhoto = await fileToDataURL(moto);
+    } else if (A.authRole === 'rental') {
+      body.rentalName = f.get('rentalName'); body.city = f.get('city'); body.rentalAreas = f.get('rentalAreas');
+      const doc = f.get('docPhoto');
+      if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
+      body.docPhoto = await documentFileToDataURL(doc,'RG ou CNH');
     } else if (A.authRole === 'pharmacy') {
       body.pharmacyName = f.get('pharmacyName'); body.storeType = f.get('storeType'); body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
       body.pharmacyAddress = { street:f.get('phStreet'), number:f.get('phNumber'), neighborhood:f.get('phNeighborhood'), city:f.get('phCity') };
@@ -1268,6 +1289,7 @@ A.submitRegister = async function(ev){
     if (A.authRole==='cleaner') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber faxinas.';
     if (A.authRole==='transport') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber corridas.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
+    if (A.authRole==='rental') A.msg = 'Cadastro criado! Cadastre seus itens na aba Meus itens — eles aparecem para a família depois da aprovação da Gestora.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
     // preenchido nem as fotos escolhidas.
@@ -1391,6 +1413,7 @@ async function loadCommon(){
     job(api('GET','/family/extras'), v => { A.extras = v; });
     job(api('GET','/shop'), v => { A.shop = v; });
     job(api('GET','/delivery'), v => { A.delivery = v; });
+    job(api('GET','/rentals'), v => { A.rentals = v; });
     job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
   }
   if (A.user && A.user.role === 'caregiver') {
@@ -1404,6 +1427,12 @@ async function loadCommon(){
     job(api('GET','/caregiver/demand'), v => { A.demand = v; });
     job(api('GET','/shop'), v => { A.shop = v; });
     job(api('GET','/delivery'), v => { A.delivery = v; });
+  }
+  if (A.user && A.user.role === 'rental') {
+    job(api('GET','/rentals'), v => { A.rentals = v; });
+    job(api('GET','/wallet'), v => { A.wallet = v; });
+    job(api('GET','/messages'), v => { A.inbox = v; });
+    job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
   }
   if (A.user && ['courier','driver','pharmacy'].includes(A.user.role)) {
     job(api('GET','/delivery'), v => { A.delivery = v; });
@@ -1493,6 +1522,7 @@ async function pollOnce(){
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(true); }
       else if (changed && !isEditing() && A.screen==='app' && (A.tab==='home'||A.tab==='reports'||A.tab==='orders')) render(true);
       if (!isEditing() && A.screen==='app' && A.tab==='shop') { try { await reloadShop(); render(true); } catch(e){} }
+      if (!isEditing() && A.screen==='app' && (A.tab==='rentals'||A.tab==='items'||(A.tab==='home'&&A.user.role==='rental'))) { try { await reloadRentals(); render(true); } catch(e){} }
       if (!isEditing() && A.screen==='app' && (A.tab==='delivery'||A.tab==='ride'||A.tab==='stores')) { try { await reloadDelivery(); render(true); } catch(e){} }
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(true); }
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
@@ -2902,8 +2932,279 @@ function viewAccountGeneric(title, extra){
   ${pushBannerHtml()}`;
 }
 
+
+/* ---------- Locações de camas e utensílios (Bruno 2026-12-23) ---------- */
+async function reloadRentals(){ A.rentals = await api('GET','/rentals'); return A.rentals; }
+A.openRentals = async function(){ A.goTab('rentals'); try { await reloadRentals(); } catch(e){} if (A.tab==='rentals' && !isEditing()) render(); window.scrollTo(0,0); };
+function rentalItemCardHtml(it){
+  return `<div class="card">
+    ${it.photo?`<img src="${esc(it.photo)}" alt="Foto de ${esc(it.name)}" style="width:100%;max-height:220px;border-radius:14px;object-fit:cover;background:#eef2ff">`:`<div style="font-size:52px;text-align:center;padding:14px">🛏️</div>`}
+    <h3 style="margin:8px 0 2px">${esc(it.typeLabel||'')} — ${esc(it.name)}</h3>
+    ${it.description?`<p class="small muted">${esc(it.description)}</p>`:''}
+    <div class="price-big">${BRL(it.price)}<span class="small muted"> /mês</span></div>
+    <p class="small muted">📍 ${esc([it.city,it.areas].filter(Boolean).join(' · ')||'Consulte a entrega')}${it.ownerName?' · locador: '+esc(it.ownerName):''}<br>Entrega, montagem e retirada pelo locador. Você paga primeiro (Pix ou cartão) e o contato abre no chat depois do pagamento.</p>
+    <button class="btn btn-green" onclick="A.rentalSelectItem='${it.id}';render();setTimeout(()=>{const el=document.getElementById('rental-checkout');if(el)el.scrollIntoView({behavior:'smooth'})},60)">Alugar este item</button>
+  </div>`;
+}
+function rentalChatHtml(o){
+  if (!o.contactOpen) return '';
+  const msgs = (A.rentalChats && A.rentalChats[o.id]) || null;
+  let h = `<div class="card" style="border:2px solid #1e9e52"><h3 style="margin-top:0">💬 Conversa da locação</h3>`;
+  if (msgs === null) h += `<button class="btn btn-blue btn-sm" onclick="A.loadRentalChat('${o.id}')">Abrir conversa</button>`;
+  else {
+    h += msgs.length ? msgs.map(m=>`<p class="small" style="margin:6px 0"><b>${m.fromUserId===A.user.id?'Você':(A.user.role==='family'?'Locador':'Família')}:</b> ${esc(m.text)} <span class="muted">${dt(m.createdAt)}</span></p>`).join('')
+      : '<p class="small muted">Nenhuma mensagem ainda. Combine entrega, montagem e retirada aqui.</p>';
+    h += `<div class="row"><input id="rental-chat-${o.id}" placeholder="Escreva para ${A.user.role==='family'?'o locador':'a família'}…" style="flex:1">
+      <button class="btn btn-green btn-sm" style="width:auto" onclick="A.sendRentalChat('${o.id}')">Enviar</button></div>`;
+  }
+  return h + '</div>';
+}
+A.loadRentalChat = async function(id){
+  try { A.rentalChats = A.rentalChats || {}; A.rentalChats[id] = await api('GET','/rentals/orders/'+id+'/messages'); render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.sendRentalChat = async function(id){
+  const el=document.getElementById('rental-chat-'+id); const text=el?el.value.trim():'';
+  if(!text) return;
+  try { await api('POST','/rentals/orders/'+id+'/messages',{text}); await A.loadRentalChat(id); }
+  catch(e){ A.err=e.message; render(); }
+};
+function rentalOrderFamilyHtml(o){
+  const pay=o.payment||{};
+  let h=`<div class="card" id="rental-order-${o.id}">${paymentResultBanner(o.payment,'Pagamento da locação liberado')}
+  <div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.item?o.item.name:'Item')} · ${o.months||1} mês(es)</span><b>${BRL(o.total)}</b></div>
+  <p class="small muted">📅 Entrega pedida: ${o.date?esc(o.date.split('-').reverse().join('/')):'—'} · 📍 ${esc(addrText(o.address))}${o.ownerName?'<br>Locador: '+esc(o.ownerName):''}${o.contactOpen&&o.ownerPhone?' · 📞 '+esc(o.ownerPhone):''}</p>
+  ${creditSummaryHtml(o.total,o.creditApplied||0,'Total da locação')}`;
+  if (o.status==='awaiting_payment' || o.status==='expired_unpaid') {
+    h += `<p class="muted small">${esc(asaasStatusLabel(o))} O locador só recebe o pedido e o contato depois do pagamento confirmado.</p>`;
+    h += paymentDeclinedHtml(o, `A.retryRentalPayment('${o.id}',`);
+    if (o.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Seu pedido <b>não foi cancelado</b>: pague com cartão agora ou tente o Pix de novo mais tarde.</div>`;
+    else if (o.paymentError) h += `<p class="err">${esc(o.paymentError)}</p>`;
+    if (o.paymentMethod==='pix' && pay.chargeId && !pay.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${pay.pixQrError?' Motivo: '+esc(pay.pixQrError):''} Toque abaixo para gerar aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkRentalPayment('${o.id}')">📷 Gerar QR Code Pix aqui</button>`;
+    if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix da locação" src="data:image/png;base64,${pay.pixQrImage}">`;
+    if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
+    h += cardFormHtml('rental-card-'+o.id,'rental',o.id,o.chargeAmount!=null?o.chargeAmount:o.total);
+    h += `<button class="btn btn-green" onclick="A.checkRentalPayment('${o.id}')">Já paguei — conferir</button>`;
+    if (!pay.chargeId) {
+      if (pay.provider==='simulado') h += `<button class="btn btn-ghost" onclick="A.checkRentalPayment('${o.id}')">Confirmar pagamento (teste)</button>`;
+      else h += `<button class="btn btn-ghost" onclick="A.retryRentalPayment('${o.id}','pix')">🔁 Tentar Pix de novo</button>`;
+    }
+    h += `<button class="btn btn-ghost" onclick="A.cancelRentalOrder('${o.id}')">Cancelar pedido</button>`;
+  } else if (pay.status==='paid' && !['cancelled','refused','returned'].includes(o.status)) {
+    h += `<div class="cert-banner ok">✅ Pagamento confirmado — o locador já foi avisado. Combine entrega e montagem pelo chat abaixo.</div>`;
+    if (['paid_waiting_owner','accepted'].includes(o.status)) h += `<button class="btn btn-ghost" onclick="A.cancelRentalOrder('${o.id}')">Cancelar antes da entrega (valor volta em crédito)</button>`;
+  }
+  h += rentalChatHtml(o);
+  return h + '</div>';
+}
+function viewRentalsFamily(){
+  const d=A.rentals||{items:[],myOrders:[]};
+  let h=`<h1>🛏️ Locação de camas e utensílios hospitalares</h1>${banner()}
+  <p class="small muted">Alugue <b>cama hospitalar, cadeira de rodas, cadeira de banho</b> e outros utensílios de locadores cadastrados e aprovados. O preço é <b>por mês, já com tudo</b>: você paga primeiro por Pix ou cartão, o locador entrega, monta e retira por conta dele, e o contato abre no chat depois do pagamento.</p>${prepaidNote()}`;
+  if ((d.myOrders||[]).length) h += `<h2>Meus pedidos de locação</h2>` + d.myOrders.map(rentalOrderFamilyHtml).join('');
+  const sel=(d.items||[]).find(it=>it.id===A.rentalSelectItem);
+  if (sel) {
+    h += `<form class="card" id="rental-checkout" style="border:2px solid #1e9e52" onsubmit="return A.submitRentalCheckout(event,'${sel.id}')">
+    <h3 style="margin-top:0">Alugar: ${esc(sel.name)} — ${BRL(sel.price)}/mês</h3>
+    <label>Quantos meses?</label><select name="months">${[1,2,3,4,5,6,9,12].map(m=>`<option value="${m}">${m} ${m===1?'mês':'meses'} — total ${BRL(sel.price*m)}</option>`).join('')}</select>
+    <label>Data em que precisa da entrega</label><input name="date" type="date" required>
+    <label>Rua da entrega</label><input name="street" required placeholder="Rua / avenida">
+    <div class="row"><div><label>Número</label><input name="number"></div><div><label>Bairro</label><input name="neighborhood"></div></div>
+    <label>Cidade</label><input name="city" required placeholder="Cidade" list="cuidago-cidades" value="${esc(sel.city||'')}">
+    <label>Complemento (opcional)</label><input name="complement" placeholder="Apto, bloco, referência">
+    <label>Observação (opcional)</label><input name="note" placeholder="Ex.: é para minha mãe, casa térrea">
+    <label>Como você vai pagar?</label><select name="paymentMethod"><option value="pix">Pix — libera na hora</option><option value="card">Cartão de crédito</option></select>
+    <p class="small muted">Você paga <b>antes</b>, aqui no app. Só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. Não existe pagar na entrega nem depois.</p>
+    <button class="btn btn-green" type="submit">Solicitar e pagar</button>
+    <button class="btn btn-ghost" type="button" onclick="A.rentalSelectItem='';render()">Voltar à lista</button></form>`;
+  }
+  h += `<h2>Itens para alugar (${(d.items||[]).length})</h2>`;
+  if (!(d.items||[]).length) h += `<div class="empty">Nenhum item de locação disponível ainda.<br>Os locadores estão se cadastrando — volte em breve.</div>`;
+  else h += d.items.map(rentalItemCardHtml).join('');
+  return h;
+}
+A.submitRentalCheckout = async function(ev,itemId){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try {
+    const r=await api('POST','/rentals/checkout',{itemId,months:Number(f.get('months')),date:f.get('date'),
+      address:{street:f.get('street'),number:f.get('number'),neighborhood:f.get('neighborhood'),city:f.get('city'),complement:f.get('complement')},
+      note:f.get('note'),paymentMethod:f.get('paymentMethod')});
+    A.rentalSelectItem=''; await reloadRentals(); try{ A.wallet=await api('GET','/wallet'); }catch(e){}
+    A.msg=r.note||'Pedido criado. Pague para liberar.'; render();
+    setTimeout(()=>{const el=document.getElementById('rental-order-'+r.order.id); if(el) el.scrollIntoView({behavior:'smooth'});},80);
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.checkRentalPayment = async function(id){
+  try { const r=await api('POST','/rentals/orders/'+id+'/payment-check',{}); await reloadRentals();
+    A.msg=r.order&&r.order.payment&&r.order.payment.status==='paid'?'✅ Pagamento confirmado! O locador foi avisado e o chat abriu.':'Ainda não confirmou. Se acabou de pagar, confira de novo em instantes.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.retryRentalPayment = async function(id,method){
+  try { await api('POST','/rentals/orders/'+id+'/payment-retry',{method}); await reloadRentals(); render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.cancelRentalOrder = async function(id){
+  if(!confirm('Cancelar este pedido de locação?')) return;
+  try { const r=await api('POST','/rentals/orders/'+id+'/cancel',{}); await reloadRentals(); try{ A.wallet=await api('GET','/wallet'); }catch(e){} A.msg=r.note||'Pedido cancelado.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+function rentalOrderOwnerHtml(o){
+  let h=`<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.item?o.item.name:'Item')} · ${o.months||1} mês(es)</span><b>você recebe ${BRL(o.rentalAmount)}</b></div>
+  ${payMethodBanner(o.paymentMethod,'locacao')}
+  <p class="small muted">👨‍👩‍👧 ${esc(o.familyName||'Família')}${o.familyPhone?' · 📞 '+esc(o.familyPhone):''}<br>📅 Entrega pedida: ${o.date?esc(o.date.split('-').reverse().join('/')):'—'} · 📍 ${esc(addrText(o.address))}${o.note?'<br>Obs.: '+esc(o.note):''}</p>`;
+  if (o.status==='paid_waiting_owner') h += `<button class="btn btn-green" onclick="A.rentalOrderAction('${o.id}','accept')">✅ Aceitar — vou entregar e montar</button>
+    <button class="btn btn-red" onclick="A.rentalOrderAction('${o.id}','refuse')">Recusar (valor volta à família)</button>`;
+  if (o.status==='accepted') h += `<button class="btn btn-green" onclick="A.rentalOrderAction('${o.id}','deliver')">🛏️ Entreguei e montei</button>
+    <button class="btn btn-red" onclick="A.rentalOrderAction('${o.id}','refuse')">Não vou conseguir (valor volta à família)</button>`;
+  if (o.status==='in_rental') h += `<button class="btn btn-blue" onclick="A.rentalOrderAction('${o.id}','return')">↩️ Retirei o item — encerrar locação</button>`;
+  h += rentalChatHtml(o);
+  return h + '</div>';
+}
+A.rentalOrderAction = async function(id,action){
+  const labels={accept:'Aceitar esta locação?',refuse:'Recusar? O valor pago volta para a família como crédito.',deliver:'Confirmar que entregou e montou? Seu repasse é liberado na carteira.',return:'Confirmar que retirou o item e encerrar a locação?'};
+  if(!confirm(labels[action]||'Confirmar?')) return;
+  try { await api('POST','/rentals/orders/'+id+'/'+action,{}); await reloadRentals(); try{ A.wallet=await api('GET','/wallet'); }catch(e){} A.msg='✅ Feito!'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+function viewRentalOwner(){
+  const d=A.rentals||{myItems:[],orders:[],approvalStatus:A.user.approvalStatus,commissionPct:15};
+  const pct=d.commissionPct!=null?d.commissionPct:15;
+  if (A.tab==='messages') return viewMessagesList();
+  if (A.tab==='wallet') return viewWalletGeneric('Locador');
+  if (A.tab==='account') return viewAccountGeneric('Locador', `<div class="kv"><span>Nome que a família vê</span><b>${esc(A.user.rentalName||A.user.name||'')}</b></div><div class="kv"><span>Cidades/bairros de entrega</span><b>${esc(A.user.rentalAreas||'—')}</b></div><div class="kv"><span>Cadastro</span><b>${d.approvalStatus==='approved'?'✅ aprovado':'⏳ aguardando aprovação da Gestora'}</b></div>`)
+    + `<form class="card" onsubmit="return A.saveRentalProfile(event)"><h3 style="margin-top:0">🛏️ Minha locação</h3>
+      <label>Nome da empresa / nome que a família vê</label><input name="rentalName" value="${esc(A.user.rentalName||'')}" placeholder="Ex.: Locações Silva">
+      <label>Cidade principal</label><input name="city" value="${esc(A.user.city||'')}" list="cuidago-cidades">
+      <label>Cidades/bairros onde você entrega, monta e retira</label><input name="rentalAreas" value="${esc(A.user.rentalAreas||'')}" placeholder="Ex.: Contagem, Betim, BH — Eldorado, Centro">
+      <button class="btn btn-blue" type="submit">Salvar</button></form>`;
+  let h=`<h1>🛏️ Locações — camas e utensílios</h1>${banner()}`;
+  if (d.approvalStatus!=='approved') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro está <b>aguardando aprovação da Gestora</b>. Você já pode cadastrar seus itens aqui embaixo — eles só aparecem para a família depois da aprovação, e você só recebe pedido pago depois de aprovado.</div>`;
+  if (A.tab==='items') {
+    const types=d.types||{cama_manual:'🛏️ Cama hospitalar manual',cama_eletrica:'🛏️ Cama hospitalar elétrica',cadeira_rodas:'♿ Cadeira de rodas',cadeira_banho:'🪑 Cadeira de banho',outro:'🧰 Outro utensílio hospitalar'};
+    h+=`<form class="card" onsubmit="return A.addRentalItem(event)"><h3 style="margin-top:0">➕ Cadastrar item para alugar</h3>
+    <div class="cert-banner ok">💰 <b>Você não perde na comissão.</b> Digite quanto quer <b>receber por mês</b>: o app coloca a taxa de ${pct}% por cima no preço da família. Ex.: quer receber <b>R$ 300,00/mês</b> → família paga <b>${BRL(storeGrossPreview(300,pct))}/mês</b> e você recebe os R$ 300,00. Entrega, montagem e retirada são por sua conta.</div>
+    <label>Tipo do item</label><select name="type">${Object.entries(types).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select>
+    <label>Nome do item</label><input name="name" required placeholder="Ex.: Cama hospitalar elétrica com colchão">
+    <label>Descrição</label><input name="description" placeholder="Ex.: 3 movimentos, grades laterais, colchão incluso">
+    <div class="row"><div><label>Quanto você quer receber (R$/mês)</label><input name="netPrice" type="number" min="0.01" step="0.01" required oninput="A.rentalPricePreview(this,'new')"></div>
+    <div><label>Cidade</label><input name="city" value="${esc(A.user.city||'')}" list="cuidago-cidades"></div></div>
+    <p class="small" id="rental-preview-new">Preço da família: <b>—</b>. Você recebe o valor digitado.</p>
+    <label>Cidades/bairros de entrega deste item</label><input name="areas" value="${esc(A.user.rentalAreas||'')}" placeholder="Ex.: Contagem e Betim">
+    <label>📷 Foto do item</label><input name="photo" type="file" accept="image/*" onchange="A.productPhotoPreview(this,'rental-new')">
+    <img id="product-photo-preview-rental-new" alt="Prévia da foto do item" style="display:none;width:160px;height:160px;border-radius:14px;object-fit:cover;background:#eef2ff">
+    <button class="btn btn-green" type="submit">Cadastrar item</button></form>
+    <h2>Meus itens (${(d.myItems||[]).length})</h2>`;
+    if(!(d.myItems||[]).length) h+=`<div class="empty">Nenhum item ainda. Cadastre o primeiro acima.</div>`;
+    (d.myItems||[]).forEach(it=>{ h+=`<div class="card">${it.photo?`<img src="${esc(it.photo)}" alt="Foto de ${esc(it.name)}" style="width:140px;height:140px;border-radius:14px;object-fit:cover;background:#eef2ff">`:''}
+      <h3>${esc(it.typeLabel||'')} — ${esc(it.name)}</h3>${it.description?`<p class="small muted">${esc(it.description)}</p>`:''}
+      <div class="kv"><span>Você recebe</span><b>${BRL(it.netPrice)}/mês</b></div>
+      <div class="kv"><span>Família paga</span><b>${BRL(it.price)}/mês</b></div>
+      <div class="kv"><span>Entrega</span><b>${esc([it.city,it.areas].filter(Boolean).join(' · ')||'—')}</b></div>
+      <span class="pill ${it.active&&it.ownerApproved?'green':'red'}">${!it.ownerApproved?'aguardando aprovação da Gestora':it.active?'aparecendo para a família':'desativado'}</span>
+      <form onsubmit="return A.updateRentalItem(event,'${it.id}')">
+      <label>Nome</label><input name="name" value="${esc(it.name)}">
+      <label>Descrição</label><input name="description" value="${esc(it.description||'')}">
+      <div class="row"><div><label>Quanto você quer receber (R$/mês)</label><input name="netPrice" type="number" min="0.01" step="0.01" value="${it.netPrice}" oninput="A.rentalPricePreview(this,'${it.id}')"></div>
+      <div><label>Cidade</label><input name="city" value="${esc(it.city||'')}" list="cuidago-cidades"></div></div>
+      <p class="small" id="rental-preview-${it.id}">Família paga: <b>${BRL(it.price)}/mês</b>. Você recebe <b>${BRL(it.netPrice)}/mês</b>.</p>
+      <label>Cidades/bairros de entrega</label><input name="areas" value="${esc(it.areas||'')}">
+      <label>📷 ${it.photo?'Trocar a foto do item':'Colocar a foto do item'}</label><input name="photo" type="file" accept="image/*" onchange="A.productPhotoPreview(this,'rental-${it.id}')">
+      <img id="product-photo-preview-rental-${it.id}" alt="Prévia da foto do item" style="display:none;width:140px;height:140px;border-radius:14px;object-fit:cover;background:#eef2ff">
+      <button class="btn btn-blue btn-sm" type="submit">Salvar item</button></form>
+      <button class="btn btn-ghost btn-sm" onclick="A.toggleRentalItem('${it.id}',${it.active?'false':'true'})">${it.active?'Desativar':'Ativar'}</button></div>`; });
+    return h;
+  }
+  h+=`<p class="small muted">Pedido <b>pago</b> chega aqui — a família paga primeiro, sempre. Aceite, entregue, monte e retire por sua conta; combine tudo pelo chat do pedido. Seu repasse libera na carteira quando você confirmar a entrega.</p>`;
+  const orders=d.orders||[];
+  if(!orders.length) h+=`<div class="empty">Nenhum pedido pago ainda.<br>Cadastre seus itens na aba <b>Meus itens</b>.</div>`;
+  else h+=orders.map(rentalOrderOwnerHtml).join('');
+  return h;
+}
+A.rentalPricePreview = function(input,key){
+  const pct=(A.rentals&&A.rentals.commissionPct!=null)?A.rentals.commissionPct:15;
+  const net=Number(input.value)||0;
+  const el=document.getElementById('rental-preview-'+key);
+  if (el) el.innerHTML = net>0
+    ? 'Família paga: <b>'+BRL(storeGrossPreview(net,pct))+'/mês</b>. Você recebe <b>'+BRL(net)+'/mês</b>.'
+    : 'Preço da família: <b>—</b>. Você recebe o valor digitado.';
+};
+A.addRentalItem = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try {
+    const photoFile=f.get('photo'); const photoInput=ev.target.querySelector('input[name="photo"]');
+    const photo=(photoInput&&photoInput.dataset&&photoInput.dataset.dataUrl)||(photoFile&&photoFile.size?await fileToDataURL(photoFile,900,0.85):'');
+    await api('POST','/rentals/items',{type:f.get('type'),name:f.get('name'),description:f.get('description'),netPrice:Number(f.get('netPrice')),city:f.get('city'),areas:f.get('areas'),photo});
+    await reloadRentals(); A.msg='Item cadastrado.'; render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.updateRentalItem = async function(ev,id){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try {
+    const body={name:f.get('name'),description:f.get('description'),netPrice:Number(f.get('netPrice')),city:f.get('city'),areas:f.get('areas')};
+    const photoFile=f.get('photo'); const photoInput=ev.target.querySelector('input[name="photo"]');
+    const photo=(photoInput&&photoInput.dataset&&photoInput.dataset.dataUrl)||(photoFile&&photoFile.size?await fileToDataURL(photoFile,900,0.85):'');
+    if(photo) body.photo=photo;
+    await api('POST','/rentals/items/'+id+'/update',body);
+    await reloadRentals(); A.msg='Item atualizado.'; render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.toggleRentalItem = async function(id,activate){
+  try { await api('POST','/rentals/items/'+id+'/'+(activate?'activate':'deactivate'),{}); await reloadRentals(); render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.saveRentalProfile = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try { const r=await api('POST','/rentals/profile',{rentalName:f.get('rentalName'),city:f.get('city'),rentalAreas:f.get('rentalAreas')});
+    if(r.user) A.user=r.user; await reloadRentals(); A.msg='Salvo.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+  return false;
+};
+function viewManagerRentals(){
+  const d=A.manager.rentals||{owners:[],items:[],orders:[],commissionPct:15};
+  let h=`<h1>🛏️ Locações — camas e utensílios</h1>${banner()}
+  <form class="card" onsubmit="return A.saveRentalPct(event)"><h3 style="margin-top:0">Taxa das locações</h3>
+  <p class="small muted">O locador digita quanto quer <b>receber por mês</b> e o app coloca a taxa por cima no preço da família (família vê só o total). Ex. com ${d.commissionPct}%: locador quer R$ 300,00 → família paga <b>${BRL(storeGrossPreview(300,d.commissionPct))}</b>, locador recebe R$ 300,00, você fica com ${BRL(storeGrossPreview(300,d.commissionPct)-300)}. Também fica em <b>Preços</b>.</p>
+  <label>Taxa da locação (%)</label><input name="commissionPct" type="number" min="0" max="90" step="0.01" value="${d.commissionPct}">
+  <button class="btn btn-blue" type="submit">Salvar taxa</button></form>
+  <h2>Locadores (${d.owners.length})</h2>`;
+  if(!d.owners.length) h+=`<div class="empty">Nenhum locador cadastrado ainda.</div>`;
+  d.owners.forEach(x=>{ h+=`<div class="card" style="${x.approvalStatus==='pending'?'border:3px solid #f59e0b':''}">
+    <div class="kv"><span><b>${esc(x.rentalName||x.name)}</b> · ${esc(x.name)}</span><span class="pill ${x.approvalStatus==='approved'?'green':'red'}">${x.approvalStatus==='approved'?'✅ aprovado':x.approvalStatus==='rejected'?'recusado':'⏳ aguardando aprovação'}</span></div>
+    <p class="small muted">📞 ${esc(x.phone||'')} · ✉️ ${esc(x.email||'')}<br>📍 ${esc([x.city,x.rentalAreas].filter(Boolean).join(' · ')||'sem área de entrega')} · ${x.items.length} item(ns) · cadastrou em ${dt(x.createdAt)}</p>
+    ${x.items.map(it=>`<div class="kv"><span>${it.photo?'📷 ':''}${esc(it.typeLabel||'')} — ${esc(it.name)}${it.active?'':' (desativado)'}</span><b>locador ${BRL(it.netPrice)} · família ${BRL(it.price)}/mês</b></div>`).join('')||'<p class="small muted">Sem itens cadastrados.</p>'}
+    ${x.approvalStatus!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.decideRentalOwner('${x.id}','approve')">✅ Aprovar locador</button>`:''}
+    ${x.approvalStatus!=='rejected'?`<button class="btn btn-red btn-sm" onclick="A.decideRentalOwner('${x.id}','reject')">${x.approvalStatus==='approved'?'Bloquear locador':'Recusar locador'}</button>`:''}
+  </div>`; });
+  h+=`<h2>Pedidos de locação (${d.orders.length})</h2>`;
+  if(!d.orders.length) h+=`<div class="empty">Nenhum pedido de locação ainda.</div>`;
+  d.orders.forEach(o=>{ h+=`<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.item?o.item.name:'Item')} · ${o.months||1} mês(es)</span><b>${BRL(o.total)}</b></div>
+    <p class="small muted">👨‍👩‍👧 ${esc(o.familyName||'')} ${o.familyPhone?'· 📞 '+esc(o.familyPhone):''} · locador ${esc(o.ownerName||'')} ${o.ownerPhone?'· 📞 '+esc(o.ownerPhone):''}<br>
+    📅 Entrega pedida: ${o.date?esc(o.date.split('-').reverse().join('/')):'—'} · 📍 ${esc(addrText(o.address))}<br>
+    Locador recebe <b>${BRL(o.rentalAmount)}</b> · CuidaGo <b>${BRL(o.platformAmount)}</b> · pagamento ${esc(o.paymentMethod||'')} (${esc((o.payment&&o.payment.status)||'sem cobrança')}) · pedido em ${dt(o.createdAt)}</p></div>`; });
+  return h;
+}
+A.refreshManagerRentals = async function(){
+  try { A.manager.rentals = await api('GET','/manager/rentals'); if (A.tab==='rentals' && !isEditing()) render(); } catch(e){}
+};
+A.decideRentalOwner = async function(id,decision){
+  if(!confirm(decision==='approve'?'Aprovar este locador? Os itens dele passam a aparecer para a família.':'Recusar/bloquear este locador? Os itens dele somem da lista da família.')) return;
+  try { await api('POST','/manager/approve/'+id,{decision}); await A.refreshManagerRentals(); A.msg=decision==='approve'?'✅ Locador aprovado.':'Locador recusado/bloqueado.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+};
+A.saveRentalPct = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try { A.settings = await api('PUT','/settings',{rental:{commissionPct:Number(f.get('commissionPct'))}});
+    await A.refreshManagerRentals(); A.msg='Taxa das locações salva.'; render(); }
+  catch(e){ A.err=e.message; render(); }
+  return false;
+};
+
 /* ---------- family views ---------- */
 function viewFamily(){
+  if (A.tab==='rentals') return viewRentalsFamily();
   if (A.tab==='ride') return viewPersonRide();
   if (A.tab==='delivery') return viewDeliveryFamily();
   if (A.tab==='stores') return viewStores();
@@ -3081,6 +3382,7 @@ async function afterCardPayment(prefix, kind, r){
   if(r.savedCard) try{ localStorage.removeItem('cuidago_card'); }catch(e){}
   if (kind==='order'||kind==='tip') { A.currentOrder=r.order; try{A.mine=await api('GET','/orders/mine');}catch(e){} }
   if (kind==='shop') await reloadShop();
+  if (kind==='rental') await reloadRentals();
   if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
   if (kind==='prime') { A.prime=r.order; if(r.result==='paid') A.msg='✅ Prime renovado por 30 dias.'; }
   if (r.result==='declined') A.err=r.message+(r.savedCardError?' '+r.savedCardError:''); else A.msg=r.message+(r.savedCardError?' '+r.savedCardError:'');
@@ -3297,6 +3599,7 @@ function viewFamilyHome(){
     <button class="svc-tile svc-blue btn-glow btn-glow-blue" onclick="A.orderForm.service='cleaning';A.goTab('order')"><img class="svc-photo" src="svc-faxina.jpg" alt="Profissional fazendo faxina em casa"><span class="svc-name">Peça sua faxina aqui</span><span class="svc-sub">Preço na tela antes de pagar</span></button>
     <button class="svc-tile svc-green btn-glow btn-glow-green" onclick="A.goTab('ride')"><img class="svc-photo" src="svc-carro-moto.jpg" alt="Motoqueiro e carro na rua"><span class="svc-name">Peça carro ou moto aqui</span><span class="svc-sub">Transporte, entrega ou buscar o idoso</span></button>
     <button class="svc-tile svc-purple btn-glow btn-glow-purple" onclick="A.openStores()"><img class="svc-photo" src="svc-lojas.jpg" alt="Loja com sacola de entrega"><span class="svc-name">Farmácia, mercado e padaria</span><span class="svc-sub">Peça aqui e receba em casa — pediu, chegou</span></button>
+    <button class="svc-tile svc-orange" onclick="A.openRentals()"><span class="svc-icon" style="margin-top:18px">🛏️</span><span class="svc-name">Locação de camas e utensílios hospitalares</span><span class="svc-sub">Cama hospitalar, cadeira de rodas e de banho — preço por mês, entrega e montagem pelo locador</span></button>
   </div>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
@@ -5296,6 +5599,7 @@ function viewManager(){
   if (A.tab==='radar') return viewManagerRadar();
   if (A.tab==='buscador') return viewManagerBuscador();
   if (A.tab==='alerts') return viewManagerAlerts();
+  if (A.tab==='rentals') return viewManagerRentals();
   if (A.tab==='people') return viewManagerPeople();
   return viewManagerPrices();
 }
@@ -5332,7 +5636,7 @@ A.managerQuickPeople = function(role,status){ A.peopleRoleFilter=role||'all'; A.
 function managerRoleLabel(u){
   const vt=(u&&u.vehicleTypes)||[];
   if(u.role==='family')return'👨‍👩‍👧 Familiar'; if(u.role==='caregiver'&&u.professionalType==='cleaner')return'🧹 Faxineiro(a)'; if(u.role==='caregiver')return'🧑‍⚕️ Cuidador(a)';
-  if(u.role==='pharmacy')return'🏪 Loja/farmácia';
+  if(u.role==='pharmacy')return'🏪 Loja/farmácia'; if(u.role==='rental')return'🛏️ Locador de camas/utensílios';
   if(vt.includes('moto')&&vt.includes('car'))return'🚗🛵 Motorista/motoqueiro';
   if(vt.includes('car')||u.role==='driver')return'🚗 Motorista'; return'🛵 Motoqueiro';
 }
@@ -5916,6 +6220,9 @@ function viewManagerPrices(){
   <label>Feriados locais extras (mês-dia ou ano-mês-dia)</label><input name="extraHolidayDates" value="${esc((hp.extraHolidayDates||[]).join(', '))}" placeholder="Ex.: 08-15, 12-08">
   <label>Datas para NÃO cobrar como feriado</label><input name="excludedHolidayDates" value="${esc((hp.excludedHolidayDates||[]).join(', '))}" placeholder="Ex.: 06-19">
   <p class="small muted">Feriados nacionais, Sexta-feira Santa e Corpus Christi já entram sozinhos. Use os campos acima para feriado local ou exceção.</p></div>
+  <div class="card"><h3>🛏️ Locação de camas e utensílios</h3>
+  <label>Taxa da locação (%) — colocada por cima do preço do locador</label><input name="rentalPct" type="number" min="0" max="90" step="0.01" value="${(s.rental&&s.rental.commissionPct!=null)?s.rental.commissionPct:15}">
+  <p class="small muted">O locador digita quanto quer <b>receber por mês</b> e a família vê só o total com a taxa embutida. Ex. com ${(s.rental&&s.rental.commissionPct!=null)?s.rental.commissionPct:15}%: locador quer R$ 300,00/mês → família paga <b>${BRL(storeGrossPreview(300,(s.rental&&s.rental.commissionPct!=null)?s.rental.commissionPct:15))}/mês</b>, locador recebe R$ 300,00. Aprovar locador e ver pedidos fica na aba <b>Locações</b>.</p></div>
   <button class="btn btn-blue" type="submit">Salvar preços</button></form>
   ${moneyNote()}`;
   return h;
@@ -5923,7 +6230,7 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { cleaning:{small:n('cleanSmall'),medium:n('cleanMedium'),large:n('cleanLarge')}, home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
+  const body = { cleaning:{small:n('cleanSmall'),medium:n('cleanMedium'),large:n('cleanLarge')}, home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), rental:{commissionPct:n('rentalPct')}, primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
     holidayPricing:{enabled:!!f.get('holidayEnabled'),holidayPct:n('holidayPct'),specialPct:n('specialPct'),
       specialDates:String(f.get('specialDates')||'').split(/[\s,;]+/).filter(Boolean),
       extraHolidayDates:String(f.get('extraHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
@@ -7182,7 +7489,7 @@ function viewManagerPeople(){
   h += `<div class="card"><h3 style="margin-top:0">🔎 Buscar e filtrar (${people.length} de ${allPeople.length})</h3>
   <label>Nome, e-mail, telefone, cidade ou placa</label><input id="people-search" value="${esc(A.peopleSearch||'')}" oninput="A.setPeopleSearch(this.value)" placeholder="Digite para achar na hora">
   <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
-    ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
+    ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias'],['rental','Locadores']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
   <div><label>Situação</label><select onchange="A.setPeopleFilter('status',this.value)">
     ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados'],['noSecurity','🔑 Sem pergunta de segurança']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;

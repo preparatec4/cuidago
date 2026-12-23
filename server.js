@@ -172,6 +172,7 @@ function registrationLabel(user) {
   if (user.role === 'caregiver' && user.professionalType === 'cleaner') return ['🧹 Faxineiro(a) cadastrado', 'faxineiro(a)'];
   if (user.role === 'caregiver') return ['🧑‍⚕️ Cuidador cadastrado', 'cuidador(a)'];
   if (user.role === 'pharmacy') return ['🏪 Loja/farmácia cadastrada', 'loja/farmácia'];
+  if (user.role === 'rental') return ['🛏️ Locador de camas/utensílios cadastrado', 'locador de camas e utensílios'];
   const vt = user.vehicleTypes || [];
   if (vt.includes('moto') && vt.includes('car')) return ['🚗🛵 Motorista e motoqueiro cadastrado', 'motorista/motoqueiro'];
   if (vt.includes('car') || user.role === 'driver') return ['🚗 Motorista cadastrado', 'motorista'];
@@ -183,7 +184,7 @@ function notifyManagerRegistration(user, source) {
     if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
     const [title, kindLabel] = registrationLabel(user);
     const city = user.city ? ' · ' + user.city : '';
-    const pending = user.role === 'pharmacy' ? ' Aguardando sua aprovação para vender.' : '';
+    const pending = user.role === 'pharmacy' ? ' Aguardando sua aprovação para vender.' : user.role === 'rental' ? ' Aguardando sua aprovação para alugar (aba Locações).' : '';
     const manual = source === 'manual' ? ' Cadastro feito por você na Gestora.' : '';
     const body = (user.name || 'Nova pessoa') + ' se cadastrou como ' + kindLabel + city + '.' + pending + manual + ' Toque para ver, editar, bloquear ou excluir.';
     const note = { id: nextId('mn'), type: 'registration', userId: user.id, role: user.role,
@@ -226,6 +227,10 @@ const MANAGER_ORDER_STATUS = {
   delivered:['concluido','Entregue'],
   cancelled:['cancelado','Cancelado'],
   expired_unpaid:['cancelado','Expirado sem pagamento'],
+  paid_waiting_owner:['aguardando','Pago · locador avisado, aguardando aceite'],
+  in_rental:['em_andamento','Entregue · em locação'],
+  returned:['concluido','Retirado · locação encerrada'],
+  refused:['cancelado','Locador recusou · valor devolvido em crédito'],
 };
 function managerOrderStatus(o) {
   const m = MANAGER_ORDER_STATUS[o.status] || ['aguardando', o.status || '—'];
@@ -309,6 +314,23 @@ function managerAllOrdersData() {
       status:o.status, statusGroup:st.group, statusLabel:st.label,
       total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
   }
+  for (const o of (db.rentalOrders || [])) {
+    const st = managerOrderStatus(o);
+    const detail = [
+      ['O que pediu', 'Locação · ' + ((o.item && o.item.name) || 'item') + ' · ' + (o.months || 1) + ' mês(es)'],
+      ['Entrega pedida para', o.date ? o.date.split('-').reverse().join('/') : ''],
+      ['Onde entregar', managerAddrText(o.address)],
+      ['Locador recebe', 'R$ ' + Number(o.rentalAmount || 0).toFixed(2).replace('.', ',') + ' · CuidaGo R$ ' + Number(o.platformAmount || 0).toFixed(2).replace('.', ',')],
+      ['Pagamento', payLabel(o) + (o.paymentMethod ? ' · ' + o.paymentMethod : '')],
+    ];
+    if (o.note) detail.push(['Observação da família', o.note]);
+    out.push({ id:o.id, thread: threadOf(o.id), source:'locacao', category:'locacao', categoryLabel:'🛏️ Locações',
+      title: 'Locação · ' + ((o.item && o.item.name) || ''),
+      familyId: o.familyId || null, familyName: nameOf(o.familyId), professionalName: nameOf(o.ownerId),
+      professionalLabel: 'Locador',
+      status:o.status, statusGroup:st.group, statusLabel:st.label,
+      total:o.total || 0, createdAt:o.createdAt || 0, detail: detail.filter(d => d[1]) });
+  }
   out.sort((a, b) => b.createdAt - a.createdAt);
   const counts = { total: out.length, byCategory:{}, byStatus:{} };
   for (const o of out) {
@@ -372,6 +394,17 @@ function managerStatementData() {
       housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), fee: 0,
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
+  for (const o of (db.rentalOrders || [])) {
+    if (!isPaid(o)) continue;
+    rows.push({ id: o.id, at: paidAt(o), category: 'locacao', categoryLabel: '🛏️ Locações',
+      whatLabel: 'Locação · ' + ((o.item && o.item.name) || 'item') + ' · ' + (o.months || 1) + ' mês(es)',
+      serviceDate: o.date || null,
+      clientName: nameOf(o.familyId), professionalName: nameOf(o.ownerId),
+      professionalLabel: 'Locador',
+      total: round2(o.total || 0), professionalPart: round2(o.rentalAmount || 0),
+      housePart: round2(o.platformAmount || 0), fee: 0,
+      method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
+  }
   rows.sort((a, b) => b.at - a.at);
   const sum = (list, fn) => round2(list.reduce((a, x) => a + (Number(fn(x)) || 0), 0));
   const byCategory = {};
@@ -383,7 +416,7 @@ function managerStatementData() {
   }
   // Estornos e créditos devolvidos ao cliente (valores reais registrados).
   const refunds = [];
-  for (const o of [...(db.orders || []), ...(db.deliveryOrders || []), ...(db.shopOrders || [])]) {
+  for (const o of [...(db.orders || []), ...(db.deliveryOrders || []), ...(db.shopOrders || []), ...(db.rentalOrders || [])]) {
     const st = o.payment && o.payment.status;
     if (st === 'refunded' || st === 'credited' || ['refund', 'credit'].includes(o.refundChoice)) {
       refunds.push({ id: o.id, at: o.refundResolvedAt || o.updatedAt || o.createdAt || 0,
@@ -408,7 +441,7 @@ function managerStatementData() {
   // status 'available' = repasse feito/liberado; 'pending' = falta repassar.
   const kindLabel = { shift: 'Plantão de cuidador', cleaning: 'Faxina', tip: 'Gorjeta',
     cancel_fee: 'Taxa de cancelamento', proportional: 'Plantão proporcional',
-    exit_fee: 'Taxa de saída', pharmacy_sale: 'Venda da loja/farmácia',
+    exit_fee: 'Taxa de saída', pharmacy_sale: 'Venda da loja/farmácia', rental: 'Locação de cama/utensílio (locador)', rental_commission: 'Comissão de locação',
     delivery_ride: 'Entrega/corrida', delivery: 'Entrega' };
   const serviceLabelOf = e => {
     const o = e.orderId ? (db.orders || []).find(x => x.id === e.orderId) : null;
@@ -437,7 +470,7 @@ function managerStatementData() {
   // (parte da casa de pedidos pagos em andamento) = toReceive.
   const rowById = {}; for (const r of rows) rowById[r.id] = r;
   const houseKindLabel = { manager_cancel_fee: 'Taxa de cancelamento (parte da casa)',
-    delivery_commission: 'Comissão de entrega/loja', shift: 'Plantão de cuidador',
+    delivery_commission: 'Comissão de entrega/loja', rental_commission: 'Comissão de locação', rental: 'Locação de cama/utensílio', shift: 'Plantão de cuidador',
     cleaning: 'Faxina' };
   const detailFromRow = (r, amount, situation, reason, at) => ({
     id: (situation === 'a_liberar' ? 'open-' : 'credit-') + r.id + '-' + at,
@@ -641,7 +674,7 @@ function recordVisit(page, origin, extra) {
 // faxineiro, motoqueiro/motorista e loja/farmacia. Conta a entrada na
 // pagina do perfil (1x por sessao no navegador); nao soma no total de
 // aberturas do site, pra nao inflar. Gestora nao conta (e o proprio Bruno).
-const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy'];
+const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy','rental'];
 function recordRolePageVisit(role) {
   if (!VISIT_ROLE_PAGES.includes(role)) return null;
   const v = visitCounterData();
@@ -677,7 +710,7 @@ function managerDashboardData() {
     : role === 'cleaner' ? users.filter(x => x.role === 'caregiver' && x.professionalType === 'cleaner')
     : role === 'caregiver' ? users.filter(x => x.role === 'caregiver' && x.professionalType !== 'cleaner')
     : users.filter(x => x.role === role);
-  for (const role of ['family','caregiver','cleaner','courier','driver','pharmacy']) {
+  for (const role of ['family','caregiver','cleaner','courier','driver','pharmacy','rental']) {
     const list = roleList(role);
     byRole[role] = { total:list.length, online:list.filter(x=>x.online).length,
       today:list.filter(x=>(x.createdAt||0)>=dayStart).length,
@@ -726,7 +759,7 @@ function managerDashboardData() {
       supportOpen:(db.supportTickets||[]).filter(t=>t.status==='open').length,
       withdrawalsPending:(db.withdrawRequests||[]).filter(t=>t.status==='pending').length,
       payoutsPending:(db.walletEntries||[]).filter(e=>e.type==='credit'&&e.status==='pending').length,
-      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')).length,
+      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')||(x.role==='rental'&&x.approvalStatus==='pending')).length,
       passwordPending:passwordPendencyList().pending.length },
     push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
       totalDevices:(db.pushSubs||[]).length },
@@ -921,7 +954,7 @@ const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
 // Subconta do cuidador (split). Não bloqueia cadastro/aceite se falhar:
 // registra o erro em user.asaas.error para a Gestora ver e tenta de novo depois.
 async function ensureCaregiverSubaccount(user) {
-  if (!pagamentoReal() || !user || !['caregiver','courier','driver','pharmacy'].includes(user.role)) return null;
+  if (!pagamentoReal() || !user || !['caregiver','courier','driver','pharmacy','rental'].includes(user.role)) return null;
   if (user.asaas && user.asaas.walletId) return user.asaas;
   const cpf = onlyDigits(user.cpf || user.cnpj);
   if (!cpf) { user.asaas = { error: 'CPF não informado no cadastro — necessário para a conta de recebimento.' }; return null; }
@@ -1387,6 +1420,17 @@ function cardContext(kind, id, tipId, user) {
       payable: ['awaiting_payment','expired_unpaid'].includes(order.status),
       onPaid: async () => { markDeliveryOrderPaid(order, 'cartao_app'); },
       view: () => deliveryOrderView(order, user) };
+  }
+  if (kind === 'rental') {
+    const order = (db.rentalOrders || []).find(o => o.id === id);
+    if (!order || order.familyId !== user.id) return null;
+    return { kind, order, amount: payableAmount(order),
+      get payment() { return order.payment; }, set payment(v) { order.payment = v; },
+      get method() { return order.paymentMethod; }, set method(v) { order.paymentMethod = v; },
+      description: 'CuidaGo — locação de cama/utensílio', externalReference: 'rental:' + order.id,
+      payable: ['awaiting_payment','expired_unpaid'].includes(order.status),
+      onPaid: async () => { markRentalOrderPaid(order, 'cartao_app'); },
+      view: () => rentalOrderView(order, user) };
   }
   if (kind === 'tip') {
     const order = findOrder(id);
@@ -1884,6 +1928,7 @@ async function retryPendingCardPayouts() {
   for (const o of db.orders) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const o of (db.shopOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const o of (db.deliveryOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
+  for (const o of (db.rentalOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const t of (db.tips || [])) if (t.chargeId) payments.push(t);
   const byCharge = new Map(payments.map(x => [x.chargeId, x]));
   for (const e of db.walletEntries) {
@@ -1905,7 +1950,7 @@ async function retryPendingCardPayouts() {
 
 // Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
 async function asaasPixWithdraw(user, amount, pixKey) {
-  const key = ['caregiver','courier','driver','pharmacy'].includes(user.role) && user.asaas && user.asaas.apiKey
+  const key = ['caregiver','courier','driver','pharmacy','rental'].includes(user.role) && user.asaas && user.asaas.apiKey
     ? user.asaas.apiKey : ASAAS_API_KEY;
   const t = await asaasRequest('POST', '/transfers', {
     value: round2(amount), operationType: 'PIX', pixAddressKey: pixKey,
@@ -1993,6 +2038,7 @@ function seedData() {
         pickupLat: null, pickupLng: null, catalogVersion: 'bruno-2026-12-19-loja-em-branco' },
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
+      rental: { commissionPct: 15 }, // locacao: gross-up sobre o liquido do locador (Bruno 2026-12-23)
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
@@ -2008,6 +2054,7 @@ function seedData() {
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
     tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
+    rentalItems: [], rentalOrders: [], // locacao de camas/utensilios (Bruno 2026-12-23)
     managerNotifications: [], // cadastros e avisos internos da Gestora
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
@@ -2118,6 +2165,9 @@ function normalizeDb(parsed) {
     out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
   }
   out.settings.cleaning = { small: 200, medium: 250, large: 320, ...(out.settings.cleaning || {}) };
+  out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
+  if (!Array.isArray(out.rentalItems)) out.rentalItems = [];
+  if (!Array.isArray(out.rentalOrders)) out.rentalOrders = [];
   // Bruno 2026-12-19: Prime a R$ 9,90/mes (oportunidade, preco em conta),
   // 5 dias gratis, opcional. Migra uma vez; depois a Gestora edita livre.
   if (out.settings.primePriceVersion !== 'bruno-2026-12-19-prime-990') {
@@ -2955,7 +3005,7 @@ function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroun
 // cuidador, faxineiro, motorista e motoqueiro. Foto antiga/de galeria/sem
 // prova ao vivo (pode ser desenho/avatar) conta como SEM foto: alerta
 // vermelho e bloqueio até refazer pela câmera.
-const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver'];
+const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver','rental'];
 function photoIsLive(u){ return !!(u && u.photo && u.identityVerification && u.identityVerification.status==='live-camera'); }
 function photoSuspect(u){ return !!(u && FACE_PHOTO_ROLES.includes(u.role) && u.photo && !photoIsLive(u)); }
 function needsFacePhoto(u) { return !!(u && FACE_PHOTO_ROLES.includes(u.role) && !u.deletedAt && !photoIsLive(u)); }
@@ -3261,10 +3311,10 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-19.1';
+const TERMS_VERSION = '2026-12-23.1';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 19/12/2026 (atualização 1).',
-  '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro e loja/farmácia, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
+  'TERMOS DE USO DO CUIDAGO — versão 23/12/2026 (atualização 1).',
+  '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia e locador de camas e utensílios hospitalares, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira, não é dona nem locadora das camas/utensílios anunciados (são do locador cadastrado) e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família, cuidador ou faxineiro chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
   '4. Pagamento sempre antes, sem pagar depois: plantão, faxina, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão/faxina ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, faxineiro, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/faxina/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado), cobrado só sobre as horas do plantão que caírem dentro dessas datas, proporcional às horas; na faxina, 24 e 25 de dezembro têm acréscimo padrão de +30%; o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador/faxineiro e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
@@ -3283,6 +3333,7 @@ const TERMS_BY_ROLE = {
     '12. Lojinha da Prepara Téc: retirar no local não tem taxa e pode ter dia/horário agendados no pedido; a confirmação do horário depende do pagamento confirmado e da separação do pedido. Na entrega, a taxa é calculada pela localidade/distância e mostrada antes do pagamento; confira endereço, produtos, taxa e total antes de pagar.',
     '13. Faxina: ao pedir faxina, escolha o tamanho da casa (pequena, média ou grande) e escreva na observação o que precisa. O preço do tamanho escolhido aparece antes de pagar e o chamado só libera para faxineiros depois do pagamento confirmado. A faxina é prestada pelo faxineiro autônomo que aceita; confira identidade na chegada e comunique qualquer problema pelo app. Informe tamanho real da casa: tamanho errado pode gerar ajuste combinado pelo app/suporte antes do início.',
     '14. Ciência sobre o profissional: ao aceitar estes termos, a família/cliente declara saber que o cuidador (e também faxineiro e motorista/motoqueiro) NÃO tem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15). É profissional autônomo, indicado/intermediado pela plataforma CuidaGo, sem subordinação, habitualidade obrigatória ou exclusividade com a empresa, e responde pelos próprios atos e pela sua conduta no plantão/corrida. A plataforma faz a intermediação tecnológica, o registro e o pagamento pelo app; ela não é a empregadora do profissional. Se a família passar a contratar o mesmo profissional de forma contínua e direta, fora do app, essa relação passa a ser dela com o profissional, com as responsabilidades que a lei prevê para esse caso.',
+    '15. Locação de camas e utensílios hospitalares: ao alugar cama hospitalar, cadeira de rodas, cadeira de banho ou outro utensílio pelo app, quem aluga, entrega, monta, mantém e retira o item é o locador cadastrado — a Prepara Téc/CuidaGo é só a intermediária tecnológica que mostra o item, recebe o pagamento pelo app e repassa a parte do locador. O preço mensal mostrado já é o total que você paga; o pagamento é sempre antes, por Pix ou cartão, e o contato com o locador abre no app depois do pagamento confirmado. Confira o item na entrega (estado, limpeza e funcionamento), combine a retirada pelo chat do app e avise pelo app qualquer defeito ou dano. Dano causado pelo mau uso durante a locação pode ser cobrado pelo locador, com registro pelo app/suporte.',
   ].join('\n'),
   caregiver: TERMS_COMMON + '\n' + [
     'TERMOS DO CUIDADOR:',
@@ -3309,6 +3360,13 @@ const TERMS_BY_ROLE = {
     '7. Sua loja responde pelo produto que vende: qualidade, procedência, validade, conservação, embalagem segura, preço, estoque, informações do anúncio e nota/documento fiscal quando exigido. Remédio só com as exigências legais (receita quando obrigatória).',
     '8. Entrega ao condutor: ao entregar o pedido ao motorista/motoqueiro, confira se é o condutor certo do pedido (nome/placa/código mostrado no app) e só libere para ele, registrando a coleta. A loja fica ciente de que, depois da coleta registrada, a guarda da mercadoria passa ao condutor até a entrega; antes da coleta, e se entregar para a pessoa errada, a responsabilidade é da loja.',
     '9. Preço fixo e comissão: ao cadastrar produto, a loja informa quanto quer RECEBER (valor líquido). O app calcula um único preço fixo para o cliente embutindo a taxa fixa configurada (padrão de 15%): preço do cliente = líquido ÷ (1 − comissão). Exemplo: líquido de R$ 100,00 vira preço fixo de R$ 117,65, igual na retirada, na entrega própria e na entrega CuidaGo; a loja recebe os R$ 100,00 do produto e o CuidaGo fica com R$ 17,65. A entrega é separada do preço do produto: na entrega CuidaGo, a taxa pela distância é cobrada à parte do cliente e dividida entre entregador e CuidaGo; na entrega própria, não há taxa de entrega do CuidaGo no pedido e a loja responde pela sua entrega e pelo seu entregador. Não combine venda por fora com cliente vindo do app para burlar a comissão.',
+  ].join('\n'),
+  rental: TERMS_COMMON + '\n' + [
+    'TERMOS DO LOCADOR DE CAMAS E UTENSÍLIOS HOSPITALARES:',
+    '7. O que você aluga é seu: cama hospitalar (manual ou elétrica), cadeira de rodas, cadeira de banho e outros utensílios anunciados são de sua propriedade/responsabilidade. A Prepara Téc/CuidaGo é intermediária tecnológica: mostra seus itens no app, recebe o pagamento da família pelo provedor conectado (Asaas) e repassa a sua parte. Ela não é dona do item, não é locadora, não entrega, não monta e não é sua empregadora — você atua como autônomo/empresa locadora, sem vínculo empregatício, subordinação ou exclusividade, e responde pelos seus atos e pelas suas obrigações fiscais.',
+    '8. Suas responsabilidades: entregar, montar/instalar, orientar o uso básico, manter, consertar ou trocar item com defeito e retirar ao fim da locação, tudo por sua conta, nas cidades/bairros que você cadastrou. O item deve ir limpo, higienizado, revisado e funcionando, com foto e descrição verdadeiras no anúncio. Dano, defeito, atraso de entrega/retirada e acidente causado pelo item ou pela sua entrega/montagem são responsabilidade sua, sem excluir direitos previstos em lei.',
+    '9. Preço e comissão: ao cadastrar o item, você informa quanto quer RECEBER por mês (valor líquido). O app calcula o preço da família embutindo a taxa configurada pela Gestora (padrão de 15%): preço da família = líquido ÷ (1 − comissão). Exemplo: você quer R$ 300,00/mês, a família vê e paga R$ 352,94/mês, você recebe os R$ 300,00 e o CuidaGo fica com R$ 52,94. A família paga sempre antes, por Pix ou cartão; você só recebe a chamada e o contato da família depois do pagamento confirmado. Pagamento em Pix cai imediato na entrega confirmada no app; cartão cai em até 2 dias úteis (antecipação Asaas). Não combine locação por fora com cliente vindo do app para burlar a comissão.',
+    '10. Cadastro e aprovação: seu cadastro e seus itens só aparecem para a família depois da aprovação da Gestora, que pode recusar, pausar ou excluir locador/item com dado falso, item em mau estado ou descumprimento destes termos. Ao aceitar um pedido pago, você assume entregar no endereço e na data combinados pelo chat do app; se não puder, recuse no app para o valor voltar à família. Dano ao item pelo mau uso da família deve ser registrado com foto pelo app/suporte para cobrança combinada, sem reter bem da família.',
   ].join('\n'),
 };
 function termsForRole(role) {
@@ -5416,6 +5474,225 @@ async function settleDeliveryOrder(order) {
       status: 'available', kind: 'delivery_commission', createdAt: Date.now() });
   }
 }
+// ---- Locação de camas e utensílios hospitalares (Bruno 2026-12-23) -------
+// Modelo Uber: o CuidaGo não tem cama. O locador se cadastra (pendente de
+// aprovação da Gestora, como loja/farmácia), cadastra os itens dele com o
+// preço mensal que ELE quer receber e as cidades/bairros de entrega. O app
+// embute a taxa configurada (padrão 15%) por cima: família vê só o total
+// (líquido ÷ (1 − taxa); ex.: locador R$ 300 → família R$ 352,94, locador
+// recebe R$ 300, CuidaGo R$ 52,94). Família paga primeiro Pix/cartão; só
+// depois do pagamento o locador vê o pedido e o contato/chat abre. O
+// locador entrega, monta e retira por conta dele. Repasse do líquido na
+// entrega confirmada, na carteira padrão (extrato + saque Pix).
+const RENTAL_ITEM_TYPES = {
+  cama_manual: '🛏️ Cama hospitalar manual',
+  cama_eletrica: '🛏️ Cama hospitalar elétrica',
+  cadeira_rodas: '♿ Cadeira de rodas',
+  cadeira_banho: '🪑 Cadeira de banho',
+  outro: '🧰 Outro utensílio hospitalar',
+};
+const RENTAL_STATUS_LABEL = {
+  awaiting_payment: 'Aguardando pagamento',
+  paid_waiting_owner: 'Pago — locador avisado, aguardando aceite',
+  accepted: 'Locador aceitou — vai entregar e montar',
+  in_rental: 'Entregue e montado — em locação',
+  returned: 'Retirado — locação encerrada',
+  refused: 'Locador recusou — valor devolvido em crédito no app',
+  cancelled: 'Cancelado',
+  expired_unpaid: 'Expirado sem pagamento',
+};
+function rentalConfig() {
+  const c = (db.settings && db.settings.rental) || {};
+  const pct = Number(c.commissionPct != null ? c.commissionPct : 15);
+  return { commissionPct: Math.min(90, Math.max(0, isFinite(pct) ? pct : 15)) };
+}
+function rentalOwnerApproved(u) {
+  return !!(u && u.role === 'rental' && !u.deletedAt && !u.disabledAt && u.approvalStatus === 'approved');
+}
+function rentalItemView(it, viewer) {
+  if (!it) return null;
+  const owner = findUserById(it.ownerId);
+  const cfg = rentalConfig();
+  const netPrice = round2(Math.max(0, Number(it.netPrice) || 0));
+  const price = storeGrossPrice(netPrice, cfg.commissionPct);
+  const out = { id: it.id, ownerId: it.ownerId, type: it.type,
+    typeLabel: RENTAL_ITEM_TYPES[it.type] || RENTAL_ITEM_TYPES.outro,
+    name: it.name, description: it.description || '', photo: it.photo || null,
+    price, // preço final/mês que a família vê e paga (só o total)
+    city: it.city || (owner && owner.city) || '',
+    areas: it.areas || (owner && owner.rentalAreas) || '',
+    ownerName: owner ? (owner.rentalName || owner.name) : '',
+    active: !!it.active, createdAt: it.createdAt, updatedAt: it.updatedAt };
+  if (viewer && (viewer.role === 'manager' || it.ownerId === viewer.id)) {
+    out.netPrice = netPrice;
+    out.commissionPct = cfg.commissionPct;
+    out.platformAmount = round2(price - netPrice);
+    out.ownerApproved = rentalOwnerApproved(owner);
+    if (viewer.role === 'manager' && owner) {
+      out.ownerPhone = owner.phone || ''; out.ownerEmail = owner.email || '';
+      out.ownerApprovalStatus = owner.approvalStatus || 'pending';
+    }
+  }
+  return out;
+}
+function rentalPaid(order) {
+  return !!(order && order.payment && order.payment.status === 'paid');
+}
+function rentalOrderView(o, viewer) {
+  if (!o) return null;
+  const out = { ...o, statusLabel: RENTAL_STATUS_LABEL[o.status] || o.status };
+  delete out._prevChargeIds; delete out.duplicateCredits;
+  if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl;
+    if (!viewer || (viewer.id !== o.familyId && viewer.role !== 'manager')) {
+      delete out.payment.pixPayload; delete out.payment.pixQrImage; delete out.payment.chargeId;
+    } }
+  const fam = findUserById(o.familyId);
+  const owner = findUserById(o.ownerId);
+  const paid = rentalPaid(o);
+  if (viewer && viewer.role === 'manager') {
+    out.familyName = fam ? fam.name : ''; out.familyPhone = fam ? (fam.phone || '') : '';
+    out.ownerName = owner ? (owner.rentalName || owner.name) : '';
+    out.ownerPhone = owner ? (owner.phone || '') : '';
+  } else if (viewer && viewer.id === o.familyId) {
+    // Família vê só o total; contato do locador só depois do pagamento.
+    delete out.rentalAmount; delete out.platformAmount; delete out.commissionPct;
+    if (out.item) { out.item = { ...out.item }; delete out.item.netPrice; }
+    out.ownerName = owner ? (owner.rentalName || owner.name) : '';
+    out.ownerPhoto = paid && owner ? (owner.photo || null) : null;
+    out.ownerPhone = paid && owner ? (owner.phone || '') : null;
+    out.contactOpen = paid && !['cancelled','refused','expired_unpaid'].includes(o.status);
+  } else if (viewer && viewer.id === o.ownerId) {
+    // Locador vê o líquido dele e, só com pagamento confirmado (a rota já
+    // barra pedido não pago), nome/telefone/endereço da família.
+    delete out.platformAmount; delete out.commissionPct;
+    out.familyName = paid && fam ? fam.name : null;
+    out.familyPhone = paid && fam ? (fam.phone || '') : null;
+    out.familyPhoto = paid && fam ? (fam.photo || null) : null;
+    out.contactOpen = paid && !['cancelled','refused','expired_unpaid'].includes(o.status);
+  }
+  return out;
+}
+function rentalNotify(order, userIds, text, title) {
+  const ids = [...new Set((userIds || []).filter(Boolean))];
+  for (const id of ids) {
+    db.messages.push({ id: nextId('m'), orderId: null, rentalOrderId: order.id,
+      toUserId: id, fromUserId: 'manager', fromRole: 'manager',
+      text, kind: 'rental', createdAt: Date.now() });
+  }
+  if (ids.length) sendPushToUsers(ids, { title: title || '🛏️ Locação CuidaGo', body: text,
+    tag: 'rental-' + order.id, url: '/', kind: 'rental', rentalOrderId: order.id,
+    vibrate: [500, 150, 500, 150, 900] }, { urgency: 'high', ttl: 86400 });
+}
+function expireRentalOrders() {
+  let changed = false;
+  for (const o of (db.rentalOrders || [])) {
+    if (o.status === 'awaiting_payment' && o.paymentExpiresAt && Date.now() > o.paymentExpiresAt
+        && !(o.payment && o.payment.status === 'paid')) {
+      o.status = 'expired_unpaid';
+      restoreAppCredit(o, o.familyId, 'Crédito devolvido: locação não paga');
+      o.history = o.history || [];
+      o.history.push({ status: o.status, at: Date.now(), note: 'Pagamento não concluído no prazo; o locador nunca viu este pedido.' });
+      changed = true;
+    }
+  }
+  return changed;
+}
+async function createRentalCharge(order, user) {
+  const customer = await ensureFamilyCustomer(user);
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const charge = await asaasRequest('POST', '/payments', {
+    customer,
+    billingType: order.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
+    value: payableAmount(order), dueDate: due,
+    description: 'CuidaGo — locação ' + ((order.item && order.item.name) || 'cama/utensílio') + ' (' + (order.months || 1) + ' mês(es))',
+    externalReference: 'rental:' + order.id,
+  });
+  order.paymentError = null; order.pixUnavailable = false;
+  order.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
+    amount: payableAmount(order), invoiceUrl: charge.invoiceUrl || null,
+    pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+  if (order.paymentMethod === 'pix') await ensurePixQr(order.payment);
+  return order.payment;
+}
+function markRentalOrderPaid(order, via) {
+  if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
+  if (!order.payment) order.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(order), createdAt: Date.now(), paidAt: null };
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
+  if (['cancelled', 'refused'].includes(order.status)) {
+    return creditLatePaidOrder(order, order.familyId, via, (amount) => {
+      rentalNotify(order, [order.familyId, ...managerIds()],
+        '💳 Seu pagamento da locação foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app para usar no próximo pedido.',
+        '💳 Pagamento após cancelamento virou crédito');
+    });
+  }
+  if (['awaiting_payment', 'expired_unpaid'].includes(order.status)) reReserveRestoredCredit(order, order.familyId, { orderId: order.id });
+  order.payment.status = 'paid';
+  order.payment.paidChargeId = order.payment.paidChargeId || order.payment.chargeId || null;
+  order.payment.paidAt = Date.now();
+  order.payment.paidVia = via || null;
+  order.paidAt = order.payment.paidAt;
+  requestCardAnticipation(order.payment, order.paymentMethod).then(() => saveDb()).catch(() => {});
+  if (['awaiting_payment', 'expired_unpaid'].includes(order.status)) {
+    order.status = 'paid_waiting_owner';
+    order.history = order.history || [];
+    order.history.push({ status: order.status, at: Date.now(), note: 'Pagamento confirmado (' + (via || '') + '); locador avisado e contato liberado no chat.' });
+    const fam = findUserById(order.familyId);
+    const itemName = (order.item && order.item.name) || 'item';
+    rentalNotify(order, [order.ownerId],
+      '🛏️ LOCAÇÃO PAGA: ' + (fam ? fam.name : 'Uma família') + ' alugou "' + itemName + '" por ' + (order.months || 1) + ' mês(es). Você recebe R$ ' + Number(order.rentalAmount || 0).toFixed(2).replace('.', ',') + ' (' + (order.paymentMethod === 'card' ? 'cartão: cai em até 2 dias úteis' : 'Pix: cai imediato na entrega') + '). Entregar em ' + managerAddrText(order.address) + (order.date ? ' · data pedida ' + order.date.split('-').reverse().join('/') : '') + '. Toque em Aceitar na aba Locações e combine pelo chat.',
+      '🛏️ Locação paga — aceite e entregue');
+    rentalNotify(order, [order.familyId],
+      '✅ Pagamento confirmado! O locador foi avisado e o contato/chat já está aberto no seu pedido de locação. Ele entrega, monta e depois retira.',
+      '🛏️ Locação paga');
+    rentalNotify(order, managerIds(),
+      '🛏️ LOCAÇÃO PAGA: ' + (fam ? fam.name : 'Família') + ' alugou "' + itemName + '" — total R$ ' + Number(order.total || 0).toFixed(2).replace('.', ',') + ' (locador R$ ' + Number(order.rentalAmount || 0).toFixed(2).replace('.', ',') + ' · CuidaGo R$ ' + Number(order.platformAmount || 0).toFixed(2).replace('.', ',') + ').',
+      '🛏️ Locação paga no CuidaGo');
+    return true;
+  }
+  return false;
+}
+async function refreshRentalPaymentStatus(order, force) {
+  if (!pagamentoReal() || !order.payment || !order.payment.chargeId) return false;
+  if (['paid', 'credited', 'refunded'].includes(order.payment.status)) return false;
+  if (!force && order.payment.lastCheckedAt && Date.now() - order.payment.lastCheckedAt < 10000) return false;
+  order.payment.lastCheckedAt = Date.now();
+  if (order.paymentMethod === 'pix' && order.payment && !order.payment.pixPayload) await ensurePixQr(order.payment);
+  try {
+    const pay = await asaasRequest('GET', '/payments/' + order.payment.chargeId);
+    const state = syncAsaasPayment(order.payment, pay);
+    if (state === 'confirmed') { markRentalOrderPaid(order, 'polling'); await saveDb(); return true; }
+    if (state === 'risk_analysis' && order.status === 'awaiting_payment') order.paymentExpiresAt = Math.max(order.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
+  } catch (e) { order.payment.checkError = e.message; }
+  return false;
+}
+// Repasse na entrega confirmada: líquido integral do locador na carteira
+// padrão + comissão da casa na Gestora. Falha fica pendente visível.
+async function settleRentalOrder(order) {
+  if (order.settledAt) return;
+  order.settledAt = Date.now();
+  if (order.rentalAmount > 0) {
+    await payoutToUser(order.ownerId, order.rentalAmount, 'rental', order.id,
+      'CuidaGo locação ' + order.id, order.paymentMethod, order.payment);
+  }
+  if (order.platformAmount > 0) {
+    const mgr = db.users.find(x => x.role === 'manager' && !x.deletedAt);
+    if (mgr) db.walletEntries.push({ id: nextId('w'), userId: mgr.id, orderId: null,
+      rentalOrderId: order.id, type: 'credit', amount: round2(order.platformAmount),
+      status: 'available', kind: 'rental_commission', createdAt: Date.now() });
+  }
+}
+// Locador recusa ou família cancela antes da entrega: total volta como
+// crédito no app (uma vez), sem repasse ao locador.
+function refundRentalAsCredit(order, note) {
+  if (!rentalPaid(order) || order.refundCreditedAt) return 0;
+  order.refundCreditedAt = Date.now();
+  const jaRestaurado = order.creditRestored ? round2(Math.min(order.creditApplied || 0, order.total || 0)) : 0;
+  const amount = round2(Math.max(0, (order.total || 0) - jaRestaurado));
+  if (amount > 0) addFamilyCredit(order.familyId, amount, order.id, note || 'Locação devolvida em crédito');
+  if (order.payment) order.payment.status = 'credited';
+  return amount;
+}
+
 function validPhotoDataUrl(v) {
   return typeof v === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(v) && v.length <= 4 * 1024 * 1024;
 }
@@ -5683,7 +5960,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -5691,7 +5968,7 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro ou loja/farmácia.');
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia ou locações de camas e utensílios.');
     if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim()) || String(email).length > 160) return sendErr(res, 400, 'E-mail inválido. Confira o e-mail — é com ele que você entra e recupera a senha.');
     if (String(phone).replace(/\D/g, '').length < 10 || String(phone).length > 40) return sendErr(res, 400, 'Telefone inválido. Informe DDD + número.');
@@ -5724,6 +6001,7 @@ async function handleApi(req, res, pathname, body) {
       if (vehicleTypes.includes('car') && (!(carPlate || plate) || !vehicle)) return sendErr(res, 400, 'Informe o veículo (modelo/cor) e a placa do carro.');
     }
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
+    if (role === 'rental' && !String(rentalAreas || city || '').trim()) return sendErr(res, 400, 'Locações: informe as cidades/bairros onde você entrega, monta e retira.');
     const docCtx = { name, cpf, cnh, cnpj };
     const documentVerification = {};
     const requiredDocs = professionalType === 'cleaner' ? [['background',backgroundCheck,'backgroundCheck']]
@@ -5764,8 +6042,10 @@ async function handleApi(req, res, pathname, body) {
       createdAt: Date.now(),
       // Cuidador/motorista/motoqueiro: liberação imediata após cadastro e
       // documentos obrigatórios completos, sem OK da Gestora (Bruno 2026-12-15).
-      // Só loja/farmácia continua aguardando a Gestora para vender.
-      approvalStatus: role === 'pharmacy' ? 'pending' : 'approved',
+      // Só loja/farmácia e locador continuam aguardando a Gestora.
+      approvalStatus: ['pharmacy', 'rental'].includes(role) ? 'pending' : 'approved',
+      rentalName: role === 'rental' ? String(rentalName || '').trim().slice(0, 160) || null : null,
+      rentalAreas: role === 'rental' ? String(rentalAreas || '').trim().slice(0, 300) : null,
       cnh: ['courier','driver'].includes(role) ? String(cnh).slice(0, 40) : null,
       vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
       plates: ['courier','driver'].includes(role) ? {
@@ -5773,13 +6053,13 @@ async function handleApi(req, res, pathname, body) {
         car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0, 12) : null,
       } : null,
       plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
-      city: ['courier','driver'].includes(role) ? String(city).slice(0, 100) : null,
+      city: ['courier','driver','rental'].includes(role) && city ? String(city).slice(0, 100) : null,
       vehicle: vehicleTypes.includes('car') ? String(vehicle).slice(0, 120) : null,
       motoPhoto: vehicleTypes.includes('moto') && validPhotoDataUrl(motoPhoto) ? motoPhoto : null,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role: professionalType || role }],
       cnpj: role === 'pharmacy' ? String(cnpj).slice(0, 30) : null,
     };
-    if (role === 'family') user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
+    if (['family', 'rental'].includes(role)) user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
     if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
     if (role === 'pharmacy') user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
     // Pergunta de segurança definida já no cadastro (Bruno 2026-12-22):
@@ -5826,7 +6106,7 @@ async function handleApi(req, res, pathname, body) {
       db.pharmacies.push(ph);
       user.pharmacyId = ph.id;
     }
-    if (['caregiver','courier','driver','pharmacy'].includes(role)) await ensureCaregiverSubaccount(user);
+    if (['caregiver','courier','driver','pharmacy','rental'].includes(role)) await ensureCaregiverSubaccount(user);
     notifyManagerRegistration(user, 'app');
     const token = newToken();
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
@@ -5841,7 +6121,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/auth/google/start') {
     if (!googleLoginEnabled()) return redirectTo(res, '/?google_erro=nao_configurado');
     const q = new URL(req.url, 'http://localhost').searchParams;
-    const role = ['family','caregiver','cleaner','transport','pharmacy'].includes(q.get('role')) ? q.get('role') : 'family';
+    const role = ['family','caregiver','cleaner','transport','pharmacy','rental'].includes(q.get('role')) ? q.get('role') : 'family';
     const state = crypto.randomBytes(24).toString('hex');
     for (const [k, v] of googleStates) if (v.expiresAt < Date.now()) googleStates.delete(k);
     googleStates.set(state, { role, expiresAt: Date.now() + 10 * 60 * 1000 });
@@ -6142,7 +6422,7 @@ async function handleApi(req, res, pathname, body) {
         : (ASAAS_WEBHOOK_TOKEN ? event : null);
       if (!antEvent) return sendJson(res, 200, { ok: true, ignored: 'antecipacao-sem-status-oficial' });
       const chargeId = ant.payment || (pay && pay.id) || null;
-      const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || [])];
+      const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || []), ...(db.rentalOrders || [])];
       for (const o of all) {
         if (o.payment && chargeId && o.payment.chargeId === chargeId) {
           o.payment.anticipation = { ...(o.payment.anticipation || {}),
@@ -6207,6 +6487,23 @@ async function handleApi(req, res, pathname, body) {
       }
       else if (state === 'declined') { deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([deliveryOrder.familyId], deliveryOrder); }
       else if (state === 'risk_analysis') deliveryOrder.paymentExpiresAt = Math.max(deliveryOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+    const rentalOrder = pay && ((db.rentalOrders || []).find(o => o.payment && o.payment.chargeId === pay.id)
+      || (pay.externalReference && String(pay.externalReference).startsWith('rental:')
+        ? (db.rentalOrders || []).find(o => o.id === String(pay.externalReference).slice(7)) : null));
+    if (rentalOrder) {
+      const foreignCharge = rentalOrder.payment && rentalOrder.payment.chargeId && pay.id !== rentalOrder.payment.chargeId && pay.id !== rentalOrder.payment.paidChargeId;
+      if (foreignCharge && ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { await saveDb(); return sendJson(res, 200, { ok: true, ignored: 'cobranca antiga estornada' }); }
+      const state = rentalOrder.payment ? syncAsaasPayment(rentalOrder.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
+      if (state === 'confirmed') {
+        if (rentalOrder.payment.status === 'paid' && rentalOrder.payment.paidChargeId && pay.id !== rentalOrder.payment.paidChargeId) {
+          if (creditDuplicateCharge(rentalOrder, rentalOrder.familyId, pay)) rentalNotify(rentalOrder, [rentalOrder.familyId, ...managerIds()], '💳 Pagamento duplicado da locação confirmado: o valor extra virou crédito no app.', '💳 Pagamento duplicado virou crédito');
+        } else { rentalOrder.payment.paidChargeId = rentalOrder.payment.paidChargeId || pay.id; markRentalOrderPaid(rentalOrder, 'webhook'); }
+      }
+      else if (state === 'declined') { rentalOrder.paymentExpiresAt = Math.max(rentalOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([rentalOrder.familyId], rentalOrder); }
+      else if (state === 'risk_analysis') rentalOrder.paymentExpiresAt = Math.max(rentalOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
@@ -6594,6 +6891,9 @@ async function handleApi(req, res, pathname, body) {
     if (typeof s.caregiverPct === 'number') {
       if (!(s.caregiverPct >= 1 && s.caregiverPct <= 99)) return sendErr(res, 400, 'Percentual do cuidador deve ficar entre 1% e 99%.');
       db.settings.caregiverPct = s.caregiverPct;
+    }
+    if (s.rental && typeof s.rental === 'object' && typeof s.rental.commissionPct === 'number') {
+      db.settings.rental = { commissionPct: Math.min(90, Math.max(0, s.rental.commissionPct)) };
     }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
@@ -7180,7 +7480,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // Carteira: cuidador SOLICITA saque; Gestora aprova e paga (Asaas/transferencia).
   if (method === 'POST' && pathname === '/api/wallet/withdraw-request') {
-    const u = needRole(['caregiver','courier','driver','pharmacy']); if (!u) return;
+    const u = needRole(['caregiver','courier','driver','pharmacy','rental']); if (!u) return;
     const amount = round2(Number(body && body.amount));
     const pixKey = String((body && body.pixKey) || '').trim();
     if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do saque.');
@@ -7194,7 +7494,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { request: reqRec, note: 'Pedido de saque enviado para a Gestora aprovar e pagar. Não é saque instantâneo.' });
   }
   if (method === 'POST' && pathname === '/api/wallet/withdraw') {
-    const u = needRole(['caregiver', 'courier', 'driver', 'pharmacy', 'manager']); if (!u) return;
+    const u = needRole(['caregiver', 'courier', 'driver', 'pharmacy', 'rental', 'manager']); if (!u) return;
     const amount = Number(body && body.amount);
     const pixKey = body && body.pixKey;
     if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
@@ -7619,7 +7919,7 @@ async function handleApi(req, res, pathname, body) {
       bonusRules: (db.bonusRules || []).filter(r => r.active) });
   }
   if (method === 'POST' && pathname === '/api/support') {
-    const u = needRole(['family','caregiver','courier','driver','pharmacy']); if (!u) return;
+    const u = needRole(['family','caregiver','courier','driver','pharmacy','rental']); if (!u) return;
     const order = body && body.orderId ? findOrder(body.orderId) : null;
     const deliveryOrder = body && body.deliveryOrderId ? (db.deliveryOrders || []).find(o => o.id === body.deliveryOrderId) : null;
     if (deliveryOrder && u.role !== 'manager' && deliveryOrder.familyId !== u.id && deliveryOrder.courierId !== u.id
@@ -9090,7 +9390,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname.startsWith('/api/manager/approve/')) {
     const u = needRole(['manager']); if (!u) return;
     const target = findUserById(pathname.split('/').pop());
-    if (!target || !['courier','driver','pharmacy'].includes(target.role)) return sendErr(res, 404, 'Motoqueiro/motorista/farmácia não encontrado.');
+    if (!target || !['courier','driver','pharmacy','rental'].includes(target.role)) return sendErr(res, 404, 'Motoqueiro/motorista/farmácia/locador não encontrado.');
     const decision = body && body.decision;
     if (!['approve','reject'].includes(decision)) return sendErr(res, 400, 'Decida: aprovar ou recusar.');
     if (decision === 'approve' && transportBackgroundCheckError(target)) return sendErr(res, 400, 'Não dá para liberar motorista/motoqueiro sem CNH e atestado conferidos. Peça para enviar na aba Conta.');
@@ -9106,11 +9406,303 @@ async function handleApi(req, res, pathname, body) {
     }
     db.messages.push({ id: nextId('m'), orderId: null, toUserId: target.id, fromUserId: u.id, fromRole: 'manager',
       text: decision === 'approve'
-        ? (target.role === 'courier' ? '✅ Cadastro de motoqueiro aprovado! Fique online para receber corridas.' : target.role === 'driver' ? '✅ Cadastro de motorista aprovado! Fique online para receber corridas de carro.' : '✅ Farmácia aprovada! Cadastre seus produtos para vender.')
+        ? (target.role === 'courier' ? '✅ Cadastro de motoqueiro aprovado! Fique online para receber corridas.' : target.role === 'driver' ? '✅ Cadastro de motorista aprovado! Fique online para receber corridas de carro.' : target.role === 'rental' ? '✅ Cadastro de locador aprovado! Seus itens já aparecem para a família na Locação de camas e utensílios.' : '✅ Farmácia aprovada! Cadastre seus produtos para vender.')
         : 'Seu cadastro foi bloqueado pela Gestora. Fale com a Prepara Téc para saber o motivo.',
       kind: 'system', createdAt: Date.now() });
     await saveDb();
     return sendJson(res, 200, sanitizeUser(target, true));
+  }
+
+  // ---- Locações de camas e utensílios (Bruno 2026-12-23) -------------------
+  if (method === 'GET' && pathname === '/api/rentals') {
+    const u = needAuth(); if (!u) return;
+    if (expireRentalOrders()) await saveDb();
+    const cfg = rentalConfig();
+    const items = (db.rentalItems || [])
+      .filter(it => it.active && rentalOwnerApproved(findUserById(it.ownerId)))
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(it => rentalItemView(it, u));
+    const out = { items, types: RENTAL_ITEM_TYPES };
+    if (u.role === 'family') {
+      for (const o of (db.rentalOrders || []).filter(x => x.familyId === u.id)) await refreshRentalPaymentStatus(o);
+      out.myOrders = (db.rentalOrders || []).filter(x => x.familyId === u.id)
+        .sort((a, b) => b.createdAt - a.createdAt).slice(0, 30).map(o => rentalOrderView(o, u));
+    }
+    if (u.role === 'rental') {
+      out.approvalStatus = u.approvalStatus || 'pending';
+      out.commissionPct = cfg.commissionPct;
+      out.myItems = (db.rentalItems || []).filter(x => x.ownerId === u.id)
+        .sort((a, b) => b.createdAt - a.createdAt).map(it => rentalItemView(it, u));
+      // Pedido sem pagamento é invisível ao locador (família paga primeiro).
+      out.orders = (db.rentalOrders || []).filter(x => x.ownerId === u.id && rentalPaid(x))
+        .sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map(o => rentalOrderView(o, u));
+    }
+    return sendJson(res, 200, out);
+  }
+  if (method === 'POST' && pathname === '/api/rentals/profile') {
+    const u = needRole(['rental']); if (!u) return;
+    const b = body || {};
+    if (b.rentalName != null) u.rentalName = String(b.rentalName).trim().slice(0, 160) || null;
+    if (b.rentalAreas != null) u.rentalAreas = String(b.rentalAreas).trim().slice(0, 300);
+    if (b.city != null) u.city = String(b.city).trim().slice(0, 100) || null;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
+  }
+  if (method === 'POST' && pathname === '/api/rentals/items') {
+    const u = needRole(['rental']); if (!u) return;
+    const b = body || {};
+    const type = RENTAL_ITEM_TYPES[b.type] ? b.type : 'outro';
+    const name = String(b.name || '').trim().slice(0, 160) || RENTAL_ITEM_TYPES[type].replace(/^\S+\s/, '');
+    const netPrice = round2(Number(b.netPrice != null ? b.netPrice : b.price));
+    const photo = cleanProductPhoto(b.photo);
+    if (!(netPrice > 0)) return sendErr(res, 400, 'Informe quanto você quer receber por mês por este item.');
+    if (photo === null) return sendErr(res, 400, 'Foto do item inválida ou muito grande. Envie uma foto menor.');
+    const it = { id: nextId('rentitem'), ownerId: u.id, type, name,
+      description: String(b.description || '').slice(0, 600),
+      photo: photo || null, netPrice,
+      city: String(b.city || u.city || '').trim().slice(0, 100),
+      areas: String(b.areas || u.rentalAreas || '').trim().slice(0, 300),
+      active: b.active !== false, createdAt: Date.now(), updatedAt: Date.now() };
+    db.rentalItems.push(it);
+    await saveDb();
+    return sendJson(res, 201, rentalItemView(it, u));
+  }
+  const mRentItem = pathname.match(/^\/api\/rentals\/items\/([^/]+)\/(update|deactivate|activate)$/);
+  if (method === 'POST' && mRentItem) {
+    const u = needRole(['rental', 'manager']); if (!u) return;
+    const it = (db.rentalItems || []).find(x => x.id === mRentItem[1]);
+    if (!it) return sendErr(res, 404, 'Item não encontrado.');
+    if (u.role === 'rental' && it.ownerId !== u.id) return sendErr(res, 403, 'Este item não é seu.');
+    const b = body || {};
+    if (mRentItem[2] === 'deactivate') it.active = false;
+    else if (mRentItem[2] === 'activate') it.active = true;
+    else {
+      if (b.type != null && RENTAL_ITEM_TYPES[b.type]) it.type = b.type;
+      if (b.name != null) it.name = String(b.name).trim().slice(0, 160) || it.name;
+      if (b.description != null) it.description = String(b.description).slice(0, 600);
+      if (b.city != null) it.city = String(b.city).trim().slice(0, 100);
+      if (b.areas != null) it.areas = String(b.areas).trim().slice(0, 300);
+      if (b.netPrice != null || b.price != null) {
+        const netPrice = round2(Number(b.netPrice != null ? b.netPrice : b.price));
+        if (!(netPrice > 0)) return sendErr(res, 400, 'Informe quanto você quer receber por mês.');
+        it.netPrice = netPrice;
+      }
+      if (b.active != null) it.active = !!b.active;
+      if (b.photo != null) {
+        const photo = cleanProductPhoto(b.photo);
+        if (photo === null) return sendErr(res, 400, 'Foto do item inválida ou muito grande. Envie uma foto menor.');
+        it.photo = photo || null;
+      }
+    }
+    it.updatedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, rentalItemView(it, u));
+  }
+  if (method === 'POST' && pathname === '/api/rentals/checkout') {
+    const u = needRole(['family']); if (!u) return;
+    if (facePhotoError(u)) return sendErr(res, 403, facePhotoError(u), { field: 'photo', needsFacePhoto: true });
+    const b = body || {};
+    const it = (db.rentalItems || []).find(x => x.id === b.itemId && x.active);
+    if (!it) return sendErr(res, 404, 'Este item não está mais disponível. Atualize a lista.');
+    const owner = findUserById(it.ownerId);
+    if (!rentalOwnerApproved(owner)) return sendErr(res, 409, 'Este locador ainda não foi aprovado pela Gestora. Escolha outro item.');
+    const address = cleanAddress(b.address);
+    if (!address) return sendErr(res, 400, 'Informe o endereço completo de entrega (rua e cidade).');
+    const date = String(b.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendErr(res, 400, 'Escolha a data em que você precisa da entrega.');
+    if (date < new Date(Date.now() - 86400000).toISOString().slice(0, 10)) return sendErr(res, 400, 'Essa data já passou. Escolha uma data que ainda vai chegar.');
+    const months = Math.max(1, Math.min(12, Math.round(Number(b.months) || 1)));
+    const paymentMethod = b.paymentMethod === 'card' ? 'card' : 'pix';
+    const cfg = rentalConfig();
+    const netMonthly = round2(it.netPrice);
+    const grossMonthly = storeGrossPrice(netMonthly, cfg.commissionPct);
+    const total = round2(grossMonthly * months);
+    const rentalAmount = round2(netMonthly * months);
+    const orderId = nextId('rentord');
+    const credit = reserveAppCredit(u.id, total, { orderId });
+    const order = { id: orderId, familyId: u.id, ownerId: it.ownerId, itemId: it.id,
+      item: { id: it.id, type: it.type, typeLabel: RENTAL_ITEM_TYPES[it.type] || '', name: it.name,
+        description: it.description || '', photo: it.photo || null, netPrice: netMonthly, price: grossMonthly },
+      months, date, address, note: String(b.note || '').slice(0, 500),
+      total, rentalAmount, platformAmount: round2(total - rentalAmount), commissionPct: cfg.commissionPct,
+      creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
+      paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 2 * 3600000,
+      payment: null, paymentError: null, pixUnavailable: false,
+      acceptedAt: null, deliveredAt: null, returnedAt: null, settledAt: null,
+      history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido de locação criado, aguardando pagamento. O locador ainda não vê.' }],
+      createdAt: Date.now(), paidAt: null };
+    db.rentalOrders.push(order);
+    if (credit.chargeAmount <= 0) {
+      order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markRentalOrderPaid(order, 'credito');
+    } else if (pagamentoReal()) {
+      try { await createRentalCharge(order, u); }
+      catch (e) {
+        if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
+        else order.paymentError = 'Cobrança não gerada: ' + e.message + ' Toque em tentar de novo ou pague com cartão.';
+      }
+    } else {
+      order.payment = { provider: 'simulado', status: 'pending', amount: credit.chargeAmount, invoiceUrl: null,
+        pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+    }
+    await saveDb();
+    return sendJson(res, 201, { order: rentalOrderView(order, u), creditBalance: familyCreditBalance(u.id),
+      note: order.paymentError || (order.status === 'paid_waiting_owner'
+        ? 'Pago com crédito do app. O locador já foi avisado e o contato está aberto.'
+        : 'Pague primeiro por Pix ou cartão. Só depois do pagamento o locador recebe o pedido e o contato abre no chat.') });
+  }
+  const mRentOrder = pathname.match(/^\/api\/rentals\/orders\/([^/]+)(?:\/(payment-check|payment-retry|cancel|accept|refuse|deliver|return|messages))?$/);
+  if (mRentOrder && (method === 'GET' || method === 'POST')) {
+    const u = needAuth(); if (!u) return;
+    const order = (db.rentalOrders || []).find(o => o.id === mRentOrder[1]);
+    if (!order) return sendErr(res, 404, 'Pedido de locação não encontrado.');
+    const action = mRentOrder[2] || null;
+    const isFamily = order.familyId === u.id;
+    const isOwner = order.ownerId === u.id;
+    if (!isFamily && !isOwner && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
+    if (expireRentalOrders()) await saveDb();
+    // Sem pagamento, o locador não vê nem o pedido nem o contato.
+    if (isOwner && !rentalPaid(order)) return sendErr(res, 404, 'Pedido de locação não encontrado.');
+    if (method === 'GET' && !action) {
+      if (isFamily) await refreshRentalPaymentStatus(order);
+      return sendJson(res, 200, rentalOrderView(order, u));
+    }
+    if (action === 'messages') {
+      if (!rentalPaid(order) || ['cancelled', 'refused', 'expired_unpaid'].includes(order.status)) {
+        return sendErr(res, 403, 'O contato/chat abre depois do pagamento confirmado.');
+      }
+      if (method === 'GET') {
+        const msgs = (db.messages || []).filter(m => m.rentalOrderId === order.id && m.kind === 'rental_chat')
+          .sort((a, b) => a.createdAt - b.createdAt)
+          .map(m => ({ id: m.id, fromUserId: m.fromUserId, fromRole: m.fromRole, text: m.text, createdAt: m.createdAt }));
+        return sendJson(res, 200, msgs);
+      }
+      const text = String((body && body.text) || '').trim().slice(0, 1000);
+      if (!text) return sendErr(res, 400, 'Escreva a mensagem.');
+      const msg = { id: nextId('m'), orderId: null, rentalOrderId: order.id,
+        toUserId: isFamily ? order.ownerId : order.familyId,
+        fromUserId: u.id, fromRole: u.role, text, kind: 'rental_chat', createdAt: Date.now() };
+      db.messages.push(msg);
+      sendPushToUsers([msg.toUserId], { title: '🛏️ Mensagem da locação', body: text.slice(0, 120),
+        tag: 'rental-chat-' + order.id, url: '/', kind: 'rental_chat', rentalOrderId: order.id },
+        { urgency: 'high', ttl: 86400 });
+      await saveDb();
+      return sendJson(res, 201, { id: msg.id, fromUserId: msg.fromUserId, fromRole: msg.fromRole, text: msg.text, createdAt: msg.createdAt });
+    }
+    if (method !== 'POST') return sendErr(res, 405, 'Método não permitido.');
+    if (action === 'payment-check') {
+      if (!isFamily && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
+      if (!pagamentoReal() && order.status === 'awaiting_payment') markRentalOrderPaid(order, 'simulado');
+      else await refreshRentalPaymentStatus(order, true);
+      await saveDb();
+      return sendJson(res, 200, { order: rentalOrderView(order, u) });
+    }
+    if (action === 'payment-retry') {
+      if (!isFamily) return sendErr(res, 403, 'Este pedido não é seu.');
+      if (!['awaiting_payment', 'expired_unpaid'].includes(order.status)) return sendErr(res, 409, 'Este pedido já foi pago ou encerrado.');
+      const wantMethod = body && ['pix', 'card'].includes(body.method) ? body.method : null;
+      if ((wantMethod && wantMethod !== order.paymentMethod) || (order.payment && order.payment.status === 'declined')) {
+        try {
+          const g = await guardChargeReplacement(order.payment);
+          if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markRentalOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: rentalOrderView(order, u), note: '✅ Pagamento já estava confirmado — locação liberada, sem pagar de novo.' }); }
+        } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+        if (order.payment && order.payment.chargeId) order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
+        order.payment = null; if (wantMethod) order.paymentMethod = wantMethod;
+      }
+      if (order.creditRestored) {
+        if (order.payment && order.payment.chargeId) {
+          try {
+            const g = await guardChargeReplacement(order.payment);
+            if (g.confirmed) { order.payment.paidChargeId = order.payment.chargeId; markRentalOrderPaid(order, 'conferencia'); await saveDb(); return sendJson(res, 200, { order: rentalOrderView(order, u), note: '✅ Pagamento já estava confirmado — locação liberada, sem pagar de novo.' }); }
+          } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+          order._prevChargeIds = [...new Set([...(order._prevChargeIds || []), order.payment.chargeId])];
+        }
+        reReserveRestoredCredit(order, order.familyId, { orderId: order.id });
+      }
+      order.status = 'awaiting_payment';
+      order.paymentExpiresAt = Date.now() + 2 * 3600000;
+      if (!pagamentoReal()) {
+        markRentalOrderPaid(order, 'simulado');
+      } else {
+        try { order.paymentError = null; await createRentalCharge(order, u); if (order.payment && order._prevChargeIds) { order.payment.previousChargeIds = order._prevChargeIds; delete order._prevChargeIds; } }
+        catch (e) {
+          if (isPixUnavailable(e.message)) { order.pixUnavailable = true; order.paymentError = PIX_AGUARDANDO_MSG; }
+          else order.paymentError = 'Cobrança não gerada: ' + e.message;
+        }
+      }
+      await saveDb();
+      return sendJson(res, 200, { order: rentalOrderView(order, u) });
+    }
+    if (action === 'cancel') {
+      if (!isFamily && u.role !== 'manager') return sendErr(res, 403, 'Este pedido não é seu.');
+      if (['in_rental', 'returned'].includes(order.status)) return sendErr(res, 409, 'Item já entregue: combine a retirada com o locador pelo chat ou fale com a Gestora.');
+      if (['cancelled', 'refused', 'expired_unpaid'].includes(order.status)) return sendErr(res, 409, 'Este pedido já está encerrado.');
+      const wasPaid = rentalPaid(order);
+      order.status = 'cancelled';
+      order.cancelledAt = Date.now();
+      let credited = 0;
+      if (wasPaid) credited = refundRentalAsCredit(order, 'Locação cancelada antes da entrega');
+      else restoreAppCredit(order, order.familyId, 'Crédito devolvido: locação cancelada sem pagar');
+      order.history = order.history || [];
+      order.history.push({ status: 'cancelled', at: Date.now(), note: wasPaid ? 'Cancelado antes da entrega; R$ ' + credited.toFixed(2).replace('.', ',') + ' voltaram como crédito no app.' : 'Cancelado sem pagamento; locador nunca viu.' });
+      if (wasPaid) rentalNotify(order, [order.ownerId, ...managerIds()],
+        '🛏️ A família cancelou a locação de "' + ((order.item && order.item.name) || 'item') + '" antes da entrega. Não entregue. O valor voltou para a família como crédito no app.',
+        '🛏️ Locação cancelada');
+      await saveDb();
+      return sendJson(res, 200, { order: rentalOrderView(order, u),
+        note: wasPaid ? 'Cancelado. O valor voltou como crédito no app para o próximo pedido.' : 'Pedido cancelado.' });
+    }
+    if (action === 'accept' || action === 'refuse' || action === 'deliver' || action === 'return') {
+      if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Só o locador deste pedido pode fazer isso.');
+      order.history = order.history || [];
+      if (action === 'accept') {
+        if (order.status !== 'paid_waiting_owner') return sendErr(res, 409, 'Este pedido não está aguardando aceite.');
+        order.status = 'accepted'; order.acceptedAt = Date.now();
+        order.history.push({ status: 'accepted', at: Date.now(), note: 'Locador aceitou; vai entregar e montar por conta dele.' });
+        rentalNotify(order, [order.familyId], '✅ O locador aceitou sua locação de "' + ((order.item && order.item.name) || 'item') + '". Combine a entrega pelo chat do pedido.', '🛏️ Locador aceitou');
+      } else if (action === 'refuse') {
+        if (!['paid_waiting_owner', 'accepted'].includes(order.status)) return sendErr(res, 409, 'Este pedido não pode mais ser recusado.');
+        order.status = 'refused'; order.refusedAt = Date.now();
+        const credited = refundRentalAsCredit(order, 'Locador recusou a locação');
+        order.history.push({ status: 'refused', at: Date.now(), note: 'Locador recusou; R$ ' + credited.toFixed(2).replace('.', ',') + ' voltaram à família como crédito.' });
+        rentalNotify(order, [order.familyId, ...managerIds()],
+          '🛏️ O locador não conseguiu atender sua locação de "' + ((order.item && order.item.name) || 'item') + '". R$ ' + credited.toFixed(2).replace('.', ',') + ' voltaram como crédito no app. Escolha outro item na Locação de camas e utensílios.',
+          '🛏️ Locação recusada — crédito de volta');
+      } else if (action === 'deliver') {
+        if (!['paid_waiting_owner', 'accepted'].includes(order.status)) return sendErr(res, 409, 'Aceite o pedido antes de marcar a entrega.');
+        order.status = 'in_rental'; order.deliveredAt = Date.now();
+        order.history.push({ status: 'in_rental', at: Date.now(), note: 'Locador entregou e montou; repasse do líquido liberado na carteira dele.' });
+        await settleRentalOrder(order);
+        rentalNotify(order, [order.familyId],
+          '🛏️ Seu item de locação foi entregue e montado. Confira estado e funcionamento e avise pelo chat se algo estiver errado. No fim do período, o locador retira.',
+          '🛏️ Item entregue');
+        rentalNotify(order, [order.ownerId],
+          '💰 Entrega confirmada: R$ ' + Number(order.rentalAmount || 0).toFixed(2).replace('.', ',') + ' da locação foram liberados na sua carteira (' + (order.paymentMethod === 'card' ? 'cartão: a receber em até 2 dias úteis' : 'Pix: imediato') + '). Veja em Carteira.',
+          '💰 Locação liberada na carteira');
+      } else if (action === 'return') {
+        if (order.status !== 'in_rental') return sendErr(res, 409, 'Só dá para marcar a retirada depois da entrega.');
+        order.status = 'returned'; order.returnedAt = Date.now();
+        order.history.push({ status: 'returned', at: Date.now(), note: 'Locador retirou o item; locação encerrada.' });
+        rentalNotify(order, [order.familyId], '🛏️ O locador retirou o item e a locação foi encerrada. Obrigado por usar o CuidaGo!', '🛏️ Locação encerrada');
+      }
+      await saveDb();
+      return sendJson(res, 200, { order: rentalOrderView(order, u) });
+    }
+    return sendErr(res, 404, 'Ação não encontrada.');
+  }
+  if (method === 'GET' && pathname === '/api/manager/rentals') {
+    const u = needRole(['manager']); if (!u) return;
+    if (expireRentalOrders()) await saveDb();
+    const owners = db.users.filter(x => x.role === 'rental' && !x.deletedAt)
+      .sort((a, b) => (a.approvalStatus === 'pending' ? 0 : 1) - (b.approvalStatus === 'pending' ? 0 : 1) || b.createdAt - a.createdAt)
+      .map(x => ({ ...sanitizeUser(x, true),
+        items: (db.rentalItems || []).filter(it => it.ownerId === x.id).map(it => rentalItemView(it, u)) }));
+    return sendJson(res, 200, {
+      commissionPct: rentalConfig().commissionPct,
+      owners,
+      items: (db.rentalItems || []).sort((a, b) => b.createdAt - a.createdAt).map(it => rentalItemView(it, u)),
+      orders: (db.rentalOrders || []).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map(o => rentalOrderView(o, u)),
+    });
   }
 
   // ---- Orders ---------------------------------------------------------------
@@ -10412,7 +11004,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate, rentalName, rentalAreas } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -10420,7 +11012,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport') { if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.'); role = vehicleTypes.includes('car') ? 'driver' : 'courier'; }
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
     if (!name || !String(name).trim()) return sendErr(res, 400, 'Informe o nome da pessoa.');
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe um e-mail válido para a pessoa entrar no app.');
@@ -10453,12 +11045,16 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       prime: { active: false, trialEndsAt: null, method: null },
       online: false, createdAt: Date.now(),
       createdManuallyByManager: true,
-      approvalStatus: 'approved', disabledAt: null,
+      // Locador novo fica pendente da Gestora (Bruno 2026-12-23), mesmo
+      // cadastrado na mão: aprova na aba Locações quando conferir.
+      approvalStatus: role === 'rental' ? 'pending' : 'approved', disabledAt: null,
+      rentalName: role === 'rental' ? String(rentalName || '').trim().slice(0, 160) || null : null,
+      rentalAreas: role === 'rental' ? String(rentalAreas || '').trim().slice(0, 300) : null,
       cnh: ['courier','driver'].includes(role) ? String(cnh || '').slice(0, 40) : null,
       vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
       plates: ['courier','driver'].includes(role) ? { moto: vehicleTypes.includes('moto') ? String(motoPlate || plate || '').toUpperCase().slice(0,12) : null, car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0,12) : null } : null,
       plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
-      city: ['courier','driver'].includes(role) ? String(city || '').slice(0, 100) : null,
+      city: ['courier','driver','rental'].includes(role) ? String(city || '').slice(0, 100) || null : null,
       vehicle: vehicleTypes.includes('car') ? String(vehicle || '').slice(0, 120) : null,
       motoPhoto: null,
       cnpj: role === 'pharmacy' ? String(cnpj || '').slice(0, 30) : null,
@@ -10474,7 +11070,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       db.pharmacies.push(ph);
       user.pharmacyId = ph.id;
     }
-    if (['caregiver','courier','driver','pharmacy'].includes(role)) await ensureCaregiverSubaccount(user);
+    if (['caregiver','courier','driver','pharmacy','rental'].includes(role)) await ensureCaregiverSubaccount(user);
     notifyManagerRegistration(user, 'manual');
     await saveDb();
     return sendJson(res, 201, sanitizeUser(user, true));
@@ -10523,7 +11119,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
         db.sessions = db.sessions.filter(x => x.userId !== target.id);
         db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== target.id);
       }
-      if (['courier','driver','pharmacy'].includes(target.role)) {
+      if (['courier','driver','pharmacy','rental'].includes(target.role)) {
         target.approvalStatus = b.disabled ? 'disabled' : 'approved';
       }
     }
