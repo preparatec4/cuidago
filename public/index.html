@@ -21,13 +21,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="style.css?v=20261223-origem-visitas-8">
+<link rel="stylesheet" href="style.css?v=20261223-natal-1">
 </head>
 <body>
 <div id="phone">
   <header class="topbar">
     <div>
-      <div class="logo">Cuida<span class="go">Go</span></div>
+      <div class="logo">Cuida<span class="go">Go</span><span id="festive-hat" class="festive-hat hidden" aria-hidden="true">🎅</span></div>
       <div class="slogan">Pediu, chegou</div>
       <div class="slogan" style="font-size:12px">Contagem · Betim · Belo Horizonte · Ibirité · Ribeirão das Neves · Nova Lima · Sabará · Santa Luzia · Vespasiano · Lagoa Santa e toda a região metropolitana</div>
     </div>
@@ -35,6 +35,34 @@
     <span id="top-role" class="pill blue hidden"></span>
     <button id="btn-logout" class="hidden" onclick="A.logout()">Sair</button>
   </header>
+  <!-- Decoração de festas (Bruno 2026-12-23): só estilo, nenhuma funcionalidade.
+       Natal 18–26/12, Ano Novo 27/12–02/01; fora disso some sozinha. -->
+  <div id="festive" class="hidden" aria-hidden="true">
+    <div class="festive-lights"></div>
+    <div id="festive-banner" class="festive-banner"></div>
+    <div id="festive-snow" class="festive-snow"></div>
+  </div>
+  <script>
+  (function(){
+    var n=new Date(),m=n.getMonth()+1,d=n.getDate(),mode=null;
+    if(m===12&&d>=18&&d<=26)mode='natal';
+    else if((m===12&&d>=27)||(m===1&&d<=2))mode='anonovo';
+    if(!mode)return;
+    var box=document.getElementById('festive'),banner=document.getElementById('festive-banner');
+    banner.innerHTML=mode==='natal'
+      ?'🎄 <strong>Feliz Natal!</strong> Saúde e cuidado pra sua família 🎁'
+      :'✨ <strong>Feliz Ano Novo!</strong> Um ano de saúde e cuidado pra sua família 🎆';
+    banner.className='festive-banner festive-'+mode;
+    document.getElementById('festive-hat').classList.remove('hidden');
+    if(mode==='anonovo')document.getElementById('festive-hat').textContent='🎆';
+    var snow=document.getElementById('festive-snow'),chars=mode==='natal'?['❄','❅','•']:['✦','✧','•'];
+    for(var i=0;i<14;i++){var s=document.createElement('span');s.textContent=chars[i%3];
+      s.style.left=(i*7.3%100)+'%';s.style.fontSize=(9+(i%4)*4)+'px';
+      s.style.animationDuration=(9+(i%5)*3)+'s';s.style.animationDelay=(-i*1.7)+'s';
+      snow.appendChild(s);}
+    box.classList.remove('hidden');
+  })();
+  </script>
   <datalist id="cuidago-cidades"><option value="Contagem"></option><option value="Betim"></option><option value="Belo Horizonte"></option><option value="Ibirité"></option><option value="Ribeirão das Neves"></option><option value="Nova Lima"></option><option value="Sabará"></option><option value="Santa Luzia"></option><option value="Vespasiano"></option><option value="Lagoa Santa"></option><option value="Pedro Leopoldo"></option><option value="Confins"></option><option value="São José da Lapa"></option><option value="Esmeraldas"></option><option value="Mateus Leme"></option><option value="Juatuba"></option><option value="Sarzedo"></option><option value="Mário Campos"></option><option value="Brumadinho"></option><option value="Raposos"></option><option value="Rio Acima"></option><option value="Caeté"></option></datalist>
   <main id="app"><p class="muted" style="padding:24px 4px">Abrindo o CuidaGo…</p></main>
   <footer class="app-footer">CuidaGo é um serviço da <strong>Prepara Téc</strong><br>CNPJ 64.998.640/0001-15</footer>
@@ -45,6 +73,6 @@ window.__cuidagoInstallPrompt=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__cuidagoInstallPrompt=e;window.dispatchEvent(new Event('cuidago-install-ready'));});
 window.addEventListener('appinstalled',function(){window.__cuidagoInstallPrompt=null;window.dispatchEvent(new Event('cuidago-installed'));});
 </script>
-<script src="app.js?v=20261223-origem-visitas-8"></script>
+<script src="app.js?v=20261223-natal-1"></script>
 </body>
 </html>

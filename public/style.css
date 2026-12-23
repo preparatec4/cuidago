@@ -326,3 +326,19 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .tabbar-manager::-webkit-scrollbar{display:none}
 .tabbar-manager button{flex:0 0 auto;min-width:66px;max-width:92px;line-height:1.15}
 .tabbar-manager button.on{box-shadow:inset 0 3px 0 var(--blue)}
+
+/* Decoração de festas (Bruno 2026-12-23) — só estilo: luzinhas, faixa
+   Feliz Natal/Ano Novo e neve leve. Não cobre botão nem preço:
+   faixa no fluxo da página, neve sem clique e bem transparente. */
+#festive{position:relative}
+.festive-lights{height:14px;background-image:radial-gradient(circle at 7px 7px,#d62828 3.5px,transparent 4.5px),radial-gradient(circle at 25px 7px,#f5a623 3.5px,transparent 4.5px),radial-gradient(circle at 43px 7px,#1e9e52 3.5px,transparent 4.5px),radial-gradient(circle at 61px 7px,#1e50c8 3.5px,transparent 4.5px);background-size:72px 14px;background-repeat:repeat-x;animation:festiveTwinkle 1.6s ease-in-out infinite alternate;pointer-events:none}
+@keyframes festiveTwinkle{from{filter:brightness(.82)}to{filter:brightness(1.25)}}
+.festive-banner{margin:10px 14px 0;border-radius:14px;padding:11px 14px;text-align:center;font-size:16px;color:#fff;box-shadow:0 6px 18px rgba(0,0,0,.16)}
+.festive-banner strong{font-size:18px}
+.festive-natal{background:linear-gradient(120deg,#a81e1e,#d62828 45%,#146c37)}
+.festive-anonovo{background:linear-gradient(120deg,#173f9e,#1e50c8 45%,#7c3aed)}
+.festive-hat{font-size:19px;margin-left:5px;vertical-align:2px}
+.festive-snow{position:fixed;inset:0;max-width:480px;margin:0 auto;overflow:hidden;pointer-events:none;z-index:25}
+.festive-snow span{position:absolute;top:-24px;color:#9db8e6;opacity:.55;animation-name:festiveFall;animation-timing-function:linear;animation-iteration-count:infinite}
+@keyframes festiveFall{to{transform:translateY(108vh) rotate(160deg)}}
+@media (prefers-reduced-motion:reduce){.festive-lights,.festive-snow span{animation:none}.festive-snow{display:none}}
