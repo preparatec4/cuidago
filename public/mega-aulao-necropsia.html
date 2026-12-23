@@ -39,7 +39,7 @@ h1,h2,h3{line-height:1.08;margin:0}
 .brand .cap{font-size:24px}
 .brand b{color:#fff}.brand span{color:var(--red2)}
 .brand small{display:block;letter-spacing:.3em;font-size:9px;color:var(--mut);font-weight:700}
-.hero-mid{margin-top:16vh}
+.hero-mid{margin-top:7vh}
 .badge{display:inline-flex;align-items:center;gap:8px;background:var(--red);border-radius:999px;padding:8px 16px;font-weight:900;font-size:13px;letter-spacing:.12em;box-shadow:0 8px 26px rgba(227,6,19,.55)}
 .hero h1{font-size:clamp(42px,11.5vw,72px);font-weight:1000;text-transform:uppercase;margin:16px 0 6px;text-shadow:0 4px 30px rgba(0,0,0,.7)}
 .hero h1 .free{display:block;color:var(--red2);-webkit-text-stroke:1px rgba(255,255,255,.25)}
@@ -52,6 +52,21 @@ h1,h2,h3{line-height:1.08;margin:0}
 .count div{flex:1;background:rgba(0,20,46,.8);border:1px solid var(--line);border-radius:14px;padding:10px 4px;text-align:center;backdrop-filter:blur(6px)}
 .count b{display:block;font-size:26px;font-weight:1000}
 .count span{font-size:10px;letter-spacing:.18em;color:var(--mut);font-weight:800}
+/* CONTADOR DE VAGAS EVIDENTE (real, do banco) */
+.vagas-hero{display:flex;align-items:center;gap:16px;background:rgba(0,16,38,.86);border:2px solid rgba(255,90,100,.75);border-radius:22px;padding:14px 18px;margin:0 0 16px;backdrop-filter:blur(8px);box-shadow:0 18px 44px rgba(0,0,0,.5)}
+.vagas-hero .num{font-size:58px;font-weight:1000;line-height:.95;color:#fff;text-shadow:0 4px 24px rgba(227,6,19,.65)}
+.vagas-hero .txt b{display:block;font-size:17px;letter-spacing:.1em;text-transform:uppercase}
+.vagas-hero .txt span{color:#dbeafe;font-size:14px;font-weight:700}
+.vagas-hero.low{border-color:#ffb020}.vagas-hero.low .num{color:#ffd166}
+.vagas-hero.crit{border-color:var(--red2);animation:pulse 1.6s ease-in-out infinite}.vagas-hero.crit .num{color:#ff8b93}
+.vagas-hero.full .num{color:#ff8b93;font-size:34px}
+.time-btn{flex-wrap:wrap}
+.time-btn .bar{flex:1 0 100%;height:10px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden;margin-top:4px}
+.time-btn .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--sky),#7cc4ff);transition:width .6s ease}
+.time-btn .bar i.mid{background:linear-gradient(90deg,#ffb020,#ffd166)}
+.time-btn .bar i.low{background:linear-gradient(90deg,var(--red),var(--red2))}
+.time-btn .bar-lbl{flex:1 0 100%;font-size:12px;font-weight:800;color:var(--mut);letter-spacing:.06em}
+.time-btn .bar-lbl b{color:#ffd166}
 .scroll-hint{text-align:center;color:var(--mut);font-size:13px;font-weight:700;margin-top:14px;animation:bob 1.8s ease-in-out infinite}
 @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(6px)}}
 /* SECTIONS */
@@ -93,7 +108,7 @@ section{padding:52px 0 8px}
 .ov-hero::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,10,24,.35),rgba(3,10,24,.1) 40%,var(--ink) 98%)}
 .ov-close{position:fixed;top:calc(14px + env(safe-area-inset-top));right:16px;z-index:5;width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:rgba(0,16,38,.85);color:#fff;font-size:22px;font-weight:900;cursor:pointer;backdrop-filter:blur(6px)}
 .ov-in{position:relative;z-index:2;padding:22px;width:100%;max-width:760px;margin:0 auto}
-.ov-body{max-width:760px;margin:0 auto;padding:6px 18px 40px}
+.ov-body{max-width:760px;margin:0 auto;padding:6px 18px 150px}
 .ov-body ul{margin:14px 0;padding:0;list-style:none;display:grid;gap:11px}
 .ov-body li{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px 17px;font-size:16px}
 .ov-body li b{color:#7cc4ff}
@@ -138,11 +153,19 @@ input:focus{border-color:var(--sky);box-shadow:0 0 0 4px rgba(47,155,255,.3)}
 details{background:var(--card);border:1px solid var(--line);border-radius:17px;padding:17px 19px;margin:0 0 11px}
 summary{font-weight:900;font-size:16px;cursor:pointer}
 details p{color:var(--mut);margin:10px 0 0;font-size:15px}
-footer{padding:44px 18px 120px;text-align:center;color:var(--mut);font-size:14px}
+footer{padding:44px 18px 170px;text-align:center;color:var(--mut);font-size:14px}
 footer b{color:#fff}
-.sticky{position:fixed;left:0;right:0;bottom:0;z-index:50;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(180deg,transparent,rgba(3,10,24,.92) 38%)}
-.sticky .inner{max-width:728px;margin:0 auto}
+.sticky{position:fixed;left:0;right:0;bottom:0;z-index:70;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:linear-gradient(180deg,transparent,rgba(3,10,24,.94) 34%);pointer-events:none}
+.sticky .inner{max-width:728px;margin:0 auto;display:flex;gap:10px;align-items:stretch;pointer-events:auto}
+.sticky .btn{flex:1;font-size:17px;padding:16px 12px}
+.sticky-count{flex:none;min-width:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,16,38,.94);border:2px solid rgba(255,90,100,.8);border-radius:18px;padding:6px 10px;text-align:center;box-shadow:0 12px 34px rgba(0,0,0,.5)}
+.sticky-count b{font-size:30px;font-weight:1000;line-height:1;color:#fff}
+.sticky-count span{font-size:10px;font-weight:900;letter-spacing:.12em;color:#ffd7da;text-transform:uppercase;margin-top:3px}
+.sticky-count.low{border-color:#ffb020}.sticky-count.low b{color:#ffd166}
+.sticky-count.crit{border-color:var(--red2)}.sticky-count.crit b{color:#ff8b93}
+.sticky-count.full b{font-size:19px;color:#ff8b93}
 .sticky.hide{display:none}
+#inscricao{padding-bottom:40px}
 /* SUCCESS */
 .success{text-align:center;padding:8svh 20px 40px;max-width:640px;margin:0 auto}
 .success .big-check{width:96px;height:96px;margin:0 auto 20px;border-radius:50%;background:linear-gradient(180deg,var(--sky),var(--blue2));display:flex;align-items:center;justify-content:center;font-size:50px;font-weight:1000;box-shadow:0 18px 44px rgba(0,87,184,.55);animation:rise .5s ease both}
@@ -169,7 +192,6 @@ footer b{color:#fff}
       <p class="sub">Você tem coragem de conhecer a profissão da necropsia de perto? Dentro da <b>sala de aula e do laboratório da escola</b>, descubra como é esse trabalho de verdade — <b>antes de pagar qualquer curso</b> — e se você tem perfil para as Ciências Mortuárias.</p>
       <div class="pills">
         <span class="pill" id="datePill">📅 Próxima turma — inscrições abertas</span>
-        <span class="pill hot" id="vagasPill">🎟️ Conferindo vagas reais…</span>
         <span class="pill">🕕 Turmas 18h · 19h · 20h</span>
       </div>
       <div class="count" id="countdown" style="display:none">
@@ -177,6 +199,10 @@ footer b{color:#fff}
         <div><b id="cdH">--</b><span>HORAS</span></div>
         <div><b id="cdM">--</b><span>MIN</span></div>
         <div><b id="cdS">--</b><span>SEG</span></div>
+      </div>
+      <div class="vagas-hero" id="vagasHero" role="status" aria-live="polite">
+        <div class="num" id="vagasNum">--</div>
+        <div class="txt"><b id="vagasTitle">Conferindo vagas reais…</b><span id="vagasDetail">Contador ao vivo, direto do sistema da escola.</span></div>
       </div>
       <a class="btn" href="#horario">QUERO MINHA VAGA GRATUITA →</a>
       <div class="scroll-hint">▼ veja por dentro, área por área ▼</div>
@@ -278,7 +304,10 @@ footer b{color:#fff}
 
 <button type="button" class="sound-btn" id="soundBtn" aria-label="Ligar ou silenciar a música de suspense e a locução"><span id="soundIcon">🔊</span> Som</button>
 
-<div class="sticky" id="sticky"><div class="inner"><a class="btn" href="#horario" id="stickyBtn">QUERO MINHA VAGA GRATUITA →</a></div></div>
+<div class="sticky" id="sticky"><div class="inner">
+  <div class="sticky-count" id="stickyCount" role="status" aria-live="polite"><b id="stickyNum">--</b><span id="stickyLbl">vagas restantes</span></div>
+  <a class="btn" href="#horario" id="stickyBtn">QUERO MINHA VAGA GRATUITA →</a>
+</div></div>
 
 <!-- Detalhe da área: tela cheia independente -->
 <div class="overlay" id="areaOverlay" role="dialog" aria-modal="true">
@@ -378,9 +407,9 @@ function openArea(id){
   gw.style.display='block'; $('ovGallery').scrollLeft=0; railDots($('ovGallery'),$('ovGalleryDots'));
  } else { gw.style.display='none'; $('ovGallery').innerHTML=''; }
  $('areaOverlay').classList.add('on'); $('areaOverlay').scrollTop=0;
- document.body.style.overflow='hidden'; $('sticky').classList.add('hide');
+ document.body.style.overflow='hidden';
 }
-function closeArea(){$('areaOverlay').classList.remove('on');document.body.style.overflow='';updateSticky();}
+function closeArea(){$('areaOverlay').classList.remove('on');document.body.style.overflow='';}
 document.querySelectorAll('.area').forEach(function(el){
  el.addEventListener('click',function(){openArea(el.dataset.area)});
  el.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();openArea(el.dataset.area)}});
@@ -404,28 +433,58 @@ function renderTimes(){
  if(!cfg){box.innerHTML='<p class="sec-sub">Não consegui carregar os horários agora. Toque para tentar de novo.</p><button class="btn btn-blue" onclick="location.reload()">Tentar de novo</button>';return;}
  if(cfg.open===false){
    box.innerHTML='<div class="info"><h3>⏸️ Inscrições fechadas no momento</h3><p>A próxima turma ainda não abriu. Fale com a escola no WhatsApp <b>31 98260-3167</b> para ser avisado.</p></div>';
-   $('vagasPill').textContent='⏸️ Inscrições fechadas'; return;
+   renderCounter(cfg); return;
  }
  box.innerHTML=cfg.times.map(function(t){
   var full=t.remaining<=0, sel=state.timeId===t.id;
-  var vagas=full?'<b>LOTADO</b><span>TOQUE P/ LISTA DE ESPERA</span>'
+  var pct=t.capacity>0?Math.min(100,Math.round(t.taken/t.capacity*100)):(full?100:0);
+  var barCls=full||t.remaining<=5?'low':(t.remaining<=10?'mid':'');
+  var vagas=full?'<b>ESGOTADO</b><span>TOQUE P/ LISTA DE ESPERA</span>'
     :'<b>'+t.remaining+'</b><span>'+(t.remaining===1?'VAGA RESTANTE':'VAGAS RESTANTES')+' DE '+t.capacity+'</span>';
+  var barLbl=full?'Turma cheia — toque e entre na <b>lista de espera</b>'
+    :(t.remaining<=5?'⚠️ <b>Restam poucas</b> neste horário — '+t.taken+' de '+t.capacity+' já ocupadas'
+    :t.taken+' de '+t.capacity+' vagas já ocupadas neste horário');
   return '<button type="button" class="time-btn'+(sel?' sel':'')+(full?' full':'')+'" data-time="'+esc(t.id)+'" data-full="'+(full?'1':'')+'">'
    +'<span class="check">✓ ESCOLHIDO</span><span class="clock">🕕</span>'
    +'<span><span class="big">'+esc(t.label)+'</span><div class="lbl">'+(full?'Turma cheia — entre na lista de espera':'Turma das '+esc(t.label)+' · presencial')+'</div></span>'
-   +'<span class="vagas">'+vagas+'</span></button>';
+   +'<span class="vagas">'+vagas+'</span>'
+   +'<span class="bar" aria-hidden="true"><i class="'+barCls+'" style="width:'+pct+'%"></i></span>'
+   +'<span class="bar-lbl">'+barLbl+'</span></button>';
  }).join('');
  box.querySelectorAll('.time-btn').forEach(function(b){
   b.addEventListener('click',function(){selectTime(b.dataset.time,b.dataset.full==='1',true)});
  });
- var total=cfg.totalRemaining;
- $('vagasPill').textContent=total>0?('🎟️ '+total+' '+(total===1?'vaga restante':'vagas restantes')+' no total'):'🎟️ Turmas lotadas — lista de espera aberta';
+ renderCounter(cfg);
  if(cfg.date){
    var future=new Date(cfg.date+'T18:00:00')>new Date();
    $('datePill').textContent='📅 '+fmtDate(cfg.date);
    if(future){$('countdown').style.display='flex';tickCount();}
  }
  updateChosen();
+}
+function renderCounter(cfg){
+ var hero=$('vagasHero'),num=$('vagasNum'),title=$('vagasTitle'),detail=$('vagasDetail');
+ var sc=$('stickyCount'),snum=$('stickyNum'),slbl=$('stickyLbl'),sbtn=$('stickyBtn');
+ if(!cfg){num.textContent='--';title.textContent='Conferindo vagas reais…';snum.textContent='--';return;}
+ var total=Math.max(0,cfg.totalRemaining||0), cap=cfg.totalCapacity||0;
+ var porHorario=(cfg.times||[]).map(function(t){return t.label+': '+(t.remaining>0?t.remaining:'esgotado')}).join(' · ');
+ hero.className='vagas-hero'+(cfg.open===false?' full':total<=0?' full':total<=5?' crit':total<=10?' low':'');
+ sc.className='sticky-count'+(cfg.open===false?' full':total<=0?' full':total<=5?' crit':total<=10?' low':'');
+ if(cfg.open===false){
+  num.textContent='⏸️';title.textContent='Inscrições fechadas no momento';
+  detail.textContent='A próxima turma ainda não abriu. Fale com a escola no WhatsApp 31 98260-3167.';
+  snum.textContent='⏸️';slbl.textContent='inscrições fechadas';sbtn.textContent='VER AS INSCRIÇÕES →';return;
+ }
+ if(total<=0){
+  num.textContent='0';title.textContent='Vagas esgotadas — lista de espera aberta';
+  detail.textContent='Todas as turmas lotaram ('+porHorario+'). Entre na lista de espera: se abrir vaga, a escola te chama.';
+  snum.textContent='0';slbl.textContent='vagas · lista de espera';sbtn.textContent='ENTRAR NA LISTA DE ESPERA →';return;
+ }
+ num.textContent=total;
+ title.textContent=(total===1?'vaga restante':'vagas restantes')+(total<=5?' — restam poucas!':'');
+ detail.textContent='De '+cap+' no total · '+porHorario+'. Cadastro novo diminui na hora.';
+ snum.textContent=total;slbl.textContent=total===1?'vaga restante':'vagas restantes';
+ sbtn.textContent='QUERO MINHA VAGA GRATUITA →';
 }
 function selectTime(id,waitlist,scroll){
  state.timeId=id; state.waitlist=!!waitlist; renderTimes();
@@ -436,7 +495,9 @@ function updateChosen(){
  var box=$('chosenBox');
  if(!state.timeId){box.style.display='none';return;}
  box.style.display='flex';
+ var tsel=(state.cfg&&state.cfg.times||[]).filter(function(x){return x.id===state.timeId})[0];
  $('chosenText').innerHTML=(state.waitlist?'⏳ Lista de espera — turma das <b>'+esc(timeLabel())+'</b>':'✓ Horário escolhido: <b>'+esc(timeLabel())+'</b>')
+   +(tsel&&!state.waitlist?' · restam <b>'+tsel.remaining+'</b> neste horário':'')
    +(state.cfg&&state.cfg.date?' · '+esc(fmtDate(state.cfg.date)):' · próxima turma');
  $('submitBtn').textContent=state.waitlist?'ENTRAR NA LISTA DE ESPERA →':'GARANTIR MINHA VAGA GRATUITA →';
 }
@@ -454,10 +515,17 @@ function loadCfg(){
  fetch('/api/mega-aulao').then(function(r){return r.json()}).then(function(cfg){
   state.cfg=cfg;
   if(state.timeId&&!cfg.times.some(function(t){return t.id===state.timeId}))state.timeId='';
+  if(state.timeId){var t=cfg.times.filter(function(x){return x.id===state.timeId})[0];
+   if(t)state.waitlist=t.remaining<=0;}
   renderTimes();
- }).catch(function(){state.cfg=null;renderTimes();});
+ }).catch(function(){if(!state.cfg)renderTimes();});
 }
 loadCfg();
+/* contador sempre de acordo com as vagas que tiverem: confere a cada 30s
+   com a pagina aberta (cadastro de outra pessoa, cancelamento que libera,
+   Bruno aumentando/diminuindo vagas na Gestora) sem pesar no celular. */
+setInterval(function(){if(!document.hidden)loadCfg();},30000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)loadCfg();});
 
 /* máscara WhatsApp */
 $('fPhone').addEventListener('input',function(e){
@@ -523,13 +591,14 @@ function railDots(rail,dots){
  };
 }
 railDots($('formadosRail'),$('formadosDots'));
-/* sticky some perto do formulário */
-function updateSticky(){
- var r=$('inscricao').getBoundingClientRect();
- var near=r.top<innerHeight*0.75&&r.bottom>0;
- $('sticky').classList.toggle('hide',near||$('areaOverlay').classList.contains('on')||$('successOverlay').classList.contains('on'));
-}
-addEventListener('scroll',updateSticky,{passive:true});updateSticky();
+/* Botao de cadastro SEMPRE visivel (Bruno): rolando, no formulario, no
+   carrossel, no FAQ e ate com a tela de uma area aberta. So some na tela
+   de sucesso, quando a pessoa ja se cadastrou e o botao e o do grupo. */
+$('stickyBtn').addEventListener('click',function(e){
+ e.preventDefault();
+ if($('areaOverlay').classList.contains('on'))closeArea();
+ document.getElementById(state.timeId?'inscricao':'horario').scrollIntoView({behavior:'smooth'});
+});
 /* entrada suave ao rolar */
 var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
 document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});
