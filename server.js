@@ -5977,10 +5977,22 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
     if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia ou locações de camas e utensílios.');
-    if (!name || !email || !phone || !password) return sendErr(res, 400, 'preencha nome, e-mail, telefone e senha');
+    // Cadastro pelo Google (Bruno 2026-12-23): conta Google confirmada
+    // dispensa criar senha e pergunta de segurança — a pessoa escolhe o
+    // tipo e completa só as documentações. O código só é consumido no
+    // fim, quando o cadastro conclui; aqui apenas confere se é válido.
+    let googleSignupRec = null;
+    if (googleSignupCode) {
+      googleSignupRec = googleExchangeCodes.get(String(googleSignupCode));
+      if (!googleSignupRec || googleSignupRec.kind !== 'signup' || googleSignupRec.expiresAt < Date.now()
+          || googleSignupRec.email !== String(email || '').trim().toLowerCase()) {
+        return sendErr(res, 400, 'O acesso pelo Google venceu ou o e-mail mudou. Toque em "Primeiro acesso? Cadastre-se com o Google" de novo para continuar o cadastro.');
+      }
+    }
+    if (!name || !email || !phone || (!password && !googleSignupRec)) return sendErr(res, 400, googleSignupRec ? 'preencha nome, e-mail e telefone' : 'preencha nome, e-mail, telefone e senha');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim()) || String(email).length > 160) return sendErr(res, 400, 'E-mail inválido. Confira o e-mail — é com ele que você entra e recupera a senha.');
     if (String(phone).replace(/\D/g, '').length < 10 || String(phone).length > 40) return sendErr(res, 400, 'Telefone inválido. Informe DDD + número.');
-    if (String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
+    if (password && String(password).length < 6) return sendErr(res, 400, 'A senha precisa ter pelo menos 6 caracteres.');
     // Pergunta de segurança do cadastro: valida cedo, antes dos documentos.
     if (securityQuestion || securityAnswer) {
       if (normalizeSecurityAnswer(securityAnswer) === normalizeSecurityAnswer(password)) {
@@ -6027,9 +6039,14 @@ async function handleApi(req, res, pathname, body) {
     const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
+    // Sem senha criada (cadastro pelo Google): guarda um segredo aleatório
+    // que ninguém conhece — o acesso dela é só pelo Google. Se um dia
+    // quiser senha, usa "Esqueci minha senha" e cria uma.
+    const effectivePassword = password || crypto.randomBytes(32).toString('hex');
     const user = {
       id: nextId('u'), role, professionalType, name: String(name).trim().slice(0, 160), email: String(email).trim().slice(0, 160), phone: String(phone).trim().slice(0, 40), cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
-      passwordHash: hashPassword(password, salt), salt,
+      passwordHash: hashPassword(effectivePassword, salt), salt,
+      googleOnlyLogin: !!googleSignupRec && !password,
       photo: role === 'pharmacy' ? null : (photo || null),
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
@@ -6083,13 +6100,8 @@ async function handleApi(req, res, pathname, body) {
     // Cadastro iniciado pelo Google: liga a conta ao Google pelo e-mail
     // confirmado. Documentos obrigatórios do papel já foram conferidos
     // acima — Google facilita login/senha, não pula documento/aprovação.
-    if (googleSignupCode) {
-      const grec = googleExchangeCodes.get(String(googleSignupCode));
-      if (!grec || grec.kind !== 'signup' || grec.expiresAt < Date.now()
-          || grec.email !== String(email).trim().toLowerCase()) {
-        return sendErr(res, 400, 'O acesso pelo Google venceu ou o e-mail mudou. Toque em "Entrar com Google" de novo para continuar o cadastro.');
-      }
-      user.googleSub = grec.sub || null;
+    if (googleSignupRec) {
+      user.googleSub = googleSignupRec.sub || null;
       user.emailVerifiedAt = Date.now();
       googleExchangeCodes.delete(String(googleSignupCode));
     }

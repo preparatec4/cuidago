@@ -966,9 +966,25 @@ function googleButtonHtml(label){
   return `<button type="button" class="btn" style="background:#fff;color:#1f2937;border:2px solid #d1d5db;font-weight:700" onclick="A.googleLogin()"><span style="font-weight:900;color:#4285f4">G</span> ${esc(label||'Entrar com Google')}</button>`;
 }
 A.googleLogin = function(){
-  const role = ['family','caregiver','cleaner','transport','pharmacy'].includes(A.authRole) ? A.authRole : 'family';
+  const role = ['family','caregiver','cleaner','transport','pharmacy','rental'].includes(A.authRole) ? A.authRole : 'family';
   location.href = '/api/auth/google/start?role=' + encodeURIComponent(role);
 };
+/* Cadastro pelo Google (Bruno 2026-12-23): a pessoa escolhe o tipo e cai
+   nas documentações daquele tipo, sem criar senha nem pergunta de segurança. */
+A.googleChooseRole = function(role){
+  const form = document.getElementById('reg-form');
+  if (form) { const f = new FormData(form);
+    A.googleSignupDraft = { name:f.get('name')||'', phone:f.get('phone')||'', cpf:f.get('cpf')||'' }; }
+  stopLiveSelfie('registration'); A.registrationSelfie = null;
+  A.authRole = role; A.authMode = 'register'; A.err='';
+  A.termsText=''; loadTerms(role).then(()=>render()); render();
+};
+function googleRoleChooserHtml(current){
+  const roles=[['family','👨‍👩‍👧 Cliente / família'],['caregiver','🧑‍⚕️ Cuidador(a)'],['cleaner','🧹 Faxineiro(a)'],['transport','🚗🛵 Motorista / motoqueiro'],['pharmacy','🏪 Loja / farmácia'],['rental','🛏️ Locador de cama hospitalar']];
+  return `<div class="card"><h3 style="margin-top:0">Você vai entrar como quê?</h3>
+    <p class="small muted">Escolha o tipo abaixo e complete as documentações dele. Não precisa criar senha: depois você entra sempre em "Já tem conta? Entre com o Google".</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${roles.map(([r,label])=>`<button type="button" class="btn ${r===current?'btn-blue':'btn-ghost'}" onclick="A.googleChooseRole('${r}')">${label}</button>`).join('')}</div></div>`;
+}
 async function handleGoogleReturn(){
   try {
     const params = new URLSearchParams(location.search);
@@ -986,7 +1002,7 @@ async function handleGoogleReturn(){
     A.googleSignup = { code:gSignup, email:data.email||'', name:data.name||'' };
     if (data.role) A.authRole = data.role;
     A.authMode = 'register';
-    A.msg = '✅ Conta Google confirmada! Complete seu cadastro abaixo — os documentos obrigatórios do seu papel continuam necessários.';
+    A.msg = '✅ Conta Google confirmada! Escolha seu tipo e complete as documentações abaixo — sem criar senha.';
     render(); return true;
   } catch(e){ A.err = e.message || 'Não consegui entrar pelo Google agora.'; render(); return true; }
 }
@@ -1033,7 +1049,7 @@ function viewAuth(){
       <label>Senha</label><input name="password" type="password" required placeholder="••••••••" value="${esc(A.pushPassword&&A.pushPassword.kind==='senha'?A.pushPassword.value:'')}">
       <button class="btn btn-blue" type="submit">Entrar</button>
     </form>
-    ${googleButtonHtml('Entrar com Google')}
+    ${googleButtonHtml('Já tem conta? Entre com o Google')}
     <button class="btn btn-ghost" onclick="A.setAuthMode('register')">Criar minha conta</button>
     <button class="btn" style="background:#fef3c7;color:#92400e;border:2px solid #f59e0b;font-weight:800;font-size:17px" onclick="A.setAuthMode('forgot')">🔑 Esqueci minha senha</button>
     <p class="small muted" style="text-align:center">Esqueceu a senha? Toque aí: você recebe um <b>código automático</b> no celular/e-mail e cria a senha nova na hora, igual Uber e 99.</p>`;
@@ -1064,12 +1080,13 @@ function viewAuth(){
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login</button>`;
   } else {
-    h += `${A.googleSignup ? `<div class="ok">✅ <b>Conta Google confirmada:</b> ${esc(A.googleSignup.email)}. Complete o cadastro abaixo com os documentos obrigatórios do seu papel — depois você entra sempre clicando em "Entrar com Google".</div>` : googleButtonHtml('Cadastrar com Google')}
+    h += `${A.googleSignup ? `<div class="ok">✅ <b>Conta Google confirmada:</b> ${esc(A.googleSignup.email)}. Complete o cadastro abaixo com os documentos obrigatórios do seu tipo — sem criar senha. Depois você entra sempre em "Já tem conta? Entre com o Google".</div>${googleRoleChooserHtml(role)}` : googleButtonHtml('Primeiro acesso? Cadastre-se com o Google')}
     <form onsubmit="return A.submitRegister(event)" id="reg-form">
-      <label>Nome completo</label><input name="name" required placeholder="Seu nome completo" value="${esc((A.googleSignup&&A.googleSignup.name)||'')}">
-      <label>E-mail</label><input name="email" type="email" required placeholder="voce@email.com" value="${esc((A.googleSignup&&A.googleSignup.email)||'')}">
-      <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999">
-      <label>CPF</label><input name="cpf" required placeholder="000.000.000-00">
+      <label>Nome completo</label><input name="name" required placeholder="Seu nome completo" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.name)||(A.googleSignup&&A.googleSignup.name)||'')}">
+      <label>E-mail${A.googleSignup?' (da sua conta Google)':''}</label><input name="email" type="email" required placeholder="voce@email.com" ${A.googleSignup?'readonly':''} value="${esc((A.googleSignup&&A.googleSignup.email)||'')}">
+      <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.phone)||'')}">
+      <label>CPF</label><input name="cpf" required placeholder="000.000.000-00" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.cpf)||'')}">
+      ${A.googleSignup ? '<div class="ok">🔑 <b>Sem senha:</b> seu acesso é pela conta Google confirmada acima. Não precisa criar senha nem pergunta de segurança.</div>' : `
       <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres">
       <label>Pergunta de segurança <span class="pill red">obrigatório</span></label>
       <input name="securityQuestion" required maxlength="140" list="security-question-options" placeholder="Ex.: Qual o nome da sua mãe?">
@@ -1082,7 +1099,7 @@ function viewAuth(){
       </datalist>
       <label>Resposta da pergunta de segurança <span class="pill red">obrigatório</span></label>
       <input name="securityAnswer" required maxlength="140" placeholder="Só você sabe — guarde bem" autocomplete="off">
-      <p class="small muted">🔑 Se um dia esquecer a senha, você responde essa pergunta e cria a senha nova na hora, sozinho(a). A resposta fica guardada protegida, nunca aparece para ninguém.</p>
+      <p class="small muted">🔑 Se um dia esquecer a senha, você responde essa pergunta e cria a senha nova na hora, sozinho(a). A resposta fica guardada protegida, nunca aparece para ninguém.</p>`}
       ${role==='pharmacy'
         ? '<div class="card"><h3 style="margin-top:0">🏪 Loja não tira foto do rosto</h3><p class="small muted">A imagem da sua loja é o <b>logotipo</b> — coloque ele aqui embaixo, no campo do logotipo. Foto do rosto ao vivo é só para cliente, cuidador, faxineiro, motorista e motoqueiro.</p></div>'
         : liveSelfieHtml('registration','Foto do rosto ao vivo')}
@@ -1283,7 +1300,7 @@ A.submitRegister = async function(ev){
     body.origin = captureOrigin();
     if (A.googleSignup && A.googleSignup.code) body.googleSignupCode = A.googleSignup.code;
     const data = await api('POST','/auth/register', body);
-    A.registrationSelfie = null; A.googleSignup = null;
+    A.registrationSelfie = null; A.googleSignup = null; A.googleSignupDraft = null;
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
     if (A.authRole==='cleaner') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber faxinas.';
