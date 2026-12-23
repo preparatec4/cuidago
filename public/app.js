@@ -801,11 +801,15 @@ const cleaningPrices = () => (A.settings && A.settings.cleaning) || {small:200,m
 
 
 /* Contador de visitas (Bruno 2026-12-22): numero REAL contado pelo servidor
-   desde a instalacao do contador, exibido na primeira pagina. Nada de
-   numero inventado/inflado. Conta 1 visita por abertura (sessao do navegador). */
+   desde a instalacao do contador. Nada de numero inventado/inflado.
+   Conta 1 visita por abertura (sessao do navegador). Na pagina publica o
+   numero so aparece depois de passar de 500 visitas reais (metrica combinada
+   com Bruno); ate la ele fica so na Gestora, pra numero baixo nao espantar
+   cliente nem parecer app parado. */
 function visitCounterHtml(){
   if (A.visitTotal == null) return '';
   const n = Number(A.visitTotal) || 0;
+  if (n <= 500) return '';
   return `<p class="small muted" style="text-align:center;margin:14px 0 0">👀 <b>${n.toLocaleString('pt-BR')}</b> ${n===1?'visita':'visitas'} ao CuidaGo</p>`;
 }
 async function registerVisit(){
@@ -5457,7 +5461,7 @@ function viewManagerDashboard(){
     <div class="kv"><span>Página inicial/app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
     <div class="kv"><span>Página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
     ${visOrigin.length?`<div class="kv"><span>De onde vieram</span><b>${visOrigin.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''}
-    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. O mesmo total aparece na primeira página para todo mundo.</p></div>`;
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   const origins=d.origins||{};
   const originLine=(label,map)=>{ const e=Object.entries(map||{}).sort((a,b)=>b[1]-a[1]); return e.length?`<div class="kv"><span>${label}</span><b>${e.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''; };
   if (originLine('Hoje',origins.today) || originLine('7 dias',origins.week)) h+=`<div class="card"><h3 style="margin-top:0">🧭 De onde vieram os cadastros</h3>${originLine('Hoje',origins.today)}${originLine('7 dias',origins.week)}<p class="small muted">Para saber a origem dos próximos, compartilhe o link com marca: cuidagoapp.com.br/baixar?ref=instagram, ?ref=whatsapp, ?ref=panfleto, ?ref=google.</p></div>`;

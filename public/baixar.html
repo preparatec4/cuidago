@@ -92,7 +92,7 @@
     fetch('/api/visits',{method:counted?'GET':'POST',headers:{'Content-Type':'application/json'},body:counted?undefined:JSON.stringify({page:'baixar',origin:origin})})
       .then(function(r){return r.json();}).then(function(d){
         try{ sessionStorage.setItem('cuidago_visit_counted','1'); }catch(e){}
-        if(d&&typeof d.total==='number') document.getElementById('visits').textContent='👀 '+d.total.toLocaleString('pt-BR')+(d.total===1?' visita':' visitas')+' ao CuidaGo';
+        if(d&&typeof d.total==='number'&&d.total>500) document.getElementById('visits').textContent='👀 '+d.total.toLocaleString('pt-BR')+(d.total===1?' visita':' visitas')+' ao CuidaGo';
       }).catch(function(){});
   } catch(e){}
 })();
