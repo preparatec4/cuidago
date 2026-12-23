@@ -3292,15 +3292,17 @@ A.replySupport = async function(id){
 function viewFamilyHome(){
   const act = activeOrders();
   let h = `<h1>Olá, ${esc((A.user.name||'').split(' ')[0])} 👋</h1>${sosBannerHtml()}
-  <button class="btn btn-red btn-hero btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')">🚨 Peça agora seu cuidador de idosos<span class="btn-hero-sub">Plantão de 12h ou 24h, em casa ou no hospital — toque aqui</span></button>
-  <button class="btn btn-blue btn-glow btn-glow-blue" style="padding:16px;font-size:18px" onclick="A.orderForm.service='cleaning';A.goTab('order')">🧹 Pedir faxina<span class="btn-hero-sub">Casa pequena, média ou grande — preço na tela antes de pagar</span></button>
-  <button class="btn btn-green btn-glow btn-glow-green" style="padding:16px;font-size:18px" onclick="A.goTab('ride')">🛵🚗 Pedir carro ou moto<span class="btn-hero-sub">Transporte, entrega ou buscar o idoso — preço antes de pagar</span></button>
-  <button class="btn btn-glow btn-glow-purple" style="padding:16px;font-size:18px" onclick="A.openStores()">🛒 Lojas de entrega<span class="btn-hero-sub">Farmácia, mercado, comida e muito mais — pediu, chegou</span></button>
+  <div class="svc-grid">
+    <button class="svc-tile svc-red btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')"><img class="svc-photo" src="svc-cuidador.jpg" alt="Cuidadora com idosa em casa"><span class="svc-name">Chame seu cuidador aqui</span><span class="svc-sub">Plantão 12h ou 24h, casa ou hospital</span></button>
+    <button class="svc-tile svc-blue btn-glow btn-glow-blue" onclick="A.orderForm.service='cleaning';A.goTab('order')"><img class="svc-photo" src="svc-faxina.jpg" alt="Profissional fazendo faxina em casa"><span class="svc-name">Peça sua faxina aqui</span><span class="svc-sub">Preço na tela antes de pagar</span></button>
+    <button class="svc-tile svc-green btn-glow btn-glow-green" onclick="A.goTab('ride')"><img class="svc-photo" src="svc-carro-moto.jpg" alt="Motoqueiro e carro na rua"><span class="svc-name">Peça carro ou moto aqui</span><span class="svc-sub">Transporte, entrega ou buscar o idoso</span></button>
+    <button class="svc-tile svc-purple btn-glow btn-glow-purple" onclick="A.openStores()"><img class="svc-photo" src="svc-lojas.jpg" alt="Loja com sacola de entrega"><span class="svc-name">Farmácia, mercado e padaria</span><span class="svc-sub">Peça aqui e receba em casa — pediu, chegou</span></button>
+  </div>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
   h += `<h2>Pedidos ativos</h2>`;
-  if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque no botão <b>Pedir cuidador</b> acima para solicitar.</div>`;
+  if (!act.length) h += `<div class="empty">Nenhum pedido ativo no momento.<br>Toque em <b>Cuidador de idosos</b> acima para solicitar.</div>`;
   act.forEach(o => { h += orderCard(o, true); });
   const done = A.mine.filter(o=>o.status==='completed');
   if (done.length) { h += `<h2>Últimos concluídos</h2>`; done.slice(0,3).forEach(o => { h += orderCard(o, true); }); }

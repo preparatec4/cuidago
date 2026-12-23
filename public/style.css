@@ -380,3 +380,28 @@ input:focus,select:focus,textarea:focus{outline:none;box-shadow:0 0 0 3px rgba(3
 .gear-btn{box-shadow:0 3px 10px rgba(23,63,158,.12);transition:transform .12s ease}
 .gear-btn:active{transform:scale(.92) rotate(25deg)}
 @media (prefers-reduced-motion:reduce){.btn,.role-card,.level-card,.btn-emergency,.topbar button,.gear-btn{transition:none}.btn:active,.role-card:active,.level-card:active,.btn-emergency:active{transform:none}}
+
+/* Grade de servicos do cliente (Bruno 2026-12-23): icones lado a lado com
+   nome embaixo, tipo grade de aplicativos. So organizacao visual: mesmos
+   toques, destinos, precos e fluxos. Novos servicos (ex. locacao) entram
+   como mais um .svc-tile e a grade acomoda sozinha. */
+.svc-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0 14px}
+.svc-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:0;border-radius:22px;padding:20px 10px 16px;min-height:138px;color:#fff;font-family:inherit;cursor:pointer;text-align:center;box-shadow:0 8px 20px rgba(16,24,40,.18);transition:transform .12s ease,box-shadow .12s ease;-webkit-tap-highlight-color:transparent}
+.svc-tile:active{transform:scale(.96);box-shadow:0 3px 10px rgba(16,24,40,.20)}
+.svc-icon{font-size:38px;line-height:1.1;filter:drop-shadow(0 3px 5px rgba(0,0,0,.25))}
+.svc-name{font-size:16.5px;font-weight:800;line-height:1.2}
+.svc-sub{font-size:12px;font-weight:600;line-height:1.3;opacity:.92}
+.svc-red{background:linear-gradient(150deg,#e83a30,#d62828 55%,#a81e1e)}
+.svc-blue{background:linear-gradient(150deg,#2b63e6,#1e50c8 55%,#173f9e)}
+.svc-green{background:linear-gradient(150deg,#24b862,#1e9e52 55%,#146c37)}
+.svc-purple{background:linear-gradient(150deg,#9333ea,#7c3aed 55%,#5b21b6)}
+.svc-teal{background:linear-gradient(150deg,#14b8a6,#0d9488 55%,#115e59)}
+.svc-orange{background:linear-gradient(150deg,#fb923c,#ea580c 55%,#9a3412)}
+@media (max-width:340px){.svc-grid{gap:9px}.svc-tile{min-height:124px;padding:16px 7px 13px}.svc-icon{font-size:32px}.svc-name{font-size:15px}}
+@media (prefers-reduced-motion:reduce){.svc-tile{transition:none}.svc-tile:active{transform:none}}
+/* Foto real em cada icone da grade (Bruno 2026-12-23): nada de desenho. */
+.svc-tile{padding:0 0 14px;overflow:hidden;justify-content:flex-start;gap:6px}
+.svc-photo{width:100%;height:104px;object-fit:cover;object-position:center 32%;display:block}
+.svc-name{padding:2px 8px 0}
+.svc-sub{padding:0 8px}
+@media (max-width:340px){.svc-photo{height:88px}}
