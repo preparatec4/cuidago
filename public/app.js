@@ -55,6 +55,7 @@ const A = {
   alertedMedicationIds: new Set(),
   installFromQr:false, installHelpOpen:false, installDismissed:false, installDone:false,
   registrationSelfie:null, accountSelfie:null, liveSelfieStreams:{}, liveSelfieSessions:{},
+  visitTotal: null, // contador real de visitas (Bruno 2026-12-22)
 };
 
 /* ---------- helpers ---------- */
@@ -798,6 +799,28 @@ const isCleaning = o => !!(o && o.serviceType === 'cleaning');
 const cleaningSizeLabel = k => ({small:'Casa pequena',medium:'Casa média',large:'Casa grande'})[k] || 'Casa';
 const cleaningPrices = () => (A.settings && A.settings.cleaning) || {small:200,medium:250,large:320};
 
+
+/* Contador de visitas (Bruno 2026-12-22): numero REAL contado pelo servidor
+   desde a instalacao do contador, exibido na primeira pagina. Nada de
+   numero inventado/inflado. Conta 1 visita por abertura (sessao do navegador). */
+function visitCounterHtml(){
+  if (A.visitTotal == null) return '';
+  const n = Number(A.visitTotal) || 0;
+  return `<p class="small muted" style="text-align:center;margin:14px 0 0">👀 <b>${n.toLocaleString('pt-BR')}</b> ${n===1?'visita':'visitas'} ao CuidaGo</p>`;
+}
+async function registerVisit(){
+  try {
+    let counted = false;
+    try { counted = sessionStorage.getItem('cuidago_visit_counted') === '1'; } catch(e){}
+    const origin = captureOrigin() || 'direto';
+    const data = counted
+      ? await api('GET','/visits')
+      : await api('POST','/visits',{ page:'app', origin });
+    if (!counted) { try { sessionStorage.setItem('cuidago_visit_counted','1'); } catch(e){} }
+    if (data && typeof data.total === 'number') { A.visitTotal = data.total; if (A.screen==='role') render(); }
+  } catch(e){}
+}
+
 /* ---------- role chooser ---------- */
 function viewRole(){
   const card = (role, icon, title, desc) => `<button class="role-card" onclick="A.goRole('${role}')"><span class="role-icon" aria-hidden="true">${icon}</span><span class="role-title">${title}</span><span class="role-desc">${desc}</span></button>`;
@@ -811,7 +834,7 @@ function viewRole(){
     ${card('cleaner','🧹','Sou faxineiro(a)','Receba pedidos de faxina e ganhe por serviço.')}
     ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
-  </div>`;
+  </div>${visitCounterHtml()}`;
 }
 
 /* Troca obrigatória após senha provisória (Bruno 2026-12-22): entrou com
@@ -902,7 +925,7 @@ async function handleGoogleReturn(){
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
   const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',manager:'Gestora'})[role] || 'Gestora';
-  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}`;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}${visitCounterHtml()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
       h += `<p class="muted">Recupere a senha sem apagar nenhum dado. O código secreto é o valor que você mesmo criou no Render em <b>MANAGER_RECOVERY_SECRET</b>; ele funciona uma única vez.</p>`;
@@ -5424,6 +5447,17 @@ function viewManagerDashboard(){
     const kindLabel=openNote.kind==='password_reset'?'Recuperação de senha':openNote.type==='registration'?'Novo cadastro':'Aviso';
     h+=`<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Aviso da Gestora" onclick="if(event.target===this)A.closeManagerNotification()"><div class="install-panel"><h2 style="margin-top:0">${esc(openNote.title)}</h2><p>${esc(openNote.body)}</p><div class="kv"><span>Tipo</span><b>${esc(kindLabel)}</b></div><div class="kv"><span>Quando</span><b>${dt(openNote.createdAt)}</b></div><div class="kv"><span>Situação</span><b>${openNote.readAt?'Lido':'Novo'}</b></div>${openNote.userId?`<button class="btn btn-blue" onclick="A.closeManagerNotification();A.openManagerPerson('${esc(openNote.userId)}','${esc(openNote.id)}')">Ver cadastro da pessoa</button>`:''}<button class="btn btn-ghost" onclick="A.closeManagerNotification()">Fechar</button></div></div>`;
   }
+
+  const vis=d.visits||{};
+  const visOrigin=Object.entries(vis.byOrigin||{}).sort((a,b)=>b[1]-a[1]);
+  h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
+    <div class="kv"><span>Total de visitas</span><b>${(vis.total||0).toLocaleString('pt-BR')}</b></div>
+    <div class="kv"><span>Hoje</span><b>${vis.today||0}</b></div>
+    <div class="kv"><span>Últimos 7 dias</span><b>${vis.week||0}</b></div>
+    <div class="kv"><span>Página inicial/app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
+    <div class="kv"><span>Página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
+    ${visOrigin.length?`<div class="kv"><span>De onde vieram</span><b>${visOrigin.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''}
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. O mesmo total aparece na primeira página para todo mundo.</p></div>`;
   const origins=d.origins||{};
   const originLine=(label,map)=>{ const e=Object.entries(map||{}).sort((a,b)=>b[1]-a[1]); return e.length?`<div class="kv"><span>${label}</span><b>${e.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''; };
   if (originLine('Hoje',origins.today) || originLine('7 dias',origins.week)) h+=`<div class="card"><h3 style="margin-top:0">🧭 De onde vieram os cadastros</h3>${originLine('Hoje',origins.today)}${originLine('7 dias',origins.week)}<p class="small muted">Para saber a origem dos próximos, compartilhe o link com marca: cuidagoapp.com.br/baixar?ref=instagram, ?ref=whatsapp, ?ref=panfleto, ?ref=google.</p></div>`;
@@ -7211,6 +7245,7 @@ A.render = render; // exposed for debugging / automated checks
   }
   handleDeepLink();
   render();
+  registerVisit(); // contador real de visitas, sem travar a abertura
   handleGoogleReturn(); // retorno do "Entrar com Google", se houver
   registerSW(); // atualiza o cache da casca sem bloquear a abertura
   // 2) Confirmação no servidor em paralelo (nada em fila bloqueando a tela).

@@ -68,6 +68,7 @@
   </div>
 
   <a class="open" href="/">Ou abrir o CuidaGo pelo link, sem baixar →</a>
+  <p class="foot" id="visits"></p>
   <p class="foot">CuidaGo é um serviço da Prepara Téc — CNPJ 64.998.640/0001-15<br>
   Cuidador em casa ou no hospital, plantões de 12h e 24h.</p>
 </div>
@@ -83,6 +84,17 @@
   if (android && !/CuidaGoApp/i.test(ua)) {
     setTimeout(function(){ window.location.href = '/cuidago.apk'; }, 900);
   }
+  // Contador real de visitas (Bruno 2026-12-22): 1 por abertura, sem numero inventado.
+  try {
+    var counted=false; try{ counted=sessionStorage.getItem('cuidago_visit_counted')==='1'; }catch(e){}
+    var q2=new URLSearchParams(location.search);
+    var origin=q2.get('ref')||q2.get('utm_source')||q2.get('origem')||'direto';
+    fetch('/api/visits',{method:counted?'GET':'POST',headers:{'Content-Type':'application/json'},body:counted?undefined:JSON.stringify({page:'baixar',origin:origin})})
+      .then(function(r){return r.json();}).then(function(d){
+        try{ sessionStorage.setItem('cuidago_visit_counted','1'); }catch(e){}
+        if(d&&typeof d.total==='number') document.getElementById('visits').textContent='👀 '+d.total.toLocaleString('pt-BR')+(d.total===1?' visita':' visitas')+' ao CuidaGo';
+      }).catch(function(){});
+  } catch(e){}
 })();
 </script>
 </body>

@@ -536,6 +536,64 @@ function managerStatementData() {
       pendingPayoutTotal: sum(pendingPayouts, p => p.amount),
       openHousePart } };
 }
+
+// Contador de visitas (Bruno 2026-12-22): conta aberturas reais do site/app
+// e da pagina /baixar, por dia (America/Sao_Paulo), origem e pagina. Comeca
+// do zero na instalacao: o passado nao foi registrado e nao se inventa
+// numero (nada de comecar em 500). So contagem agregada, sem dado pessoal.
+function visitCounterData() {
+  if (!db.visitCounter || typeof db.visitCounter !== 'object') db.visitCounter = { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {} };
+  const v = db.visitCounter;
+  if (typeof v.total !== 'number') v.total = 0;
+  if (!v.byDay || typeof v.byDay !== 'object') v.byDay = {};
+  if (!v.byOrigin || typeof v.byOrigin !== 'object') v.byOrigin = {};
+  if (!v.byPage || typeof v.byPage !== 'object') v.byPage = {};
+  return v;
+}
+function visitDayKey(at) {
+  return new Date((at || Date.now()) - 3 * 3600000).toISOString().slice(0, 10); // America/Sao_Paulo
+}
+function cleanVisitOrigin(raw) {
+  const t = String(raw || '').trim().toLowerCase().slice(0, 60);
+  if (!t) return 'direto';
+  if (/instagram/.test(t)) return 'instagram';
+  if (/whatsapp|wa\.me/.test(t)) return 'whatsapp';
+  if (/panfleto|qr/.test(t)) return 'panfleto';
+  if (/google/.test(t)) return 'google';
+  if (/facebook/.test(t)) return 'facebook';
+  return t.replace(/[^a-z0-9 _\/:.-]/g, '').slice(0, 40) || 'direto';
+}
+function recordVisit(page, origin) {
+  const v = visitCounterData();
+  const now = Date.now();
+  if (!v.startedAt) v.startedAt = now;
+  const pg = page === 'baixar' ? 'baixar' : 'app';
+  const org = cleanVisitOrigin(origin);
+  const day = visitDayKey(now);
+  v.total += 1;
+  v.byPage[pg] = (v.byPage[pg] || 0) + 1;
+  v.byOrigin[org] = (v.byOrigin[org] || 0) + 1;
+  if (!v.byDay[day]) v.byDay[day] = { total: 0, byOrigin: {}, byPage: {} };
+  const d = v.byDay[day];
+  d.total += 1;
+  d.byOrigin[org] = (d.byOrigin[org] || 0) + 1;
+  d.byPage[pg] = (d.byPage[pg] || 0) + 1;
+  // Mantem no maximo ~400 dias de detalhe diario; o total nunca apaga.
+  const days = Object.keys(v.byDay).sort();
+  while (days.length > 400) delete v.byDay[days.shift()];
+  return v;
+}
+function visitSummary() {
+  const v = visitCounterData();
+  const today = visitDayKey(Date.now());
+  const weekKeys = [];
+  for (let i = 0; i < 7; i++) weekKeys.push(visitDayKey(Date.now() - i * 86400000));
+  const week = weekKeys.reduce((a, k) => a + ((v.byDay[k] && v.byDay[k].total) || 0), 0);
+  return { startedAt: v.startedAt, total: v.total,
+    today: (v.byDay[today] && v.byDay[today].total) || 0, week,
+    byOrigin: v.byOrigin, byPage: v.byPage,
+    todayByOrigin: (v.byDay[today] && v.byDay[today].byOrigin) || {} };
+}
 function managerDashboardData() {
   const now = Date.now();
   const dayMs = 86400000;
@@ -602,7 +660,7 @@ function managerDashboardData() {
     push:{ managerDevices:(db.pushSubs||[]).filter(x=>db.users.some(u=>u.id===x.userId&&u.role==='manager'&&!u.deletedAt)).length,
       totalDevices:(db.pushSubs||[]).length },
     notifications, unreadNotifications:notifications.filter(n=>!n.readAt).length, recentUsers,
-    origins:{ today:originCounts(dayStart), week:originCounts(weekStart) } };
+    origins:{ today:originCounts(dayStart), week:originCounts(weekStart) }, visits:visitSummary() };
 }
 
 // Preferência homem/mulher (Bruno 2026-12-16): a família escolhe mulher,
@@ -1882,6 +1940,7 @@ function seedData() {
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
     managerLeadsDeleted: [],
+    visitCounter: { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {} }, // contador real de visitas (Bruno 2026-12-22), sem numero inventado
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -5401,13 +5460,28 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
         return sendErr(res, 403, 'Crie sua senha nova agora para continuar usando o CuidaGo.', { code: 'must_change_password' });
       }
     }
+  }
+
+
+  // Contador de visitas: publico, so contagem agregada (sem dado pessoal).
+  // POST registra 1 abertura e devolve o total real; GET so le o total.
+  if (method === 'POST' && pathname === '/api/visits') {
+    if (authRateLimited(req, 'visits', 120, 15 * 60000, true)) return sendJson(res, 200, { total: visitSummary().total, counted: false });
+    recordVisit(body && body.page, body && body.origin);
+    await saveDb();
+    const sum = visitSummary();
+    return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt, counted: true });
+  }
+  if (method === 'GET' && pathname === '/api/visits') {
+    const sum = visitSummary();
+    return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt });
   }
 
   // Aceite dos termos SOMENTE no cadastro (Bruno 14/12): sem bloqueio de novo aceite p/ contas existentes.
