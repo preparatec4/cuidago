@@ -140,6 +140,8 @@ footer b{color:#fff}
 .success .box{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:19px;margin:20px 0;text-align:left;font-size:16px}
 .btn-group{font-size:21px;padding:23px 18px;background:linear-gradient(180deg,var(--sky),var(--blue2));box-shadow:0 16px 44px rgba(0,87,184,.6),inset 0 1px 0 rgba(255,255,255,.4);animation:pulseBlue 2s ease-in-out infinite}
 @keyframes pulseBlue{0%,100%{box-shadow:0 16px 44px rgba(0,87,184,.55),0 0 0 0 rgba(47,155,255,.5)}50%{box-shadow:0 16px 44px rgba(0,87,184,.7),0 0 0 13px rgba(47,155,255,0)}}
+.sound-btn{position:fixed;top:calc(14px + env(safe-area-inset-top));right:14px;z-index:55;display:flex;align-items:center;gap:7px;border:1px solid rgba(255,255,255,.35);background:rgba(0,16,38,.78);color:#fff;border-radius:999px;padding:11px 16px;font-size:15px;font-weight:900;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.sound-btn:active{transform:scale(.96)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}.reveal{opacity:1}}
 </style>
 </head>
@@ -254,6 +256,8 @@ footer b{color:#fff}
   Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG<br>
   WhatsApp da escola: <a href="https://wa.me/5531982603167" style="color:#7cc4ff;font-weight:800">31 98260-3167</a> · @preparatec.saude
 </footer>
+
+<button type="button" class="sound-btn" id="soundBtn" aria-label="Ligar ou silenciar a música de suspense"><span id="soundIcon">🔊</span> Som</button>
 
 <div class="sticky" id="sticky"><div class="inner"><a class="btn" href="#horario" id="stickyBtn">QUERO MINHA VAGA GRATUITA →</a></div></div>
 
@@ -480,6 +484,69 @@ addEventListener('scroll',updateSticky,{passive:true});updateSticky();
 /* entrada suave ao rolar */
 var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
 document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});
+})();
+</script>
+<script>
+/* Musica de suspense propria (ambiente sintetizado, sem direitos de terceiros).
+   Comeca so apos o primeiro toque/clique (regra dos navegadores), fade-in
+   suave, loop continuo via WebAudio, botao de silenciar e preferencia da
+   sessao respeitada. Pausa com a aba oculta e volta ao retornar. */
+(function(){
+'use strict';
+var btn=document.getElementById('soundBtn'), icon=document.getElementById('soundIcon');
+var pref=null; try{pref=sessionStorage.getItem('aulaoSom');}catch(e){}
+var enabled=pref!=='off', started=false, ctx=null, gain=null, source=null, bufferPromise=null;
+function paint(){icon.textContent=enabled?'🔊':'🔇';btn.setAttribute('aria-pressed',enabled?'true':'false');}
+paint();
+function loadBuffer(){
+ if(!bufferPromise){
+  bufferPromise=fetch('/aulao-suspense.mp3').then(function(r){
+   if(!r.ok)throw new Error('audio '+r.status); return r.arrayBuffer();
+  });
+ }
+ return bufferPromise;
+}
+if(enabled)loadBuffer().catch(function(){bufferPromise=null;});
+function fadeTo(v,secs){
+ if(!ctx||!gain)return;
+ var now=ctx.currentTime;
+ gain.gain.cancelScheduledValues(now);
+ gain.gain.setValueAtTime(gain.gain.value,now);
+ gain.gain.linearRampToValueAtTime(v,now+secs);
+}
+function start(){
+ if(!enabled)return;
+ var AC=window.AudioContext||window.webkitAudioContext; if(!AC)return;
+ if(!ctx){ctx=new AC();gain=ctx.createGain();gain.gain.value=0;gain.connect(ctx.destination);}
+ if(ctx.state==='suspended')ctx.resume();
+ if(started){fadeTo(0.75,1.2);return;}
+ started=true;
+ loadBuffer().then(function(ab){return ctx.decodeAudioData(ab.slice(0));}).then(function(buf){
+  if(!enabled){started=false;return;}
+  source=ctx.createBufferSource();source.buffer=buf;source.loop=true;
+  source.connect(gain);source.start();fadeTo(0.75,2.5);
+ }).catch(function(){started=false;bufferPromise=null;});
+}
+function stop(){
+ fadeTo(0,0.45);
+ if(ctx)setTimeout(function(){if(!enabled&&ctx.state==='running')ctx.suspend();},520);
+}
+document.addEventListener('pointerdown',function(e){
+ if(e.target.closest&&e.target.closest('#soundBtn'))return;
+ if(enabled&&!started)start();
+ else if(enabled&&ctx&&ctx.state==='suspended'&&!document.hidden)start();
+},{capture:true,passive:true});
+btn.addEventListener('click',function(){
+ enabled=!enabled;
+ try{sessionStorage.setItem('aulaoSom',enabled?'on':'off');}catch(e){}
+ paint();
+ if(enabled)start(); else stop();
+});
+document.addEventListener('visibilitychange',function(){
+ if(!ctx||!started)return;
+ if(document.hidden){fadeTo(0,0.25);setTimeout(function(){if(document.hidden&&ctx.state==='running')ctx.suspend();},320);}
+ else if(enabled){ctx.resume();fadeTo(0.75,1.0);}
+});
 })();
 </script>
 </body>
