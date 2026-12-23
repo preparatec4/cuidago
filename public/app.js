@@ -6782,6 +6782,11 @@ function viewManagerAlerts(){
   <p class="small muted">Anexe o print de quantos pedidos tiveram e quantas pessoas estão online, para estimular o pessoal a ficar online. A imagem aparece na mensagem de quem recebe.</p>
   <input type="file" id="message-image-file" accept="image/*" onchange="A.pickMessageImage(this)">
   ${A.messageImage?`<div style="margin:8px 0"><img src="${A.messageImage}" alt="Print escolhido" style="width:100%;max-height:320px;object-fit:contain;border-radius:12px;border:1px solid #ddd"><button class="btn btn-ghost btn-sm" type="button" onclick="A.clearMessageImage()">Tirar o print</button></div>`:''}
+  <label style="display:block;border:2px solid #d40000;border-radius:12px;padding:12px;margin:12px 0">
+    <input type="checkbox" id="message-sos" style="width:auto;transform:scale(1.5);margin-right:8px">
+    <b>🚨 Enviar como notificação SOS direto na tela</b><br>
+    <span class="small muted">Chega direto na tela de quem é <b>cadastrado, instalou o CuidaGo e aceitou notificações</b> — fica vibrando e, ao tocar, abre a tela vermelha piscando com sirene. <b>Não é WhatsApp.</b> Quem não instalou ou não aceitou notificação não recebe: essa pessoa precisa instalar uma vez e aceitar as notificações.</span>
+  </label>
   <button class="btn btn-red" type="submit" ${A.messageTarget==='person'&&!selected?'disabled':''}>${A.messageTarget==='person'?'Enviar para esta pessoa':'Enviar mensagem'}</button></form><h2>Histórico de mensagens enviadas</h2>`;
   const list=A.manager.alerts||[];
   h += list.length ? list.map(a=>`<div class="card"><b>${esc(a.title)}</b><p>${esc(a.message)}</p>${a.image?`<img src="${a.image}" alt="Print enviado" style="width:100%;max-height:260px;object-fit:contain;border-radius:12px;margin:6px 0">`:''}
@@ -6839,7 +6844,8 @@ A.sendAlert = async function(ev){
   const target=f.get('target') || A.messageTarget;
   if (target==='person' && !A.messagePersonId) { A.err='Busque e selecione a pessoa que vai receber a mensagem.'; render(); return false; }
   const btn=ev.target.querySelector('button[type="submit"]'); if(btn){btn.disabled=true;btn.textContent='Enviando…';}
-  try { const r=await api('POST','/manager/alerts',{target,recipientId:target==='person'?A.messagePersonId:'',title:f.get('title'), message:f.get('message'), image:A.messageImage||undefined});
+  const sos=!!(document.getElementById('message-sos')||{}).checked;
+  try { const r=await api('POST','/manager/alerts',{target,recipientId:target==='person'?A.messagePersonId:'',title:f.get('title'), message:f.get('message'), image:A.messageImage||undefined, sos});
     A.manager.alerts=[r,...(A.manager.alerts||[])]; A.manager.broadcastCounts=r.counts||A.manager.broadcastCounts; A.manager.messagePeople=r.people||A.manager.messagePeople;
     A.messageTitle=''; A.messageBody=''; A.messageImage='';
     A.msg=(target==='person' ? 'Mensagem individual enviada para '+(r.recipientName||'a pessoa selecionada')+'.' : 'Mensagem enviada para '+(r.recipientCount||0)+' pessoa(s).')+' Notificação entregue em '+(r.pushSent||0)+' aparelho(s).'; render(); }

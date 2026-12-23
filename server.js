@@ -6673,7 +6673,12 @@ async function handleApi(req, res, pathname, body) {
       recipients = broadcastRecipients(target);
       targetLabel = broadcastTargets[target].label;
     }
-    const alert = { id: nextId('al'), title, message, image, target, targetLabel, recipientName, recipientRoleLabel, orderRef,
+    // Notificacao SOS direto na tela (Bruno 23/12): so para cadastrado que
+    // instalou e aceitou notificacao; push fica na tela vibrando e, ao
+    // tocar, abre a tela vermelha piscando com sirene (/alerta). Nao e
+    // WhatsApp e nao chega em quem nao instalou/nao aceitou.
+    const sos = !!(body && body.sos);
+    const alert = { id: nextId('al'), title, message, image, target, targetLabel, recipientName, recipientRoleLabel, orderRef, sos,
       recipientIds: recipients.map(x => x.id), recipientCount: recipients.length,
       pushSent: 0, pushFailed: 0, createdBy: u.id, createdAt: Date.now() };
     db.alerts.push(alert);
@@ -6682,7 +6687,12 @@ async function handleApi(req, res, pathname, body) {
         title, text: message, kind: 'manager_broadcast', broadcastId: alert.id, createdAt: alert.createdAt, readAt: null });
     }
     await saveDb();
-    const push = await sendPushToUsers(alert.recipientIds, {
+    const sosTipo = { caregiver: 'cuidador', cleaner: 'faxineiro', moto: 'motoqueiro', driver: 'motorista', pharmacy: 'empresa', family: 'cliente' }[target] || '';
+    const push = await sendPushToUsers(alert.recipientIds, sos ? {
+      title: '🚨 ' + title, body: message, tag: 'sos-' + alert.id,
+      url: '/alerta' + (sosTipo ? '?tipo=' + sosTipo : ''), kind: 'sos',
+      requireInteraction: true, vibrate: [500, 150, 500, 150, 500, 150, 1000],
+    } : {
       title, body: message, tag: 'alerta-' + alert.id, url: '/?abrir=mensagens', kind: 'alert',
     }, { urgency: 'high', ttl: 86400 });
     alert.pushSent = push.sent; alert.pushFailed = push.failed;
