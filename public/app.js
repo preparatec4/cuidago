@@ -3333,7 +3333,7 @@ function holidayQuote(dateStr){
   const includes=list=>(Array.isArray(list)?list:[]).some(x=>String(x).trim()===dateStr||String(x).trim()===md);
   if(includes(cfg.specialDates)){
     const pct=Math.max(0,Number(cfg.specialPct!=null?cfg.specialPct:50)||0);
-    return pct>0?{pct,applied:[{label:'Natal/Ano Novo',pct}]}:null;
+    return pct>0?{pct,label:'Natal/Ano Novo'}:null;
   }
   const holidays=new Set(['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25'].map(x=>year+'-'+x));
   const easter=easterSundayClient(year);
@@ -3341,12 +3341,54 @@ function holidayQuote(dateStr){
   holidays.add(new Date(easter.getTime()+60*86400000).toISOString().slice(0,10));
   if((holidays.has(dateStr)||includes(cfg.extraHolidayDates))&&!includes(cfg.excludedHolidayDates)){
     const pct=Math.max(0,Number(cfg.holidayPct!=null?cfg.holidayPct:30)||0);
-    return pct>0?{pct,applied:[{label:'feriado',pct}]}:null;
+    return pct>0?{pct,label:'feriado'}:null;
   }
   return null;
 }
+// Bruno 2026-12-23: acrescimo so sobre as horas dentro da data
+// especial/feriado, proporcional. Janela em minutos absolutos SP.
+function spAbsMinutes(dateStr, hour){
+  return Math.floor(Date.parse(dateStr+'T12:00:00Z')/86400000)*1440 + hour*60;
+}
+function holidayWindowQuote(startAbs, endAbs){
+  const cfg=A.settings&&A.settings.holidayPricing;
+  if(!cfg||!cfg.enabled||!(endAbs>startAbs)) return null;
+  const total=endAbs-startAbs; let weighted=0; const byKey=new Map();
+  let dayStart=Math.floor(startAbs/1440)*1440;
+  for(let i=0;i<10 && dayStart<endAbs;i++,dayStart+=1440){
+    const overlap=Math.min(endAbs,dayStart+1440)-Math.max(startAbs,dayStart);
+    if(overlap<=0) continue;
+    const dateStr=new Date(dayStart/1440*86400000+12*3600000).toISOString().slice(0,10);
+    const h=holidayQuote(dateStr);
+    if(h&&h.pct>0){
+      weighted+=h.pct*overlap;
+      const key=h.label+'|'+h.pct;
+      const cur=byKey.get(key)||{label:h.label,pct:h.pct,minutes:0};
+      cur.minutes+=overlap; byKey.set(key,cur);
+    }
+  }
+  if(!byKey.size||weighted<=0) return null;
+  return { pct: Math.round(weighted/total*10000)/10000,
+    applied:[...byKey.values()].map(x=>({label:x.label,pct:x.pct,hours:Math.round(x.minutes/60*100)/100})) };
+}
+function orderWindowAbs(dateStr, dur, shift){
+  const now=saoPauloNow();
+  if(dur===24 && A.orderForm.h24Mode==='full_now'){
+    const start=spAbsMinutes(now.date,0)+now.minutes;
+    return {startAbs:start,endAbs:start+1440};
+  }
+  if(dur===24 && A.orderForm.h24Mode==='proportional'){
+    const start=spAbsMinutes(now.date,0)+now.minutes;
+    const end=spAbsMinutes(now.minutes<7*60?now.date:new Date(Date.parse(now.date+'T12:00:00Z')+86400000).toISOString().slice(0,10),7);
+    return {startAbs:start,endAbs:end};
+  }
+  const startHour=dur===24?7:((shift||A.orderForm.shift)==='night'?19:7);
+  const start=spAbsMinutes(dateStr,startHour);
+  return {startAbs:start,endAbs:start+dur*60};
+}
 function dynamicQuote(dateStr, dur, shift){
-  const holiday=holidayQuote(dateStr);
+  const win=orderWindowAbs(dateStr,dur,shift);
+  const holiday=holidayWindowQuote(win.startAbs,win.endAbs);
   if(holiday) return holiday;
   const cfg = A.settings && A.settings.dynamicPricing;
   if (!cfg || !cfg.enabled || !dateStr) return { pct:0, applied:[] };
@@ -3358,6 +3400,22 @@ function dynamicQuote(dateStr, dur, shift){
   if (Number(A.settings.dynamicDemandWaiting||0) >= Math.max(1,Number(cfg.demandThreshold||3))) add('alta demanda', cfg.demandPct);
   const raw = applied.reduce((a,x)=>a+x.pct,0);
   return { pct: Math.min(raw, Math.max(0,Number(cfg.maxPct!=null?cfg.maxPct:30))), applied };
+}
+function priceFor(place, level, dur, shift, dateStr){
+  const base = basePriceFor(place, level, dur, shift);
+  if (base==null) return null;
+  const q = dynamicQuote(dateStr || effectiveOrderDate(dur), dur, shift);
+  return Math.round(base * (1 + q.pct/100) * 100) / 100;
+}
+// Faxina de Natal (Bruno 2026-12-23): +30% em 24 e 25/12.
+function cleaningQuote(dateStr){
+  const cfg=A.settings&&A.settings.holidayPricing;
+  if(!cfg||!cfg.enabled) return {pct:0,applied:[]};
+  const dates=Array.isArray(cfg.cleaningSpecialDates)?cfg.cleaningSpecialDates:['12-24','12-25'];
+  const md=String(dateStr||'').slice(5);
+  if(!dates.some(x=>String(x).trim()===dateStr||String(x).trim()===md)) return {pct:0,applied:[]};
+  const pct=Math.max(0,Number(cfg.cleaningSpecialPct!=null?cfg.cleaningSpecialPct:30)||0);
+  return pct>0?{pct,applied:[{label:'Natal (faxina)',pct}]}:{pct:0,applied:[]};
 }
 // Data que o servidor cobra: 24h entrando agora/proporcional = hoje;
 // 12h e 24h agendado = data escolhida (antes das 7h, o plantao vigente
@@ -3386,11 +3444,17 @@ function fmtHoursTxt(minutes){
 function h24Quote(place, level){
   const now = saoPauloNow();
   const minutes = Math.max(1, Math.round((now.minutes < 7*60 ? 7*60 - now.minutes : 1440 - (now.minutes - 7*60))));
-  const fullNow = priceFor(place, level, 24, undefined, now.date);
+  const base24 = basePriceFor(place, level, 24);
+  const nowAbs = spAbsMinutes(now.date,0)+now.minutes;
+  const qFullNow = holidayWindowQuote(nowAbs, nowAbs+1440);
+  const fullNow = base24==null ? null : Math.round(base24*(1+(qFullNow?qFullNow.pct:0)/100)*100)/100;
   const schedDate = A.orderForm.date || A.orderFields['of-date'] || now.date;
-  const fullScheduled = priceFor(place, level, 24, undefined, schedDate);
+  const qSched = holidayWindowQuote(spAbsMinutes(schedDate,7), spAbsMinutes(schedDate,7)+1440);
+  const fullScheduled = base24==null ? null : Math.round(base24*(1+(qSched?qSched.pct:0)/100)*100)/100;
   const full = A.orderForm.h24Mode==='scheduled' ? fullScheduled : fullNow;
-  const prop = fullNow==null ? null : Math.round(fullNow * minutes / 1440 * 100) / 100;
+  const propEnd = spAbsMinutes(now.minutes<7*60?now.date:new Date(Date.parse(now.date+'T12:00:00Z')+86400000).toISOString().slice(0,10),7);
+  const qProp = holidayWindowQuote(nowAbs, propEnd);
+  const prop = base24==null ? null : Math.round(base24*minutes/1440*(1+(qProp?qProp.pct:0)/100)*100)/100;
   const hh = String(Math.floor(now.minutes/60)).padStart(2,'0'), mm = String(Math.floor(now.minutes%60)).padStart(2,'0');
   return { minutes, hoursTxt: fmtHoursTxt(minutes), full, fullNow, fullScheduled, prop, startTxt: hh+':'+mm, fullNowOk: now.minutes >= 7*60 && now.minutes <= 22*60 };
 }
@@ -3470,10 +3534,12 @@ function serviceToggleHtml(){
 function viewCleaningForm(){
   const f=A.orderForm; const prices=cleaningPrices();
   const spNow=saoPauloNow(); const effDate=f.date||A.orderFields['of-date']||spNow.date;
-  const price=Number(prices[f.cleaningSize]||0);
+  const cq=cleaningQuote(effDate);
+  const basePrice=Number(prices[f.cleaningSize]||0);
+  const price=Math.round(basePrice*(1+cq.pct/100)*100)/100;
   const sizes=[['small','🏠 Casa pequena','Até 2 quartos'],['medium','🏡 Casa média','3 quartos'],['large','🏘️ Casa grande','4 quartos ou mais']];
   let h=`<h1>Pedir faxina</h1>${banner()}${serviceToggleHtml()}`;
-  h+=`<label>1️⃣ Tamanho da casa</label><div class="levels">`+sizes.map(([k,t,d])=>`<button type="button" class="level-card ${f.cleaningSize===k?'sel':''}" onclick="captureOrderFields();A.orderForm.cleaningSize='${k}';render()"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${BRL(prices[k])}</span></button>`).join('')+`</div>`;
+  h+=`<label>1️⃣ Tamanho da casa</label><div class="levels">`+sizes.map(([k,t,d])=>`<button type="button" class="level-card ${f.cleaningSize===k?'sel':''}" onclick="captureOrderFields();A.orderForm.cleaningSize='${k}';render()"><span class="level-main"><b>${t}</b><small>${d}</small></span><span class="price">${BRL(Math.round(prices[k]*(1+cq.pct/100)*100)/100)}</span></button>`).join('')+`</div>`;
   h+=`<label>2️⃣ Data da faxina</label><input type="date" id="of-date" required min="${spNow.date}" value="${effDate}" onchange="captureOrderFields();A.orderForm.date=this.value;render()">
   <label>Horário de chegada</label><select id="of-cleaning-arrival" onchange="captureOrderFields();A.orderForm.cleaningArrival=this.value;render()">
   ${[6,7,8,9,10,11,12,13,14,15,16,17,18].map(hr=>{const v=String(hr).padStart(2,'0')+':00';return `<option value="${v}" ${f.cleaningArrival===v?'selected':''}>${hr}h</option>`;}).join('')}</select>`;
@@ -3489,6 +3555,7 @@ function viewCleaningForm(){
   <h2>Pagamento</h2>
   <div class="seg"><button class="${f.paymentMethod==='pix'?'on':''}" onclick="A.setPay('pix')">Pix</button><button class="${f.paymentMethod==='card'?'on':''}" onclick="A.setPay('card')">Cartão</button></div>
   <div class="shift-info">💳 <b>Primeiro você paga, depois o chamado libera</b> para os faxineiros. Se não conseguir faxineiro, você escolhe: <b>estorno</b> ou <b>crédito no app</b>.${A.wallet&&A.wallet.creditBalance>0?` Seu crédito de <b>${BRL(A.wallet.creditBalance)}</b> abate automaticamente.`:''}</div>
+  ${cq.pct>0?`<div class="shift-info">🎄 <b>Natal (+${cq.pct}%):</b> faxina em 24 e 25 de dezembro sai por <b>${BRL(price)}</b> (tabela ${BRL(basePrice)} + ${cq.pct}%). Esse é o preço final, confirmado antes de você pagar.</div>`:''}
   ${price?creditSummaryHtml(price):''}
   <div class="order-summary"><span>🧹 ${cleaningSizeLabel(f.cleaningSize)} · ${esc(effDate.split('-').reverse().join('/'))} · chegada ${esc((f.cleaningArrival||'08:00').replace(':00','h'))}</span><b>${BRL(creditBreakdown(price).charge)}</b></div>
   <button class="btn btn-red" id="of-submit" ${A.submittingOrder?'disabled':''} onclick="A.submitOrder()">${A.submittingOrder?'⏳ Enviando pedido… não toque de novo':'Pagar e pedir faxina · '+BRL(creditBreakdown(price).charge)}</button>`;
@@ -3627,7 +3694,7 @@ function viewOrderForm(){
   <p class="small muted">Cada plantão da repetição aparece para você pagar antes — só libera para o cuidador depois do pagamento. Dá para cancelar a repetição quando quiser.</p>` : ''}` : '<p class="small muted">Entrar agora (24h cheias ou proporcional) não repete toda semana. Para repetir, escolha o 24h agendado às 7h.</p>'}
   ${insuranceHtml()}
   ${(()=>{ const q=dynamicQuote(f.duration===24&&f.h24Mode!=='scheduled'?saoPauloNow().date:effDate, f.duration, f.shift); let base=f.place==='hospital'?basePriceFor('hospital',null,f.duration):(f.level?basePriceFor('home',f.level,f.duration):null); if(f.duration===24&&f.h24Mode==='proportional'&&base!=null) base=Math.round(base*q24.minutes/1440*100)/100;
-    return q.pct>0 && base!=null ? `<div class="shift-info">${q.applied.some(x=>/feriado|Natal/.test(x.label))?'🎉':'📈'} <b>${esc(q.applied.map(x=>x.label).join(', '))} (+${q.pct}%):</b> neste dia o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + ${q.pct}%). Esse é o preço final, confirmado antes de você pagar.</div>` : ''; })()}
+    return q.pct>0 && base!=null ? `<div class="shift-info">${q.applied.some(x=>/feriado|Natal/.test(x.label))?'🎉':'📈'} <b>${esc(q.applied.map(x=>x.label+(x.hours?' — '+String(x.hours).replace('.',',')+'h do plantão dentro da data (+'+x.pct+'% só nessas horas)':' (+'+x.pct+'%)')).join(', '))}:</b> o plantão sai por <b>${BRL(price)}</b> (tabela ${BRL(base)} + acréscimo proporcional às horas). Esse é o preço final, confirmado antes de você pagar.</div>` : ''; })()}
   ${price!=null&&!f.voucherId?creditSummaryHtml(price):''}
   <div class="order-summary"><span>${esc(shiftLabel)}${f.arrival?' · chegada '+esc(f.arrival.replace(':00','h')):''}${f.place==='home' && f.level ? ' · ' + esc(levelLabel(f.level)) : f.place==='hospital' ? ' · Hospital' : ''}</span><b>${price!=null?BRL(f.voucherId?0:creditBreakdown(price).charge):'Escolha o nível'}</b></div>
   <button class="btn btn-red" id="of-submit" ${A.submittingOrder?'disabled':''} onclick="A.submitOrder()">${A.submittingOrder?'⏳ Enviando pedido… não toque de novo':(f.voucherId?'Usar voucher e pedir cuidador · R$ 0,00':f.recurrence?'Criar repetição e pedir cuidador':'Pagar e pedir cuidador'+(price!=null?' · '+BRL(creditBreakdown(price).charge):''))}</button>`;
@@ -4727,7 +4794,7 @@ function viewOrderDetail(){
     ${o.hospital ? `<div class="kv"><span>Hospital</span><b>${esc([o.hospital.name,o.hospital.sector,o.hospital.floor,o.hospital.bed].filter(Boolean).join(' · ')||'—')}</b></div>` : ''}
     ${o.elder && o.elder.notes ? `<div class="kv"><span>Observações</span><b>${esc(o.elder.notes)}</b></div>` : ''}
     <div class="kv"><span>Pagamento</span><b>${o.paymentMethod==='pix'?'Pix':'Cartão'}</b></div>
-    ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 ${esc((o.dynamicApplied||[]).map(x=>x.label).join(', ')||'Acréscimo')} (+${o.dynamicPct}%)</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
+    ${o.dynamicAmount>0 ? `<div class="kv"><span>Valor de tabela</span><b>${BRL(o.baseTotal)}</b></div><div class="kv"><span>📈 ${esc((o.dynamicApplied||[]).map(x=>x.label+(x.hours?' '+String(x.hours).replace('.',',')+'h (+'+x.pct+'% nessas horas)':'')).join(', ')||'Acréscimo')}</span><b>+ ${BRL(o.dynamicAmount)}</b></div>` : ''}
     ${o.listTotal!=null && o.discountAmount>0 ? `<div class="kv"><span>Valor do plantão</span><b>${BRL(o.listTotal)}</b></div><div class="kv"><span>${esc(o.discountLabel||'Desconto')}</span><b>− ${BRL(o.discountAmount)}</b></div>` : ''}
     <div class="kv"><span>Total ${isCleaning(o)?'da faxina':'do plantão'} ${o.voucherId?'(voucher grátis)':''}</span><b>${BRL(o.total)}</b></div>
     ${isFamily?creditSummaryHtml(o.total,o.creditApplied||0,'Total do plantão'):''}
@@ -5797,11 +5864,13 @@ function viewManagerPrices(){
   <label>Taxa de atendimento — cliente cancela antes do cuidador chegar (% do plantão)</label><input name="cancelFeePct" type="number" min="0" max="90" value="${s.cancelFeePct!=null?s.cancelFeePct:20}">
   <p class="small muted">Cancelando antes da chegada, o cliente paga só essa taxa e o resto volta (estorno ou crédito). Cancelando durante o plantão, paga o proporcional ao tempo que o cuidador ficou.</p></div>
   <div class="card"><h3>🎉 Feriado, Natal e Ano Novo — automático</h3>
-  <p class="small muted">Vale para <b>qualquer plantão</b> (casa/hospital, 12h/24h). Natal/Ano Novo substitui o feriado comum, <b>não soma</b>. A família vê o valor final antes de pagar e o cuidador recebe a porcentagem dele sobre o total.</p>
+  <p class="small muted">Vale para <b>qualquer plantão</b> (casa/hospital, 12h/24h), <b>só sobre as horas dentro da data</b>, proporcional — plantão da noite de 23/12 paga o acréscimo só nas horas do dia 24. Natal/Ano Novo substitui o feriado comum, <b>não soma</b>. A família vê o valor final antes de pagar e o cuidador recebe a porcentagem dele sobre o total.</p>
   <label style="display:block;margin:8px 0"><input type="checkbox" name="holidayEnabled" ${hp.enabled?'checked':''} style="width:auto;margin-right:8px">${hp.enabled?'✅ Automático ATIVADO — desmarque e salve para desligar':'Automático DESLIGADO — marque e salve para ligar'}</label>
   <div class="row"><div><label>Feriado comum (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="200" value="${hp.holidayPct!=null?hp.holidayPct:30}"></div>
   <div><label>Natal/Ano Novo (%)</label><input name="specialPct" type="number" step="0.01" min="0" max="200" value="${hp.specialPct!=null?hp.specialPct:50}"></div></div>
   <label>Datas Natal/Ano Novo (mês-dia, separadas por vírgula)</label><input name="specialDates" value="${esc((hp.specialDates||[]).join(', '))}" placeholder="12-24, 12-25, 12-31, 01-01">
+  <div class="row"><div><label>Faxina no Natal (%)</label><input name="cleaningSpecialPct" type="number" step="0.01" min="0" max="200" value="${hp.cleaningSpecialPct!=null?hp.cleaningSpecialPct:30}"></div>
+  <div><label>Datas da faxina de Natal (mês-dia)</label><input name="cleaningSpecialDates" value="${esc((hp.cleaningSpecialDates||['12-24','12-25']).join(', '))}" placeholder="12-24, 12-25"></div></div>
   <label>Feriados locais extras (mês-dia ou ano-mês-dia)</label><input name="extraHolidayDates" value="${esc((hp.extraHolidayDates||[]).join(', '))}" placeholder="Ex.: 08-15, 12-08">
   <label>Datas para NÃO cobrar como feriado</label><input name="excludedHolidayDates" value="${esc((hp.excludedHolidayDates||[]).join(', '))}" placeholder="Ex.: 06-19">
   <p class="small muted">Feriados nacionais, Sexta-feira Santa e Corpus Christi já entram sozinhos. Use os campos acima para feriado local ou exceção.</p></div>
@@ -5816,7 +5885,9 @@ A.saveSettings = async function(ev){
     holidayPricing:{enabled:!!f.get('holidayEnabled'),holidayPct:n('holidayPct'),specialPct:n('specialPct'),
       specialDates:String(f.get('specialDates')||'').split(/[\s,;]+/).filter(Boolean),
       extraHolidayDates:String(f.get('extraHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
-      excludedHolidayDates:String(f.get('excludedHolidayDates')||'').split(/[\s,;]+/).filter(Boolean)} };
+      excludedHolidayDates:String(f.get('excludedHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
+      cleaningSpecialPct:n('cleaningSpecialPct'),
+      cleaningSpecialDates:String(f.get('cleaningSpecialDates')||'').split(/[\s,;]+/).filter(Boolean)} };
   try { A.settings = await api('PUT','/settings', body); A.msg='Preços salvos.'; render(); } catch(e){ A.err=e.message; render(); }
   return false;
 };
