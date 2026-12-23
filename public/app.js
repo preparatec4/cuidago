@@ -3597,9 +3597,9 @@ function viewFamilyHome(){
   <div class="svc-grid">
     <button class="svc-tile svc-red btn-glow btn-glow-red" onclick="A.orderForm.service='caregiver';A.goTab('order')"><img class="svc-photo" src="svc-cuidador.jpg" alt="Cuidadora com idosa em casa"><span class="svc-name">Chame seu cuidador aqui</span><span class="svc-sub">Plantão 12h ou 24h, casa ou hospital</span></button>
     <button class="svc-tile svc-blue btn-glow btn-glow-blue" onclick="A.orderForm.service='cleaning';A.goTab('order')"><img class="svc-photo" src="svc-faxina.jpg" alt="Profissional fazendo faxina em casa"><span class="svc-name">Peça sua faxina aqui</span><span class="svc-sub">Preço na tela antes de pagar</span></button>
-    <button class="svc-tile svc-green btn-glow btn-glow-green" onclick="A.goTab('ride')"><img class="svc-photo" src="svc-carro-moto.jpg" alt="Motoqueiro e carro na rua"><span class="svc-name">Peça carro ou moto aqui</span><span class="svc-sub">Transporte, entrega ou buscar o idoso</span></button>
+    <button class="svc-tile svc-cyan" onclick="A.goTab('ride')"><img class="svc-photo svc-photo-carro" src="svc-carro-moto.jpg?v=2" alt="Motoqueiro e carro na rua"><span class="svc-name">Peça carro ou moto aqui</span><span class="svc-sub">Transporte, entrega ou buscar o idoso</span></button>
     <button class="svc-tile svc-purple btn-glow btn-glow-purple" onclick="A.openStores()"><img class="svc-photo" src="svc-lojas.jpg" alt="Loja com sacola de entrega"><span class="svc-name">Farmácia, mercado e padaria</span><span class="svc-sub">Peça aqui e receba em casa — pediu, chegou</span></button>
-    <button class="svc-tile svc-orange" onclick="A.openRentals()"><span class="svc-icon" style="margin-top:18px">🛏️</span><span class="svc-name">Locação de camas e utensílios hospitalares</span><span class="svc-sub">Cama hospitalar, cadeira de rodas e de banho — preço por mês, entrega e montagem pelo locador</span></button>
+    <button class="svc-tile svc-orange" onclick="A.openRentals()"><img class="svc-photo" src="svc-cama.jpg" alt="Cama hospitalar e cadeira de rodas em casa"><span class="svc-name">Camas hospitalares e insumos</span><span class="svc-sub">Alugue cama, cadeira de rodas e de banho — entrega em casa</span></button>
   </div>
   ${banner()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;

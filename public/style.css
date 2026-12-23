@@ -405,3 +405,9 @@ input:focus,select:focus,textarea:focus{outline:none;box-shadow:0 0 0 3px rgba(3
 .svc-name{padding:2px 8px 0}
 .svc-sub{padding:0 8px}
 @media (max-width:340px){.svc-photo{height:88px}}
+
+/* Correcao Bruno 2026-12-23: carro/moto sem verde e sem metade tampada;
+   foto mais alta e enquadrada nos veiculos inteiros. */
+.svc-cyan{background:linear-gradient(150deg,#0891b2,#0e7490 55%,#155e75)}
+.svc-photo-carro{height:118px;object-position:center 62%}
+@media (max-width:340px){.svc-photo-carro{height:100px}}
