@@ -101,6 +101,17 @@ section{padding:52px 0 8px}
 .photo-card{border-radius:24px;overflow:hidden;border:1px solid var(--line);margin:0 0 16px;position:relative}
 .photo-card img{width:100%;height:56svh;object-fit:cover;object-position:center 22%}
 .photo-card figcaption{position:absolute;left:0;right:0;bottom:0;padding:44px 18px 16px;background:linear-gradient(180deg,transparent,rgba(3,10,24,.94));font-weight:800;font-size:16px}
+.rail{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.rail::-webkit-scrollbar{display:none}
+.slide{flex:0 0 80%;scroll-snap-align:center;position:relative;border-radius:22px;overflow:hidden;border:1px solid var(--line);background:#000;margin:0}
+.slide img{width:100%;height:52svh;object-fit:cover;object-position:center 25%}
+.slide figcaption{position:absolute;left:0;right:0;bottom:0;padding:40px 16px 14px;background:linear-gradient(180deg,transparent,rgba(3,10,24,.94));font-weight:800;font-size:15px}
+.rail-sm .slide{flex-basis:84%}
+.rail-sm .slide img{height:44svh}
+.dots{display:flex;gap:7px;justify-content:center;margin:4px 0 14px}
+.dots i{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.28)}
+.dots i.on{background:var(--red2);width:22px;border-radius:99px}
+.swipe-hint{color:var(--mut);font-size:13px;font-weight:800;text-align:center;margin:0 0 8px}
 .grid2{display:grid;gap:12px}
 @media(min-width:640px){.grid2{grid-template-columns:1fr 1fr}}
 .info{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:19px}
@@ -192,18 +203,26 @@ footer b{color:#fff}
 
   <section>
     <div class="kicker reveal">Gente de verdade</div>
-    <h2 class="sec-title reveal">Quem já passou por aqui</h2>
-    <p class="sec-sub reveal">Alunos reais da Prepara Téc dentro do laboratório da escola, em Contagem.</p>
+    <h2 class="sec-title reveal">Quem já se formou aqui</h2>
+    <p class="sec-sub reveal">Aluno real, certificado na mão, formatura de verdade. <b>Deslize pro lado</b> e veja quem já passou por essa sala — o próximo pode ser você.</p>
     <figure class="photo-card reveal" style="margin-left:0;margin-right:0">
-      <img src="/aulao-formada.jpg" alt="Aluna formada da Prepara Téc de jaleco branco segurando o certificado dentro do laboratório" loading="lazy" style="height:68svh">
+      <img src="/aulao-formada.jpg" alt="Aluna formada da Prepara Téc de jaleco branco segurando o certificado dentro do laboratório" loading="lazy" style="height:46svh">
       <figcaption>Formada em Auxiliar de Necropsia, Tanatopraxia e Necromaquiagem — certificado na mão, dentro do laboratório da escola.</figcaption>
     </figure>
-    <div class="grid2">
-      <div class="info reveal"><div class="ic">🧤</div><h3>Começando do zero</h3><p>Não precisa de experiência nem de curso anterior. O aulão foi feito pra quem está descobrindo a área agora.</p></div>
-      <div class="info reveal"><div class="ic">👀</div><h3>Veja antes de decidir</h3><p>Muita gente paga curso sem nunca ter visto uma sala de necropsia. Aqui você vê primeiro — e decide com os olhos abertos.</p></div>
-      <div class="info reveal"><div class="ic">🫀</div><h3>Descubra se aguenta</h3><p>É um trabalho de respeito e técnica, mas não é pra todo mundo. Melhor descobrir numa noite gratuita do que depois de matriculado.</p></div>
-      <div class="info reveal"><div class="ic">🎓</div><h3>Conheça o caminho</h3><p>Você sai sabendo o que cada profissional faz, onde trabalha e qual formação leva até lá — sem promessa milagrosa.</p></div>
+    <div class="rail" id="formadosRail" aria-label="Fotos de alunos formados e da formatura">
+      <figure class="slide"><img src="/aulao-formado-certificado-lab.jpg" alt="Aluna formada segurando o certificado dentro do laboratório" loading="lazy"><figcaption>Certificado na mão, dentro do laboratório 🎓</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formados-turma-certificados.jpg" alt="Turma formada segurando os certificados" loading="lazy"><figcaption>Turma inteira formada, certificado pra todo mundo</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-diploma-flores.jpg" alt="Formada recebendo o diploma com flores na formatura de Ciências Mortuárias" loading="lazy"><figcaption>Diploma entregue na formatura de Ciências Mortuárias</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-canudo.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Beca, canudo e profissão nova</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-comemorando.jpg" alt="Formada comemorando com o canudo do diploma erguido" loading="lazy"><figcaption>Essa comemoração pode ser a sua</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-canudo-alto.jpg" alt="Formada segurando o canudo do diploma acima da cabeça" loading="lazy"><figcaption>Orgulho de quem terminou o que começou</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-retrato.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Formada Prepara Téc, pronta pro mercado</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formatura-capelos.jpg" alt="Formatura de Ciências Mortuárias com capelos jogados para o alto" loading="lazy"><figcaption>A formatura: capelo pro alto, turma toda</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formatura-palco.jpg" alt="Turma no palco da formatura de Ciências Mortuárias" loading="lazy"><figcaption>No palco, diante da família</figcaption></figure>
     </div>
+    <div class="dots" id="formadosDots"></div>
+    <a class="btn" href="#horario">QUERO SER O PRÓXIMO FORMADO →</a>
+    <p class="step-note" style="justify-content:center;text-align:center">Começando do zero, sem experiência: o aulão é a porta de entrada. Você vê primeiro, decide depois.</p>
   </section>
 
   <section>
@@ -270,6 +289,12 @@ footer b{color:#fff}
   </div>
   <div class="ov-body">
     <p id="ovLead" style="font-size:18px;color:#e8f1fc"></p>
+    <div id="ovGalleryWrap" style="display:none">
+      <h3 style="font-size:15px;letter-spacing:.2em;color:var(--sky);text-transform:uppercase;margin-top:24px">Estágio de verdade — fotos reais</h3>
+      <p class="swipe-hint" style="text-align:left">👉 Deslize pro lado: é assim por dentro, sem filtro.</p>
+      <div class="rail rail-sm" id="ovGallery" aria-label="Fotos reais do estágio"></div>
+      <div class="dots" id="ovGalleryDots"></div>
+    </div>
     <h3 style="font-size:15px;letter-spacing:.2em;color:var(--sky);text-transform:uppercase;margin-top:24px">No aulão você vai ver</h3>
     <ul id="ovList"></ul>
     <button class="btn" id="ovCta">QUERO MINHA VAGA GRATUITA →</button>
@@ -306,6 +331,11 @@ var AREAS=[
   alt:'Caixão preparado com flores brancas e rosas, alunos de EPI ao redor em estágio real',
   short:'Conservar, preparar e devolver dignidade. A técnica que permite à família se despedir com serenidade.',
   lead:'Tanatopraxia é a conservação e preparação do corpo para o velório: higiene, tratamento, vestimenta e apresentação. É ciência aplicada ao último cuidado.',
+  gallery:[
+  {img:'/aulao-estagio-pes.jpg',alt:'Turma de Tanatopraxia em estágio real ao redor da mesa, pés do corpo visíveis',cap:'Estágio real: turma ao redor da mesa, trabalho de verdade'},
+  {img:'/aulao-estagio-caixao.jpg',alt:'Alunos de estágio encostados no caixão preparado com flores',cap:'Alunos encostados no caixão já preparado com flores'},
+  {img:'/aulao-estagio-turma.jpg',alt:'Turma de Tanatopraxia de EPI branco dentro do laboratório de estágio',cap:'Turma inteira de EPI, dentro do laboratório'},
+  {img:'/aulao-estagio-alunas.jpg',alt:'Alunas de Tanatopraxia em estágio, de jaleco branco',cap:'Alunas no estágio — gente como você, começando'}],
   items:['<b>Preparação completa:</b> como o corpo é higienizado, tratado e vestido para a despedida.','<b>Produtos e equipamentos:</b> o que a foto do nosso laboratório mostra — e para que serve cada coisa.','<b>Tempo e conservação:</b> como a técnica ganha horas preciosas para a família se reunir.','<b>Onde trabalha:</b> funerárias, clínicas de tanatopraxia e serviços de preparação.']},
  {id:'necromaquiagem',tag:'ÁREA 3 · A ÚLTIMA IMAGEM',title:'Necromaquiagem',img:'/aulao-necromaquiagem.jpg',
   alt:'Mãos de luvas pretas em aula prática real de reconstrução facial e necromaquiagem',
@@ -340,6 +370,13 @@ function openArea(id){
  $('ovImg').src=a.img; $('ovImg').alt=a.alt; $('ovTag').textContent=a.tag;
  $('ovTitle').textContent=a.title; $('ovLead').textContent=a.lead;
  $('ovList').innerHTML=a.items.map(function(i){return '<li>'+i+'</li>'}).join('');
+ var gw=$('ovGalleryWrap');
+ if(a.gallery&&a.gallery.length){
+  $('ovGallery').innerHTML=a.gallery.map(function(g){
+   return '<figure class="slide"><img src="'+g.img+'" alt="'+esc(g.alt)+'" loading="lazy"><figcaption>'+esc(g.cap)+'</figcaption></figure>';
+  }).join('');
+  gw.style.display='block'; $('ovGallery').scrollLeft=0; railDots($('ovGallery'),$('ovGalleryDots'));
+ } else { gw.style.display='none'; $('ovGallery').innerHTML=''; }
  $('areaOverlay').classList.add('on'); $('areaOverlay').scrollTop=0;
  document.body.style.overflow='hidden'; $('sticky').classList.add('hide');
 }
@@ -474,6 +511,18 @@ function showSuccess(j){
  $('successOverlay').classList.add('on');$('successOverlay').scrollTop=0;
  document.body.style.overflow='hidden';$('sticky').classList.add('hide');
 }
+/* indicadores dos carrosséis laterais */
+function railDots(rail,dots){
+ if(!rail||!dots)return;
+ var n=rail.children.length;
+ dots.innerHTML=Array.from({length:n},function(_,i){return '<i'+(i===0?' class="on"':'')+'></i>'}).join('');
+ rail.onscroll=function(){
+  var w=rail.children[0]?rail.children[0].offsetWidth+12:1;
+  var idx=Math.max(0,Math.min(n-1,Math.round(rail.scrollLeft/w)));
+  Array.from(dots.children).forEach(function(d,i){d.classList.toggle('on',i===idx)});
+ };
+}
+railDots($('formadosRail'),$('formadosDots'));
 /* sticky some perto do formulário */
 function updateSticky(){
  var r=$('inscricao').getBoundingClientRect();
