@@ -176,6 +176,8 @@ footer b{color:#fff}
 @keyframes pulseBlue{0%,100%{box-shadow:0 16px 44px rgba(0,87,184,.55),0 0 0 0 rgba(47,155,255,.5)}50%{box-shadow:0 16px 44px rgba(0,87,184,.7),0 0 0 13px rgba(47,155,255,0)}}
 .sound-btn{position:fixed;top:calc(14px + env(safe-area-inset-top));right:14px;z-index:55;display:flex;align-items:center;gap:7px;border:1px solid rgba(255,255,255,.35);background:rgba(0,16,38,.78);color:#fff;border-radius:999px;padding:11px 16px;font-size:15px;font-weight:900;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 10px 28px rgba(0,0,0,.45)}
 .sound-btn:active{transform:scale(.96)}
+.sound-btn.invite{background:linear-gradient(180deg,var(--red2),var(--red));border-color:rgba(255,255,255,.65);font-size:16px;padding:14px 20px;animation:pulse 1.6s ease-in-out infinite}
+.sound-btn.playing{background:rgba(0,60,30,.85);border-color:rgba(120,255,170,.6)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}.reveal{opacity:1}}
 </style>
 </head>
@@ -237,12 +239,15 @@ footer b{color:#fff}
     </figure>
     <div class="rail" id="formadosRail" aria-label="Fotos de alunos formados e da formatura">
       <figure class="slide"><img src="/aulao-formado-certificado-lab.jpg" alt="Aluna formada segurando o certificado dentro do laboratório" loading="lazy"><figcaption>Certificado na mão, dentro do laboratório 🎓</figcaption></figure>
-      <figure class="slide"><img src="/aulao-formados-turma-certificados.jpg" alt="Turma formada segurando os certificados" loading="lazy"><figcaption>Turma inteira formada, certificado pra todo mundo</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-entrega-canudo.jpg" alt="Formada recebendo o canudo do diploma na formatura de Ciências Mortuárias" loading="lazy"><figcaption>O momento de receber o diploma</figcaption></figure>
       <figure class="slide"><img src="/aulao-formada-diploma-flores.jpg" alt="Formada recebendo o diploma com flores na formatura de Ciências Mortuárias" loading="lazy"><figcaption>Diploma entregue na formatura de Ciências Mortuárias</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formados-casal-canudo.jpg" alt="Formandos segurando o canudo do diploma na formatura" loading="lazy"><figcaption>Formados juntos, canudo na mão</figcaption></figure>
       <figure class="slide"><img src="/aulao-formada-canudo.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Beca, canudo e profissão nova</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-canudo-sorriso.jpg" alt="Formada de beca sorrindo com o canudo do diploma" loading="lazy"><figcaption>Esse sorriso é de quem venceu</figcaption></figure>
       <figure class="slide"><img src="/aulao-formada-comemorando.jpg" alt="Formada comemorando com o canudo do diploma erguido" loading="lazy"><figcaption>Essa comemoração pode ser a sua</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-canudo-verde.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Formada Prepara Téc, pronta pro mercado</figcaption></figure>
       <figure class="slide"><img src="/aulao-formada-canudo-alto.jpg" alt="Formada segurando o canudo do diploma acima da cabeça" loading="lazy"><figcaption>Orgulho de quem terminou o que começou</figcaption></figure>
-      <figure class="slide"><img src="/aulao-formada-retrato.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Formada Prepara Téc, pronta pro mercado</figcaption></figure>
+      <figure class="slide"><img src="/aulao-formada-retrato.jpg" alt="Formada de beca segurando o canudo do diploma" loading="lazy"><figcaption>Quem entra, se forma. Quem se forma, trabalha.</figcaption></figure>
       <figure class="slide"><img src="/aulao-formatura-capelos.jpg" alt="Formatura de Ciências Mortuárias com capelos jogados para o alto" loading="lazy"><figcaption>A formatura: capelo pro alto, turma toda</figcaption></figure>
       <figure class="slide"><img src="/aulao-formatura-palco.jpg" alt="Turma no palco da formatura de Ciências Mortuárias" loading="lazy"><figcaption>No palco, diante da família</figcaption></figure>
     </div>
@@ -302,7 +307,8 @@ footer b{color:#fff}
   WhatsApp da escola: <a href="https://wa.me/5531982603167" style="color:#7cc4ff;font-weight:800">31 98260-3167</a> · @preparatec.saude
 </footer>
 
-<button type="button" class="sound-btn" id="soundBtn" aria-label="Ligar ou silenciar a música de suspense e a locução"><span id="soundIcon">🔊</span> Som</button>
+<button type="button" class="sound-btn invite" id="soundBtn" aria-label="Toque para ouvir a locução com música de suspense" aria-pressed="false"><span id="soundIcon">🔊</span> <span id="soundLbl">Toque para ouvir</span></button>
+<audio id="aulaoAudio" preload="auto" playsinline src="/aulao-voz-musica-v2.mp3"></audio>
 
 <div class="sticky" id="sticky"><div class="inner">
   <div class="sticky-count" id="stickyCount" role="status" aria-live="polite"><b id="stickyNum">--</b><span id="stickyLbl">vagas restantes</span></div>
@@ -605,98 +611,71 @@ document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});
 })();
 </script>
 <script>
-/* Musica de suspense propria (ambiente sintetizado, sem direitos de terceiros)
-   EMBAIXO da voz: apos o primeiro toque/clique (regra dos navegadores) entra
-   a musica baixa e, por cima, a locucao estilo trailer UMA vez por sessao.
-   Durante a voz a musica abaixa (ducking) e volta ao fundo depois. Botao de
-   som silencia voz+musica; religar retoma so a musica. Aba oculta pausa tudo
-   e a voz nao retoma do meio ao voltar. */
+/* Som do aulão (correção iPhone 23/12): o jeito antigo baixava e decodificava
+   o áudio DEPOIS do toque (fetch + WebAudio) — fora do gesto direto, o iOS
+   bloqueia e nada tocava; e o botão já nascia "ligado", então tocar nele
+   desligava. Agora é um <audio> comum: o play() roda SINCRONO dentro do
+   primeiro toque em qualquer lugar da página. A locução já vai mixada com a
+   música de suspense embaixo (o iPhone ignora volume de <audio>, então o
+   ducking é gravado no arquivo). Voz 1x por sessão (chave v2: quem já tinha
+   clicado antes da correção ouve a locução na primeira abertura nova);
+   música nunca fica refém da flag — se a voz já tocou, o toque liga a música
+   em loop no mesmo elemento. Botão mostra o estado real. */
 (function(){
 'use strict';
-var btn=document.getElementById('soundBtn'), icon=document.getElementById('soundIcon');
-var pref=null; try{pref=sessionStorage.getItem('aulaoSom');}catch(e){}
-var enabled=pref!=='off', started=false, ctx=null, gain=null, source=null, bufferPromise=null;
-var voicePref=null; try{voicePref=sessionStorage.getItem('aulaoVoz');}catch(e){}
-var voicePlayed=voicePref==='tocou', voicePlaying=false, voiceSource=null, voiceGain=null, voicePromise=null;
-var MUSIC_VOL=0.75, DUCK_VOL=0.2;
-function musicTarget(){return voicePlaying?DUCK_VOL:MUSIC_VOL;}
-function paint(){icon.textContent=enabled?'🔊':'🔇';btn.setAttribute('aria-pressed',enabled?'true':'false');}
-paint();
-function loadBuffer(){
- if(!bufferPromise){
-  bufferPromise=fetch('/aulao-suspense.mp3').then(function(r){
-   if(!r.ok)throw new Error('audio '+r.status); return r.arrayBuffer();
-  });
- }
- return bufferPromise;
+var btn=document.getElementById('soundBtn'),icon=document.getElementById('soundIcon'),lbl=document.getElementById('soundLbl');
+var audio=document.getElementById('aulaoAudio');
+var VOZ='/aulao-voz-musica-v2.mp3',MUSICA='/aulao-suspense.mp3';
+var voiceDone=false; try{voiceDone=sessionStorage.getItem('aulaoVozV2')==='tocou';}catch(e){}
+var mode=voiceDone?'musica':'voz'; /* o que o elemento vai tocar no play */
+var userMuted=false;
+if(voiceDone){audio.src=MUSICA;audio.loop=true;}
+function paint(){
+ var playing=!audio.paused&&!audio.ended;
+ btn.classList.toggle('invite',!playing&&!userMuted);
+ btn.classList.toggle('playing',playing);
+ icon.textContent=playing?'🔊':(userMuted?'🔇':'🔊');
+ lbl.textContent=playing?'Som ligado':(userMuted?'Som desligado · toque pra ligar':'Toque para ouvir');
+ btn.setAttribute('aria-pressed',playing?'true':'false');
 }
-if(enabled)loadBuffer().catch(function(){bufferPromise=null;});
-function loadVoice(){
- if(!voicePromise){
-  voicePromise=fetch('/aulao-voz.mp3').then(function(r){
-   if(!r.ok)throw new Error('voz '+r.status); return r.arrayBuffer();
-  });
- }
- return voicePromise;
-}
-if(enabled&&!voicePlayed)loadVoice().catch(function(){voicePromise=null;});
-function stopVoice(){
- if(voiceSource){try{voiceSource.onended=null;voiceSource.stop();}catch(e){} voiceSource=null;}
- voicePlaying=false;
-}
-function playVoice(){
- if(!enabled||voicePlayed||voicePlaying||!ctx||document.hidden)return;
- loadVoice().then(function(ab){return ctx.decodeAudioData(ab.slice(0));}).then(function(buf){
-  if(!enabled||voicePlayed||voicePlaying||document.hidden)return;
-  if(!voiceGain){voiceGain=ctx.createGain();voiceGain.gain.value=0.95;voiceGain.connect(ctx.destination);}
-  voiceSource=ctx.createBufferSource();voiceSource.buffer=buf;voiceSource.connect(voiceGain);
-  voicePlayed=true; try{sessionStorage.setItem('aulaoVoz','tocou');}catch(e){}
-  voicePlaying=true; fadeTo(DUCK_VOL,0.8);
-  voiceSource.onended=function(){voicePlaying=false;voiceSource=null;if(enabled&&!document.hidden)fadeTo(MUSIC_VOL,1.6);};
-  voiceSource.start(ctx.currentTime+0.35);
- }).catch(function(){voicePromise=null;});
-}
-function fadeTo(v,secs){
- if(!ctx||!gain)return;
- var now=ctx.currentTime;
- gain.gain.cancelScheduledValues(now);
- gain.gain.setValueAtTime(gain.gain.value,now);
- gain.gain.linearRampToValueAtTime(v,now+secs);
-}
-function start(){
- if(!enabled)return;
- var AC=window.AudioContext||window.webkitAudioContext; if(!AC)return;
- if(!ctx){ctx=new AC();gain=ctx.createGain();gain.gain.value=0;gain.connect(ctx.destination);}
- if(ctx.state==='suspended')ctx.resume();
- if(started){fadeTo(musicTarget(),1.2);playVoice();return;}
- started=true;
- loadBuffer().then(function(ab){return ctx.decodeAudioData(ab.slice(0));}).then(function(buf){
-  if(!enabled){started=false;return;}
-  source=ctx.createBufferSource();source.buffer=buf;source.loop=true;
-  source.connect(gain);source.start();fadeTo(musicTarget(),2.5);playVoice();
- }).catch(function(){started=false;bufferPromise=null;});
-}
-function stop(){
- stopVoice();
- fadeTo(0,0.45);
- if(ctx)setTimeout(function(){if(!enabled&&ctx.state==='running')ctx.suspend();},520);
-}
-document.addEventListener('pointerdown',function(e){
- if(e.target.closest&&e.target.closest('#soundBtn'))return;
- if(enabled&&!started)start();
- else if(enabled&&ctx&&ctx.state==='suspended'&&!document.hidden)start();
-},{capture:true,passive:true});
-btn.addEventListener('click',function(){
- enabled=!enabled;
- try{sessionStorage.setItem('aulaoSom',enabled?'on':'off');}catch(e){}
+function tryPlay(){
+ if(userMuted)return;
+ var p;
+ try{p=audio.play();}catch(e){paint();return;}
+ if(p&&p.catch)p.catch(function(){paint();});
  paint();
- if(enabled)start(); else stop();
+}
+function firstTouch(e){
+ if(e.target&&e.target.closest&&e.target.closest('#soundBtn'))return;
+ if(audio.paused)tryPlay();
+}
+document.addEventListener('pointerdown',firstTouch,{capture:true,passive:true});
+document.addEventListener('touchend',firstTouch,{capture:true,passive:true});
+document.addEventListener('click',firstTouch,{capture:true,passive:true});
+btn.addEventListener('click',function(){
+ if(!audio.paused){userMuted=true;audio.pause();}
+ else{userMuted=false;tryPlay();}
+ paint();
+});
+audio.addEventListener('playing',function(){
+ if(mode==='voz'){voiceDone=true;try{sessionStorage.setItem('aulaoVozV2','tocou');}catch(e){}}
+ paint();
+});
+audio.addEventListener('pause',paint);
+audio.addEventListener('ended',function(){
+ if(mode==='voz'){ /* locução acabou: mesmo elemento segue com a música em loop */
+  mode='musica';audio.loop=true;audio.src=MUSICA;
+  if(!userMuted&&!document.hidden)tryPlay();
+ }
+ paint();
 });
 document.addEventListener('visibilitychange',function(){
- if(!ctx||!started)return;
- if(document.hidden){stopVoice();fadeTo(0,0.25);setTimeout(function(){if(document.hidden&&ctx.state==='running')ctx.suspend();},320);}
- else if(enabled){ctx.resume();fadeTo(musicTarget(),1.0);}
+ if(document.hidden){if(!audio.paused)audio.pause();}
+ /* ao voltar não retoma sozinho: o convite "Toque para ouvir" fica visível
+    e qualquer toque religa (voz só se ainda não tocou nesta sessão). */
+ paint();
 });
+paint();
 })();
 </script>
 </body>
