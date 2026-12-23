@@ -88,8 +88,15 @@
   try {
     var counted=false; try{ counted=sessionStorage.getItem('cuidago_visit_counted')==='1'; }catch(e){}
     var q2=new URLSearchParams(location.search);
-    var origin=q2.get('ref')||q2.get('utm_source')||q2.get('origem')||'direto';
-    fetch('/api/visits',{method:counted?'GET':'POST',headers:{'Content-Type':'application/json'},body:counted?undefined:JSON.stringify({page:'baixar',origin:origin})})
+    var origin=q2.get('ref')||q2.get('utm_source')||q2.get('origem')||'';
+    if(!origin&&q2.get('gclid'))origin='google';
+    if(!origin&&q2.get('fbclid'))origin='facebook';
+    var refHost='';
+    try{ if(document.referrer) refHost=new URL(document.referrer).hostname.replace(/^www\./,''); }catch(e){}
+    if(!origin&&refHost&&!/cuidagoapp\.com\.br|onrender\.com/.test(refHost))origin='site: '+refHost;
+    if(!origin){ try{ origin=localStorage.getItem('cuidago_origin')||'direto'; }catch(e){ origin='direto'; } }
+    try{ if(origin&&origin!=='direto') localStorage.setItem('cuidago_origin',origin); }catch(e){}
+    fetch('/api/visits',{method:counted?'GET':'POST',headers:{'Content-Type':'application/json'},body:counted?undefined:JSON.stringify({page:'baixar',origin:origin,referrer:refHost})})
       .then(function(r){return r.json();}).then(function(d){
         try{ sessionStorage.setItem('cuidago_visit_counted','1'); }catch(e){}
         if(d&&typeof d.total==='number'&&d.total>500) document.getElementById('visits').textContent='👀 '+d.total.toLocaleString('pt-BR')+(d.total===1?' visita':' visitas')+' ao CuidaGo';

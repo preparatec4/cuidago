@@ -555,23 +555,74 @@ function visitCounterData() {
 function visitDayKey(at) {
   return new Date((at || Date.now()) - 3 * 3600000).toISOString().slice(0, 10); // America/Sao_Paulo
 }
-function cleanVisitOrigin(raw) {
-  const t = String(raw || '').trim().toLowerCase().slice(0, 60);
-  if (!t) return 'direto';
-  if (/instagram/.test(t)) return 'instagram';
-  if (/whatsapp|wa\.me/.test(t)) return 'whatsapp';
-  if (/panfleto|qr/.test(t)) return 'panfleto';
-  if (/google/.test(t)) return 'google';
-  if (/facebook/.test(t)) return 'facebook';
-  if (/^site:/.test(t)) return 'outro site';
-  return 'outro link';
+// Origem da visita (Bruno 2026-12-23): separar Instagram, Google, WhatsApp
+// etc. de verdade, mantendo "link compartilhado" para o que chegou sem
+// marca. Sinais reais, nesta ordem: marca no link (?ref=instagram,
+// ?ref=google, gclid, fbclid), site de onde a pessoa clicou (referrer:
+// google.com, l.instagram.com, l.facebook.com...) e navegador dentro do
+// aplicativo (user agent do Instagram/Facebook). Nada inventado: sem sinal
+// nenhum, cai em link compartilhado/direto, e o detalhe do que veio sem
+// marca fica guardado para a Gestora mostrar a descricao certinha.
+function visitOriginBucket(t) {
+  if (/instagram|insta|(^|[^a-z])ig([^a-z]|$)/.test(t)) return 'instagram';
+  if (/whatsapp|wa\.me|(^|[^a-z])wa([^a-z]|$)|zap/.test(t)) return 'whatsapp';
+  if (/panfleto|flyer|(^|[^a-z])qr([^a-z]|$)/.test(t)) return 'panfleto';
+  if (/google|gclid|gads|adwords/.test(t)) return 'google';
+  if (/facebook|fbclid|(^|[^a-z])fb([^a-z]|$)/.test(t)) return 'facebook';
+  if (/tiktok|musical_ly/.test(t)) return 'tiktok';
+  if (/youtube|(^|[^a-z])yt([^a-z]|$)/.test(t)) return 'youtube';
+  if (/telegram|(^|[^a-z])tg([^a-z]|$)/.test(t)) return 'telegram';
+  return null;
 }
-function recordVisit(page, origin) {
+function classifyVisitOrigin(raw, referrer, ua) {
+  const t = String(raw || '').trim().toLowerCase().slice(0, 80);
+  const host = String(referrer || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].slice(0, 80);
+  const ownHost = !host || /cuidagoapp\.com\.br|onrender\.com/.test(host);
+  if (t && t !== 'direto') {
+    const b = visitOriginBucket(t);
+    if (b) return { bucket: b, detail: null };
+    if (/^site:/.test(t)) {
+      const h = t.replace(/^site:\s*/, '');
+      const hb = visitOriginBucket(h);
+      if (hb) return { bucket: hb, detail: null };
+      return { bucket: 'outro site', detail: h || null };
+    }
+    return { bucket: 'outro link', detail: t };
+  }
+  if (!ownHost) {
+    const hb = visitOriginBucket(host);
+    if (hb) return { bucket: hb, detail: null };
+    return { bucket: 'outro site', detail: host };
+  }
+  const u = String(ua || '');
+  if (/Instagram/i.test(u)) return { bucket: 'instagram', detail: null };
+  if (/FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(u)) return { bucket: 'facebook', detail: null };
+  if (/WhatsApp/i.test(u)) return { bucket: 'whatsapp', detail: null };
+  if (/musical_ly|TikTok/i.test(u)) return { bucket: 'tiktok', detail: null };
+  if (t === 'direto') return { bucket: 'direto', detail: null };
+  return { bucket: 'direto', detail: null };
+}
+function cleanVisitOrigin(raw) {
+  return classifyVisitOrigin(raw).bucket;
+}
+function recordVisit(page, origin, extra) {
   const v = visitCounterData();
   const now = Date.now();
   if (!v.startedAt) v.startedAt = now;
-  const pg = page === 'baixar' ? 'baixar' : 'app';
-  const org = cleanVisitOrigin(origin);
+  const pg = page === 'baixar' ? 'baixar' : page === 'seo' ? 'seo' : 'app';
+  const cls = classifyVisitOrigin(origin, extra && extra.referrer, extra && extra.ua);
+  const org = cls.bucket;
+  if (cls.detail) {
+    if (!v.byOriginDetail || typeof v.byOriginDetail !== 'object') v.byOriginDetail = {};
+    if (!v.originDetailStartedAt) v.originDetailStartedAt = now;
+    const key = (org + '|' + cls.detail).slice(0, 100);
+    v.byOriginDetail[key] = (v.byOriginDetail[key] || 0) + 1;
+    const keys = Object.keys(v.byOriginDetail);
+    if (keys.length > 60) { // mantem so os detalhes mais frequentes
+      keys.sort((a, b) => v.byOriginDetail[b] - v.byOriginDetail[a]);
+      for (const k of keys.slice(60)) delete v.byOriginDetail[k];
+    }
+  }
   const day = visitDayKey(now);
   v.total += 1;
   v.byPage[pg] = (v.byPage[pg] || 0) + 1;
@@ -607,6 +658,7 @@ function visitSummary() {
   return { startedAt: v.startedAt, total: v.total,
     today: (v.byDay[today] && v.byDay[today].total) || 0, week,
     byOrigin: v.byOrigin, byPage: v.byPage, byRolePage: v.byRolePage, rolePageStartedAt: v.rolePageStartedAt,
+    byOriginDetail: v.byOriginDetail || {}, originDetailStartedAt: v.originDetailStartedAt || null,
     todayByOrigin: (v.byDay[today] && v.byDay[today].byOrigin) || {} };
 }
 function managerDashboardData() {
@@ -5571,7 +5623,9 @@ async function handleApi(req, res, pathname, body) {
   // POST registra 1 abertura e devolve o total real; GET so le o total.
   if (method === 'POST' && pathname === '/api/visits') {
     if (authRateLimited(req, 'visits', 120, 15 * 60000, true)) return sendJson(res, 200, { total: visitSummary().total, counted: false });
-    recordVisit(body && body.page, body && body.origin);
+    recordVisit(body && body.page, body && body.origin, {
+      referrer: (body && body.referrer) || req.headers.referer || '',
+      ua: req.headers['user-agent'] || '' });
     await saveDb();
     const sum = visitSummary();
     return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt, counted: true });

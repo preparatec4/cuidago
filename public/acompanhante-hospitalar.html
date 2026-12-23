@@ -22,4 +22,24 @@
 <h2>Perguntas frequentes</h2><h3>Quanto custa o plantão de cuidador de idosos?</h3><p>Plantão de 12h em casa a partir de R$ 195 de dia e R$ 215 à noite; no hospital, 12h por R$ 195 de dia e R$ 215 à noite, e 24h por R$ 365. O valor exato aparece no aplicativo antes de pagar, conforme o grau de dependência do idoso.</p><h3>Tem cuidador no Natal e no Ano Novo?</h3><p>Sim. O CuidaGo atende plantões de Natal e Ano Novo (24, 25 e 31 de dezembro e 1º de janeiro) com acréscimo de 50% nesses dias, mostrado antes do pagamento. Reserve com antecedência pelo aplicativo.</p><h3>Como funciona o pagamento?</h3><p>A família paga primeiro, no Pix ou cartão, e só depois o cuidador vê e aceita o plantão. Não há pagamento na chegada nem no fim do plantão.</p><h3>O cuidador é verificado?</h3><p>Sim. O profissional se cadastra com certificado de cuidador, atestado e foto do rosto ao vivo pela câmera. Sem documento válido, não recebe plantões.</p>
 <a class="btn" href="/baixar">Baixar o CuidaGo e pedir cuidador</a>
 <h2>Outras cidades atendidas</h2><ul><li><a href="/cuidador-de-idosos-contagem">Cuidador de idosos em Contagem</a></li><li><a href="/cuidador-de-idosos-belo-horizonte">Cuidador de idosos em Belo Horizonte</a></li><li><a href="/cuidador-de-idosos-betim">Cuidador de idosos em Betim</a></li><li><a href="/cuidador-de-idosos-ibirite">Cuidador de idosos em Ibirité</a></li><li><a href="/cuidador-de-idosos-ribeirao-das-neves">Cuidador de idosos em Ribeirão das Neves</a></li><li><a href="/cuidador-de-idosos-nova-lima">Cuidador de idosos em Nova Lima</a></li></ul><section><h2>Cidades atendidas — região metropolitana de Belo Horizonte</h2><p>O CuidaGo atende Contagem, Betim, Belo Horizonte, Ibirité, Ribeirão das Neves, Nova Lima, Sabará, Santa Luzia, Vespasiano, Lagoa Santa, Pedro Leopoldo, Confins, São José da Lapa, Esmeraldas, Mateus Leme, Juatuba, Sarzedo, Mário Campos, Brumadinho, Raposos, Rio Acima e Caeté e muito mais da região metropolitana. Plantão de cuidador de idosos 12h e 24h, em casa ou no hospital. Fora de Contagem, Belo Horizonte e Betim, consulte a disponibilidade pelo aplicativo: a confirmação depende de profissional disponível na data e no bairro.</p></section></main>
-<footer>CuidaGo é um serviço da Prepara Téc — CNPJ 64.998.640/0001-15<br>Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG — (31) 98260-3167</footer></body></html>
+<footer>CuidaGo é um serviço da Prepara Téc — CNPJ 64.998.640/0001-15<br>Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG — (31) 98260-3167</footer><script>
+// Contador real de visitas (Bruno 2026-12-23): pagina da cidade tambem conta,
+// com a origem de onde a pessoa clicou (Google, Instagram...), 1x por sessao.
+try{
+  var counted=false; try{ counted=sessionStorage.getItem('cuidago_visit_counted')==='1'; }catch(e){}
+  if(!counted){
+    var q=new URLSearchParams(location.search);
+    var origin=q.get('ref')||q.get('utm_source')||q.get('origem')||'';
+    if(!origin&&q.get('gclid'))origin='google';
+    if(!origin&&q.get('fbclid'))origin='facebook';
+    var refHost='';
+    try{ if(document.referrer) refHost=new URL(document.referrer).hostname.replace(/^www\./,''); }catch(e){}
+    if(!origin&&refHost&&!/cuidagoapp\.com\.br|onrender\.com/.test(refHost))origin='site: '+refHost;
+    if(!origin){ try{ origin=localStorage.getItem('cuidago_origin')||'direto'; }catch(e){ origin='direto'; } }
+    try{ if(origin&&origin!=='direto') localStorage.setItem('cuidago_origin',origin); }catch(e){}
+    fetch('/api/visits',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:'seo',origin:origin,referrer:refHost})})
+      .then(function(){ try{ sessionStorage.setItem('cuidago_visit_counted','1'); }catch(e){} }).catch(function(){});
+  }
+}catch(e){}
+</script>
+</body></html>
