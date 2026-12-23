@@ -423,7 +423,7 @@ A.openStores = async function(){ A.goTab('stores');
 };
 A.toggleStore = function(id){ A.openStoreId = (A.openStoreId===id ? '' : id); render(); };
 A.logout = function(){ const t=A.token; if(t) fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+t}}).catch(()=>{}); saveToken(null); cacheUserSnapshot(null); fullProfileLoadedFor=''; clearUserState(); A.user=null; A.screen='role'; A.tab='home'; stopPolling(); stopAlert(); render(); };
-A.goRole = function(role){ stopLiveSelfie('registration'); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
+A.goRole = function(role){ stopLiveSelfie('registration'); registerRolePageVisit(role); A.authRole = role; A.authMode='login'; A.screen='auth'; A.err=''; A.msg=''; render();
   if (role === 'manager') refreshPayStatus().then(() => { if (A.screen==='auth' && A.authRole==='manager') render(); });
 };
 A.backToRole = function(){ A.screen='role'; A.err=''; A.msg=''; render(); };
@@ -823,6 +823,31 @@ async function registerVisit(){
     if (!counted) { try { sessionStorage.setItem('cuidago_visit_counted','1'); } catch(e){} }
     if (data && typeof data.total === 'number') { A.visitTotal = data.total; if (A.screen==='role') render(); }
   } catch(e){}
+}
+
+/* Entrada na pagina de cada perfil (Bruno 2026-12-23): conta 1x por sessao
+   em cada pagina (cliente, cuidador, faxineiro, motoqueiro/motorista,
+   loja/farmacia) pra Gestora mostrar de onde vem o interesse. */
+async function registerRolePageVisit(role){
+  if (!['family','caregiver','cleaner','transport','pharmacy'].includes(role)) return;
+  try {
+    const key = 'cuidago_role_visit_' + role;
+    try { if (sessionStorage.getItem(key) === '1') return; sessionStorage.setItem(key,'1'); } catch(e){}
+    await api('POST','/visits/role',{ role });
+  } catch(e){}
+}
+/* Origem em linguagem clara pra Gestora (Bruno 2026-12-23): nada de codigo
+   interno nem endereco tecnico na tela dele. */
+function visitOriginLabel(k){
+  const t = String(k||'').toLowerCase();
+  if (t.includes('instagram')) return '📷 Instagram';
+  if (t.includes('whatsapp')) return '💬 WhatsApp';
+  if (t.includes('panfleto') || t.includes('qr')) return '📄 Panfleto / QR code';
+  if (t.includes('google')) return '🔎 Google (pesquisa)';
+  if (t.includes('facebook')) return '👍 Facebook';
+  if (t === 'direto' || !t) return '🔗 Direto (link digitado ou ícone na tela inicial)';
+  if (t.includes('outro site') || t.startsWith('site:')) return '🌐 Outro site';
+  return '🌐 Outro link compartilhado';
 }
 
 /* ---------- role chooser ---------- */
@@ -5423,13 +5448,20 @@ function viewManagerDashboard(){
   </div>`;
   const vis=d.visits||{};
   const visOrigin=Object.entries(vis.byOrigin||{}).sort((a,b)=>b[1]-a[1]);
+  const visRole=vis.byRolePage||{};
+  const visRoleRows=[['family','👵 Página do cliente'],['caregiver','💙 Página dos cuidadores'],['cleaner','🧹 Página do faxineiro'],['transport','🛵🚗 Página dos motoqueiros e motoristas'],['pharmacy','💊 Página da loja / farmácia']]
+    .map(([k,label])=>`<div class="kv"><span>${label}</span><b>${(visRole[k]||0).toLocaleString('pt-BR')}</b></div>`).join('');
   h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
-    <div class="kv"><span>Total de visitas</span><b>${(vis.total||0).toLocaleString('pt-BR')}</b></div>
+    <div class="kv"><span><b>Total de visitas (todas as páginas)</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
     <div class="kv"><span>Hoje</span><b>${vis.today||0}</b></div>
     <div class="kv"><span>Últimos 7 dias</span><b>${vis.week||0}</b></div>
-    <div class="kv"><span>Página inicial/app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
-    <div class="kv"><span>Página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
-    ${visOrigin.length?`<div class="kv"><span>De onde vieram</span><b>${visOrigin.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''}
+    <h4 style="margin:12px 0 4px">Quantas entraram em cada página</h4>
+    ${visRoleRows}
+    <p class="small muted">A quebra por página conta desde ${vis.rolePageStartedAt?dt(vis.rolePageStartedAt):'agora'} (antes não era separada). A mesma pessoa pode abrir mais de uma página, então a soma das páginas pode passar do total de visitas.</p>
+    <h4 style="margin:12px 0 4px">De onde as visitas vieram</h4>
+    ${visOrigin.length?visOrigin.map(([k,v])=>`<div class="kv"><span>${esc(visitOriginLabel(k))}</span><b>${Number(v).toLocaleString('pt-BR')}</b></div>`).join(''):'<p class="small muted">Ainda sem visita registrada.</p>'}
+    <div class="kv"><span>Aberturas da página inicial do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
+    <div class="kv"><span>Aberturas da página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
     <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}

@@ -542,12 +542,14 @@ function managerStatementData() {
 // do zero na instalacao: o passado nao foi registrado e nao se inventa
 // numero (nada de comecar em 500). So contagem agregada, sem dado pessoal.
 function visitCounterData() {
-  if (!db.visitCounter || typeof db.visitCounter !== 'object') db.visitCounter = { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {} };
+  if (!db.visitCounter || typeof db.visitCounter !== 'object') db.visitCounter = { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {}, byRolePage: {}, rolePageStartedAt: null };
   const v = db.visitCounter;
   if (typeof v.total !== 'number') v.total = 0;
   if (!v.byDay || typeof v.byDay !== 'object') v.byDay = {};
   if (!v.byOrigin || typeof v.byOrigin !== 'object') v.byOrigin = {};
   if (!v.byPage || typeof v.byPage !== 'object') v.byPage = {};
+  if (!v.byRolePage || typeof v.byRolePage !== 'object') v.byRolePage = {};
+  if (!('rolePageStartedAt' in v)) v.rolePageStartedAt = null;
   return v;
 }
 function visitDayKey(at) {
@@ -561,7 +563,8 @@ function cleanVisitOrigin(raw) {
   if (/panfleto|qr/.test(t)) return 'panfleto';
   if (/google/.test(t)) return 'google';
   if (/facebook/.test(t)) return 'facebook';
-  return t.replace(/[^a-z0-9 _\/:.-]/g, '').slice(0, 40) || 'direto';
+  if (/^site:/.test(t)) return 'outro site';
+  return 'outro link';
 }
 function recordVisit(page, origin) {
   const v = visitCounterData();
@@ -583,6 +586,18 @@ function recordVisit(page, origin) {
   while (days.length > 400) delete v.byDay[days.shift()];
   return v;
 }
+// Visita a pagina de cada perfil (Bruno 2026-12-23): cliente, cuidador,
+// faxineiro, motoqueiro/motorista e loja/farmacia. Conta a entrada na
+// pagina do perfil (1x por sessao no navegador); nao soma no total de
+// aberturas do site, pra nao inflar. Gestora nao conta (e o proprio Bruno).
+const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy'];
+function recordRolePageVisit(role) {
+  if (!VISIT_ROLE_PAGES.includes(role)) return null;
+  const v = visitCounterData();
+  if (!v.rolePageStartedAt) v.rolePageStartedAt = Date.now();
+  v.byRolePage[role] = (v.byRolePage[role] || 0) + 1;
+  return v;
+}
 function visitSummary() {
   const v = visitCounterData();
   const today = visitDayKey(Date.now());
@@ -591,7 +606,7 @@ function visitSummary() {
   const week = weekKeys.reduce((a, k) => a + ((v.byDay[k] && v.byDay[k].total) || 0), 0);
   return { startedAt: v.startedAt, total: v.total,
     today: (v.byDay[today] && v.byDay[today].total) || 0, week,
-    byOrigin: v.byOrigin, byPage: v.byPage,
+    byOrigin: v.byOrigin, byPage: v.byPage, byRolePage: v.byRolePage, rolePageStartedAt: v.rolePageStartedAt,
     todayByOrigin: (v.byDay[today] && v.byDay[today].byOrigin) || {} };
 }
 function managerDashboardData() {
@@ -643,7 +658,11 @@ function managerDashboardData() {
       week:users.filter(x=>(x.createdAt||0)>=weekStart).length, total:users.length },
     online:{ caregivers:users.filter(x=>x.role==='caregiver'&&x.professionalType!=='cleaner'&&x.online).length, cleaners:users.filter(x=>x.role==='caregiver'&&x.professionalType==='cleaner'&&x.online).length,
       transport:users.filter(x=>['courier','driver'].includes(x.role)&&x.online).length },
-    orders:{ waiting:shifts.filter(o=>['awaiting_payment','pending','no_caregiver'].includes(o.status)).length,
+    // "Plantões aguardando" (Bruno 2026-12-23): só plantão PAGO buscando
+    // profissional (pending). Aguardando pagamento não é plantão aguardando
+    // (cuidador nem vê) e no_caregiver já passou do turno (estorno/crédito);
+    // os dois continuam visíveis na aba Pedidos, nos filtros próprios.
+    orders:{ waiting:shifts.filter(o=>o.status==='pending'&&!o.caregiverId&&shiftEndsAt(o)>now).length,
       active:shifts.filter(o=>['accepted','arrived','in_progress'].includes(o.status)).length,
       completedToday:shifts.filter(o=>o.status==='completed'&&(o.completedAt||0)>=dayStart).length,
       deliveriesWaiting:deliveries.filter(o=>['paid_waiting_pharmacy','waiting_courier'].includes(o.status)).length,
@@ -1940,7 +1959,7 @@ function seedData() {
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
     managerLeadsDeleted: [],
-    visitCounter: { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {} }, // contador real de visitas (Bruno 2026-12-22), sem numero inventado
+    visitCounter: { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {}, byRolePage: {}, rolePageStartedAt: null }, // contador real de visitas (Bruno 2026-12-22), sem numero inventado
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
   };
@@ -3976,7 +3995,7 @@ function bonusForOrder(date, shift, duration, addr) {
 // Desligado = preco normal da tabela. Familia ve o preco final antes de
 // pagar; cuidador recebe sua parte sobre o valor dinamico (+ bonus).
 function dynamicWaitingCount() {
-  return db.orders.filter(o => o.status === 'pending' && !o.caregiverId).length;
+  return db.orders.filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > now).length;
 }
 function easterSunday(year) {
   const a = year % 19, b = Math.floor(year / 100), c = year % 100;
@@ -5460,7 +5479,7 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits','/api/visits/role'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
@@ -5478,6 +5497,12 @@ async function handleApi(req, res, pathname, body) {
     await saveDb();
     const sum = visitSummary();
     return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt, counted: true });
+  }
+  if (method === 'POST' && pathname === '/api/visits/role') {
+    if (authRateLimited(req, 'visits-role', 240, 15 * 60000, true)) return sendJson(res, 200, { counted: false });
+    const ok = recordRolePageVisit(body && body.role);
+    if (ok) await saveDb();
+    return sendJson(res, 200, { counted: !!ok, byRolePage: visitSummary().byRolePage });
   }
   if (method === 'GET' && pathname === '/api/visits') {
     const sum = visitSummary();
@@ -9740,9 +9765,10 @@ async function handleApi(req, res, pathname, body) {
       const rank = x => x.activeOrder ? 0 : x.online ? 1 : 2;
       return rank(a) - rank(b) || String(a.name || '').localeCompare(String(b.name || ''));
     });
+    // Mesmo critério do Painel: aguardando de verdade = pago buscando
+    // profissional. Não pago/expirado/sem profissional ficam na aba Pedidos.
     const waitingOrders = db.orders
-      .filter(o => ['awaiting_payment','pending','no_caregiver'].includes(o.status)
-        || (o.status === 'expired_unpaid' && o.payment && o.payment.chargeId && !['refunded','credited'].includes(o.payment.status)))
+      .filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > now)
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(o => ({
         id: o.id, status: o.status, place: o.place, duration: o.duration,
