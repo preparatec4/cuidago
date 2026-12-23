@@ -5850,6 +5850,10 @@ function viewManagerDashboard(){
   const r=d.registrations||{}, o=d.orders||{}, at=d.attention||{}, m=d.money||{}, by=d.byRole||{};
   h+=`<p class="muted small">Atualizado ${ageText(d.generatedAt)} · todo cadastro novo vibra neste celular e fica registrado aqui.</p>`;
   if(!(d.push&&d.push.managerDevices))h+=`<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444"><b>⚠️ Notificação da Gestora ainda não ativada neste celular.</b><br>Toque em Permitir quando o celular pedir. Sem isso, o cadastro aparece no Painel, mas pode não vibrar com o app fechado.</div>`;
+  const rent=d.rentals||{}; const rentBy=by.rental||{};
+  /* Locacoes no Painel (Bruno 2026-12-23): so o numero de locadores se
+     cadastrando, igual aos outros contadores. Itens, precos, aprovacoes e
+     pedidos aparecem so dentro da aba Locacoes, ao tocar. */
   h+=`<div class="monitor-stats">
     <div><b>${r.today||0}</b><span>cadastros hoje</span></div>
     <div><b>${r.week||0}</b><span>cadastros 7 dias</span></div>
@@ -5857,19 +5861,8 @@ function viewManagerDashboard(){
     <div onclick="A.managerOrdersTab('all','aguardando')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.waiting||0}</b><span>plantões aguardando · toque para ver</span></div>
     <div onclick="A.managerOrdersTab('all','all')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.active||0}</b><span>plantões ativos · toque para ver</span></div>
     <div class="${at.openSos?'danger':''}" onclick="A.goTab('monitoring')" style="cursor:pointer" title="Toque para ver no monitoramento"><b>${at.openSos||0}</b><span>SOS abertos · toque para ver</span></div>
+    <div class="${rent.pending?'warn':''}" onclick="A.goTab('rentals')" style="cursor:pointer" title="Toque para abrir Locações"><b>${rent.owners!=null?rent.owners:(rentBy.total||0)}</b><span>🛏️ locadores de cama cadastrados · toque para ver</span></div>
   </div>`;
-  const rent=d.rentals||{}; const rentBy=by.rental||{};
-  h+=`<div class="card" style="border:3px solid #ea580c"><h3 style="margin-top:0">🛏️ Locações — camas hospitalares e insumos</h3>
-    <div class="monitor-stats">
-      <div onclick="A.goTab('rentals')" style="cursor:pointer"><b>${rent.owners!=null?rent.owners:(rentBy.total||0)}</b><span>locadores cadastrados · toque para gerir</span></div>
-      <div class="${rent.pending?'warn':''}" onclick="A.goTab('rentals')" style="cursor:pointer"><b>${rent.pending!=null?rent.pending:(rentBy.pending||0)}</b><span>aguardando sua aprovação</span></div>
-      <div><b>${rent.approved||0}</b><span>locadores aprovados</span></div>
-      <div><b>${rentBy.today||0}</b><span>cadastraram hoje</span></div>
-      <div><b>${rent.items||0}</b><span>itens para alugar</span></div>
-      <div><b>${rent.ordersActive||0}</b><span>locações em andamento</span></div>
-    </div>
-    <button class="btn btn-green" onclick="A.goTab('rentals')">🛏️ Abrir Locações — aprovar locador, ver itens e pedidos</button>
-    <p class="small muted">Cama hospitalar, cadeira de rodas e cadeira de banho: o locador põe o preço dele, o app joga sua taxa por cima (editável em Locações e em Preços), a família paga primeiro e o locador entrega, monta e retira.</p></div>`;
   const vis=d.visits||{};
   /* Origem das visitas (Bruno 2026-12-23): cada canal com numero proprio,
      mesmo zerado, mantendo o link compartilhado e detalhando o que veio
