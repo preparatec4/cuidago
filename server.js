@@ -2674,6 +2674,10 @@ function normalizeDb(parsed) {
     out.megaAulao.registrations = out.megaAulao.registrations.filter(r => !(r && r.id === 'mega_413_c796fda8' && r.name === 'TESTE MUSE APAGAR'));
     out.megaAulao.testCleanup2_20261223 = true;
   }
+  if (out.megaAulao.testCleanup3_20261223 !== true) {
+    out.megaAulao.registrations = out.megaAulao.registrations.filter(r => !(r && r.id === 'mega_414_c61f91b7' && r.name === 'TESTE MUSE APAGAR'));
+    out.megaAulao.testCleanup3_20261223 = true;
+  }
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
