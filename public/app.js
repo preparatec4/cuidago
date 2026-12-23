@@ -5241,7 +5241,7 @@ function viewOrderDetail(){
     ${o.caregiverName ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'}</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId ? `<div class="kv"><span>Pedido direto</span><b>⭐ ${esc(o.preferredCaregiverName||'favorito')}</b></div>` : ''}
     ${o.caregiverSexPreference&&o.caregiverSexPreference!=='any' ? `<div class="kv"><span>Preferência</span><b>${o.caregiverSexPreference==='female'?'👩 Cuidadora mulher':'👨 Cuidador homem'}${o.sexPreferenceStatus==='waiting'?' · chamando primeiro':o.sexPreferenceStatus==='released'?' · aberto também para o outro sexo':''}</b></div>` : ''}
-    ${o.split && !isFamily ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'} recebe (${A.settings?A.settings.caregiverPct:78}%)</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${100-(A.settings?A.settings.caregiverPct:78)}%)</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.split && !isFamily ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'} recebe (${o.rateSnapshot&&o.rateSnapshot.receiverPct!=null?o.rateSnapshot.receiverPct:(A.settings?A.settings.caregiverPct:78)}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${o.rateSnapshot&&o.rateSnapshot.housePct!=null?o.rateSnapshot.housePct:100-(A.settings?A.settings.caregiverPct:78)}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
   if (isFamily && active) {
@@ -6318,6 +6318,7 @@ function viewManagerPrices(){
   <p class="small muted">Cliente vê o preço do tamanho da casa antes de pagar. Divisão igual ao plantão: ${s.caregiverPct}% faxineiro(a) / ${100-s.caregiverPct}% Prepara Téc.</p></div>
   <div class="card"><h3>Repartição e Prime</h3>
   <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
+  <p class="small muted">Hoje: cuidador(a)/faxineiro(a) <b>${s.caregiverPct}%</b> · <b>sua comissão ${100-s.caregiverPct}%</b>. Para sua comissão virar <b>30%</b>, coloque <b>70</b> neste campo; para <b>40%</b>, coloque <b>60</b>. A mudança vale só para pedidos novos — cada pedido guarda a taxa da época e o relatório fiscal mostra pedido a pedido.</p>
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
   <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}">
   <label>Taxa de atendimento — cliente cancela antes do cuidador chegar (% do plantão)</label><input name="cancelFeePct" type="number" min="0" max="90" value="${s.cancelFeePct!=null?s.cancelFeePct:20}">
@@ -6746,7 +6747,13 @@ A.downloadFiscalCsv = async function(){
 A.printFiscal = function(){
   const f = A.manager.fiscal; if (!f) return;
   const t = f.totals;
-  const rowsHtml = (f.rows||[]).map(r => '<tr><td>' + dt(r.at) + '</td><td>' + esc(r.categoryLabel) + '<br><small>' + esc(r.whatLabel||'') + '</small></td><td>' + esc(r.clientName||'') + '</td><td>' + esc(r.professionalName||'—') + '</td><td style="text-align:right">' + BRL(r.total) + '</td><td style="text-align:right">' + BRL(r.professionalPart) + '</td><td style="text-align:right">' + BRL(r.housePart) + '</td><td style="text-align:right">' + (r.fee==null ? 'não registrado' : BRL(r.fee)) + '</td></tr>').join('');
+  const pctTxt = v => v==null ? 'ver taxa' : String(Math.round(v*100)/100).replace('.',',') + '%';
+  const rowsHtml = (f.rows||[]).map(r => '<tr><td>' + dt(r.at) + '</td><td>' + esc(r.categoryLabel) + '<br><small>' + esc(r.whatLabel||'') + '</small></td><td>' + esc(r.clientName||'') + '</td><td>' + esc(r.professionalName||'—') + '</td><td style="text-align:right">' + BRL(r.total) + '</td><td style="text-align:right">' + BRL(r.professionalPart) + '</td><td style="text-align:right">' + BRL(r.housePart) + '</td><td style="text-align:right">' + pctTxt(r.housePctApplied) + '<br><small>' + esc(r.rateLabel||'') + '</small></td><td style="text-align:right">' + (r.fee==null ? 'não registrado' : BRL(r.fee)) + '</td></tr>').join('');
+  const byRateHtml = (f.byRate||[]).length > 1
+    ? '<h2>Resumo por taxa aplicada no mês</h2><p><small>A taxa mudou neste mês: cada linha é uma taxa da época, com os pedidos dela. Pedido antigo não é recalculado com taxa nova.</small></p><table><tr><th>Tipo</th><th>Taxa aplicada</th><th>% da casa</th><th>Pedidos</th><th>Valor dos pedidos</th><th>Valor do profissional</th><th>Comissão da casa</th></tr>'
+      + f.byRate.map(c => '<tr><td>' + esc(c.categoryLabel) + '</td><td>' + esc(c.rateLabel) + '<br><small>' + dt(c.firstAt) + ' a ' + dt(c.lastAt) + '</small></td><td style="text-align:right">' + pctTxt(c.housePctApplied) + '</td><td style="text-align:right">' + c.count + '</td><td style="text-align:right">' + BRL(c.gross) + '</td><td style="text-align:right">' + BRL(c.repasse) + '</td><td style="text-align:right">' + BRL(c.commission) + '</td></tr>').join('')
+      + '</table>'
+    : '';
   const w = window.open('', '_blank');
   if (!w) { A.err = 'O navegador bloqueou a janela de impressão. Baixe o CSV ou libere pop-ups para imprimir.'; render(); return; }
   w.document.write('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório fiscal CuidaGo ' + esc(f.month) + '</title>'
@@ -6759,8 +6766,9 @@ A.printFiscal = function(){
     + '<div class="kv"><span>Taxas Asaas registradas (' + t.feesUnknownCount + ' pedido(s) sem taxa registrada)</span><b>' + BRL(t.feesKnown) + '</b></div>'
     + '<div class="kv"><span>Comissão após taxas registradas</span><b>' + BRL(t.commissionNetAfterKnownFees) + '</b></div>'
     + '<div class="kv"><span>Estornos/créditos do mês</span><b>' + BRL(t.refundTotal) + '</b></div>'
-    + '<h2>Detalhe por pedido pago</h2><table><tr><th>Pagamento</th><th>Tipo</th><th>Cliente</th><th>Recebedor</th><th>Bruto</th><th>Repasse</th><th>Comissão</th><th>Taxa Asaas</th></tr>'
-    + (rowsHtml || '<tr><td colspan="8">Nenhum pedido pago neste mês.</td></tr>') + '</table>'
+    + byRateHtml
+    + '<h2>Detalhe por pedido pago</h2><table><tr><th>Pagamento</th><th>Tipo</th><th>Cliente</th><th>Recebedor</th><th>Valor do pedido</th><th>Valor do profissional</th><th>Comissão da casa</th><th>% da casa neste pedido</th><th>Taxa Asaas</th></tr>'
+    + (rowsHtml || '<tr><td colspan="9">Nenhum pedido pago neste mês.</td></tr>') + '</table>'
     + '<h2>Observações</h2>' + (f.notes||[]).map(n => '<p><small>' + esc(n) + '</small></p>').join('')
     + '<script>window.onload=function(){window.print()}<\/script></body></html>');
   w.document.close();
@@ -6769,6 +6777,7 @@ function fiscalReportHtml(){
   const f = A.manager.fiscal;
   const monthLabel = m => { const p = String(m||'').split('-'); const names = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
     return p.length === 2 ? (names[Number(p[1])-1] || p[1]) + '/' + p[0] : m; };
+  const pctTxt = v => v==null ? 'ver taxa aplicada' : String(Math.round(v*100)/100).replace('.',',') + '%';
   if (!f) return `<div class="card" style="border:2px solid #7c3aed"><h3 style="margin-top:0">🧾 Relatório fiscal (contador / MEI / imposto)</h3><p class="small muted">Carregando o relatório do mês…</p></div>`;
   const t = f.totals;
   return `<div class="card" style="border:2px solid #7c3aed">
@@ -6784,12 +6793,14 @@ function fiscalReportHtml(){
   <div class="kv"><span>↩️ Estornos/créditos registrados no mês (${t.refundCount})</span><b>${BRL(t.refundTotal)}</b></div>
   ${Math.abs(t.unclassified) >= 0.01 ? `<div class="kv"><span>❔ Diferença não classificada (bruto − repasse − comissão; ex.: entrega da lojinha)</span><b>${BRL(t.unclassified)}</b></div>` : ''}
   ${(f.byCategory||[]).length ? `<h4 style="margin:12px 0 4px">Por tipo de serviço</h4>` + f.byCategory.map(c =>
-    `<div class="kv"><span>${esc(c.label)} · ${c.count} pago(s)</span><span>bruto <b>${BRL(c.gross)}</b> · repasse <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : '<p class="small muted">Nenhum pedido pago neste mês — relatório zerado, sem número inventado.</p>'}
+    `<div class="kv"><span>${esc(c.label)} · ${c.count} pago(s)<br><span class="small muted">taxa(s) do mês: ${esc((c.ratesApplied||[]).map(x => x.rateLabel + ' (' + x.count + ')').join(' | ') || '—')}</span></span><span>valor dos pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : '<p class="small muted">Nenhum pedido pago neste mês — relatório zerado, sem número inventado.</p>'}
+  ${(f.byRate||[]).length > 1 ? `<h4 style="margin:12px 0 4px">Resumo por taxa aplicada no mês</h4><p class="small muted">A taxa mudou neste mês: cada linha é a taxa da época, com os pedidos dela. Pedido antigo não é recalculado com a taxa nova.</p>` + f.byRate.map(c =>
+    `<div class="kv"><span>${esc(c.categoryLabel)} · <b>${esc(c.rateLabel)}</b> · ${c.count} pedido(s)<br><span class="small muted">${dt(c.firstAt)} a ${dt(c.lastAt)}</span></span><span>pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b> (${pctTxt(c.housePctApplied)})</span></div>`).join('') : ''}
   ${(f.byReceiver||[]).length ? `<h4 style="margin:12px 0 4px">Por recebedor</h4>` + f.byReceiver.slice(0,30).map(c =>
     `<div class="kv"><span>${esc(c.name)}${c.label ? ' · ' + esc(c.label) : ''} · ${c.count} pedido(s)</span><span>repasse <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : ''}
   ${(f.rows||[]).length ? `<h4 style="margin:12px 0 4px">Detalhe por pedido pago</h4>` + f.rows.slice(0,100).map(r =>
     `<div class="card" style="margin:6px 0"><div class="kv"><span>${esc(r.categoryLabel)} · ${esc(r.whatLabel||'')}<br><span class="small muted">${dt(r.at)} · ${esc(r.clientName||'cliente')}${r.professionalName ? ' → ' + esc(r.professionalName) : ''}${r.method ? ' · ' + esc(r.method) : ''}${r.chargeId ? ' · cobrança ' + esc(r.chargeId) : ''}</span></span><b>${BRL(r.total)}</b></div>
-    <div class="small muted">Repasse: ${BRL(r.professionalPart)} · <b>Sua comissão: ${BRL(r.housePart)}</b> · Taxa Asaas: ${r.fee==null ? 'não registrado' : BRL(r.fee)}</div></div>`).join('') : ''}
+    <div class="small muted">Valor do pedido: <b>${BRL(r.total)}</b> · Valor do profissional: <b>${BRL(r.professionalPart)}</b> · <b>Sua comissão: ${BRL(r.housePart)} (${pctTxt(r.housePctApplied)} neste pedido)</b><br>Taxa aplicada: ${esc(r.rateLabel||'—')} · Taxa Asaas: ${r.fee==null ? 'não registrado' : BRL(r.fee)}</div></div>`).join('') : ''}
   ${(f.refunds||[]).length ? `<h4 style="margin:12px 0 4px">Estornos e créditos do mês</h4>` + f.refunds.map(r =>
     `<div class="kv"><span>${esc(r.categoryLabel||'')} · ${esc(r.kind)} · ${dt(r.at)} · ${esc(r.clientName||'')}</span><b>- ${BRL(r.amount)}</b></div>`).join('') : ''}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">

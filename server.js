@@ -339,6 +339,63 @@ function managerAllOrdersData() {
   }
   return { generatedAt: Date.now(), counts, orders: out.slice(0, 300) };
 }
+// Snapshot da taxa por pedido (Bruno 2026-12-23): mudar a comissao na
+// Gestora (ex.: 20% -> 30% -> 40%) vale so para pedidos NOVOS. Cada pedido
+// guarda percentual, base, comissao da casa e repasse do momento em que
+// nasceu; o relatorio fiscal le esse snapshot e nunca recalcula o passado
+// com a taxa nova. Pedido antigo sem snapshot: valores guardados valem e o
+// percentual mostrado e o efetivo derivado deles, marcado como tal.
+function pctLabel(v) {
+  return v == null || !isFinite(Number(v)) ? '—' : String(round2(Number(v))).replace('.', ',') + '%';
+}
+function makeRateSnapshot(input) {
+  const src = input || {};
+  const components = (src.components || []).filter(Boolean).map(c => ({
+    label: String(c.label || 'serviço'),
+    pct: c.pct == null ? null : round2(Number(c.pct)),
+    baseAmount: round2(c.baseAmount || 0),
+    commissionAmount: round2(c.commissionAmount || 0),
+    receiverAmount: round2(c.receiverAmount || 0),
+  }));
+  const sumC = k => round2(components.reduce((a, c) => a + (c[k] || 0), 0));
+  return {
+    capturedAt: Date.now(),
+    housePct: src.housePct != null ? round2(Number(src.housePct))
+      : components.length === 1 ? components[0].pct : null,
+    receiverPct: src.receiverPct != null ? round2(Number(src.receiverPct)) : null,
+    baseAmount: src.baseAmount != null ? round2(src.baseAmount) : sumC('baseAmount'),
+    commissionAmount: src.commissionAmount != null ? round2(src.commissionAmount) : sumC('commissionAmount'),
+    receiverAmount: src.receiverAmount != null ? round2(src.receiverAmount) : sumC('receiverAmount'),
+    components,
+    note: src.note || null,
+  };
+}
+function refreshRateSnapshot(order) {
+  const snap = order && order.rateSnapshot;
+  if (!snap) return;
+  const comps = snap.components || [];
+  snap.baseAmount = round2(comps.reduce((a, c) => a + (c.baseAmount || 0), 0));
+  snap.commissionAmount = round2(comps.reduce((a, c) => a + (c.commissionAmount || 0), 0));
+  snap.receiverAmount = round2(comps.reduce((a, c) => a + (c.receiverAmount || 0), 0));
+  snap.housePct = comps.length === 1 ? comps[0].pct : null;
+  snap.updatedAt = Date.now();
+}
+// Troca/remove componentes do snapshot quando o pedido muda de verdade
+// (ex.: moto -> carro com a taxa do carro, retirada no local sem corrida).
+// Nao e recalc do passado: e o proprio pedido mudando antes de concluir.
+function replaceRateComponents(order, removeFn, component) {
+  if (!order) return;
+  if (!order.rateSnapshot) order.rateSnapshot = makeRateSnapshot({ components: [] });
+  order.rateSnapshot.components = (order.rateSnapshot.components || []).filter(c => !removeFn(c));
+  if (component) order.rateSnapshot.components.push({
+    label: String(component.label || 'serviço'),
+    pct: component.pct == null ? null : round2(Number(component.pct)),
+    baseAmount: round2(component.baseAmount || 0),
+    commissionAmount: round2(component.commissionAmount || 0),
+    receiverAmount: round2(component.receiverAmount || 0),
+  });
+  refreshRateSnapshot(order);
+}
 // Extrato da Gestora (Bruno 2026-12-22): tudo que entrou por serviço,
 // parte do profissional x parte da Prepara Téc, estornos/créditos, saques
 // e saldos. Só valores reais registrados — sem recebimento, zero/vazio.
@@ -361,6 +418,28 @@ function managerStatementData() {
     chargeId: (o.payment && o.payment.chargeId) || null,
     paymentAmount: o.payment && o.payment.amount != null ? round2(o.payment.amount) : null,
     provider: (o.payment && o.payment.provider) || null });
+  // Taxa aplicada NAQUELE pedido (Bruno 2026-12-23): snapshot guardado no
+  // pedido; pedido antigo sem snapshot mostra a taxa efetiva derivada dos
+  // valores guardados, marcada — nunca a taxa atual da Gestora.
+  const rateFields = (o, total, housePart, legacy) => {
+    const snap = o && o.rateSnapshot && Array.isArray(o.rateSnapshot.components)
+      && o.rateSnapshot.components.length ? o.rateSnapshot : null;
+    const effective = total > 0 ? round2(housePart / total * 100) : null;
+    if (snap) {
+      const label = snap.components.map(c => c.label + ' ' + pctLabel(c.pct) + ' casa').join(' + ')
+        + (snap.note ? ' (' + snap.note + ')' : '');
+      return { rateSnapshot: snap, rateLabel: label,
+        housePctApplied: snap.housePct != null ? snap.housePct : effective,
+        rateSource: 'snapshot do pedido' };
+    }
+    if (legacy && legacy.label) return { rateSnapshot: null, rateLabel: legacy.label,
+      housePctApplied: legacy.pct != null ? legacy.pct : effective,
+      rateSource: legacy.source || 'guardado no pedido' };
+    return { rateSnapshot: null,
+      rateLabel: effective == null ? 'taxa não guardada (pedido antigo)'
+        : 'efetiva ' + pctLabel(effective) + ' casa (pedido antigo: % configurado não guardado, valores guardados)',
+      housePctApplied: effective, rateSource: 'efetiva dos valores guardados' };
+  };
   const rows = [];
   for (const o of (db.orders || [])) {
     if (!isPaid(o)) continue;
@@ -373,7 +452,9 @@ function managerStatementData() {
       clientName: nameOf(o.familyId), professionalName: nameOf(o.caregiverId),
       professionalLabel: cleaning ? 'Faxineiro(a)' : 'Cuidador(a)',
       total: round2(o.total || 0), professionalPart: round2((o.split && o.split.caregiver) || 0),
-      housePart: round2((o.split && o.split.manager) || 0), ...payFields(o),
+      housePart: round2((o.split && o.split.manager) || 0),
+      ...rateFields(o, round2(o.total || 0), round2((o.split && o.split.manager) || 0)),
+      ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.deliveryOrders || [])) {
@@ -395,7 +476,15 @@ function managerStatementData() {
       professionalLabel: loja ? 'Loja + entrega' : (car ? 'Motorista' : 'Motoqueiro'),
       total: round2(o.total || 0),
       professionalPart: round2((o.courierAmount || 0) + (o.pharmacyAmount || 0)),
-      housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)), ...payFields(o),
+      housePart: round2((o.commissionAmount || 0) + (o.platformAmount || 0)),
+      ...rateFields(o, round2(o.total || 0),
+        round2((o.commissionAmount || 0) + (o.platformAmount || 0)),
+        loja && o.commissionPct != null ? {
+          label: 'loja ' + pctLabel(o.commissionPct) + ' casa (guardado no pedido)'
+            + (((o.platformAmount || 0) > 0 || (o.courierAmount || 0) > 0)
+              ? ' + corrida % não guardado (pedido antigo)' : ''),
+          pct: null } : null),
+      ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.shopOrders || [])) {
@@ -406,7 +495,11 @@ function managerStatementData() {
       itemsText: shopItems || null,
       clientName: nameOf(o.userId), professionalName: null, professionalLabel: 'Entrega',
       total: round2(o.total || 0), professionalPart: 0,
-      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))), ...payFields(o),
+      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))),
+      ...rateFields(o, round2(o.total || 0),
+        round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))),
+        { label: 'lojinha: receita própria da casa (sem comissão de terceiro)', pct: null }),
+      ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   for (const o of (db.rentalOrders || [])) {
@@ -417,7 +510,12 @@ function managerStatementData() {
       clientName: nameOf(o.familyId), professionalName: nameOf(o.ownerId),
       professionalLabel: 'Locador',
       total: round2(o.total || 0), professionalPart: round2(o.rentalAmount || 0),
-      housePart: round2(o.platformAmount || 0), ...payFields(o),
+      housePart: round2(o.platformAmount || 0),
+      ...rateFields(o, round2(o.total || 0), round2(o.platformAmount || 0),
+        o.commissionPct != null ? {
+          label: 'locação ' + pctLabel(o.commissionPct) + ' casa (guardado no pedido)',
+          pct: round2(o.commissionPct) } : null),
+      ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
   // Prime pago (receita 100% da casa) e gorjetas pagas (100% do cuidador).
@@ -429,6 +527,8 @@ function managerStatementData() {
       categoryLabel: '⭐ Prime', whatLabel: 'Assinatura Prime (30 dias)',
       clientName: u.name || null, professionalName: null, professionalLabel: 'Prepara Téc/CuidaGo',
       total: round2(p.amount || 0), professionalPart: 0, housePart: round2(p.amount || 0),
+      rateSnapshot: null, rateLabel: 'Prime 100% casa', housePctApplied: 100,
+      rateSource: 'receita própria',
       ...payFields({ payment: p }), method: u.prime.method || p.method || null, status: 'completed' });
   }
   for (const t of (db.tips || [])) {
@@ -438,6 +538,8 @@ function managerStatementData() {
       clientName: nameOf(t.familyId), professionalName: nameOf(t.caregiverId),
       professionalLabel: 'Cuidador(a)',
       total: round2(t.amount || 0), professionalPart: round2(t.amount || 0), housePart: 0,
+      rateSnapshot: null, rateLabel: 'gorjeta 0% casa (100% do cuidador)',
+      housePctApplied: 0, rateSource: 'regra da gorjeta',
       fee: null, feeLabel: 'não registrado', chargeId: t.chargeId || null,
       paymentAmount: t.chargeAmount != null ? round2(t.chargeAmount) : null,
       provider: t.provider || null, method: t.method || null, status: 'completed' });
@@ -639,11 +741,31 @@ function managerFiscalReport(monthRaw) {
   const feesUnknownCount = rows.filter(r => r.fee == null).length;
   const refundTotal = sum(refunds, r => r.amount);
   const byCategory = {};
+  // Resumo agrupado por taxa aplicada (Bruno 2026-12-23): se no mesmo mes
+  // a taxa mudou (ex.: 20% ate dia X, 30% depois), cada taxa aparece com
+  // quantos pedidos, bruto, repasse e comissao — dia a dia fica no detalhe.
+  const byRate = {};
   for (const r of rows) {
-    const c = byCategory[r.category] || (byCategory[r.category] = { category: r.category, label: r.categoryLabel, count: 0, gross: 0, repasse: 0, commission: 0, feesKnown: 0, feesUnknownCount: 0 });
+    const c = byCategory[r.category] || (byCategory[r.category] = { category: r.category, label: r.categoryLabel, count: 0, gross: 0, repasse: 0, commission: 0, feesKnown: 0, feesUnknownCount: 0, _rates: {} });
     c.count++; c.gross = round2(c.gross + r.total); c.repasse = round2(c.repasse + r.professionalPart);
     c.commission = round2(c.commission + r.housePart);
     if (r.fee != null) c.feesKnown = round2(c.feesKnown + r.fee); else c.feesUnknownCount++;
+    const rateLabel = r.rateLabel || 'taxa não guardada';
+    const cr = c._rates[rateLabel] || (c._rates[rateLabel] = { rateLabel, housePctApplied: r.housePctApplied != null ? r.housePctApplied : null, count: 0, gross: 0, repasse: 0, commission: 0 });
+    cr.count++; cr.gross = round2(cr.gross + r.total);
+    cr.repasse = round2(cr.repasse + r.professionalPart);
+    cr.commission = round2(cr.commission + r.housePart);
+    const rk = r.category + '|' + rateLabel;
+    const br = byRate[rk] || (byRate[rk] = { category: r.category, categoryLabel: r.categoryLabel, rateLabel, housePctApplied: r.housePctApplied != null ? r.housePctApplied : null, count: 0, gross: 0, repasse: 0, commission: 0, firstAt: r.at, lastAt: r.at });
+    br.count++; br.gross = round2(br.gross + r.total);
+    br.repasse = round2(br.repasse + r.professionalPart);
+    br.commission = round2(br.commission + r.housePart);
+    if (r.at < br.firstAt) br.firstAt = r.at;
+    if (r.at > br.lastAt) br.lastAt = r.at;
+  }
+  for (const c of Object.values(byCategory)) {
+    c.ratesApplied = Object.values(c._rates).sort((a, b) => b.gross - a.gross);
+    delete c._rates;
   }
   const byReceiver = {};
   for (const r of rows) {
@@ -668,11 +790,13 @@ function managerFiscalReport(monthRaw) {
       unclassified: round2(gross - repasse - commissionGross),
     },
     byCategory: Object.values(byCategory).sort((a, b) => b.gross - a.gross),
+    byRate: Object.values(byRate).sort((a, b) => a.firstAt - b.firstAt || b.gross - a.gross),
     byReceiver: Object.values(byReceiver).sort((a, b) => (b.repasse + b.commission) - (a.repasse + a.commission)),
     rows, refunds,
     notes: [
       'Valor bruto = tudo que o cliente pagou e passou pelo Asaas. Não é faturamento da Prepara Téc/CuidaGo.',
       'Repasse = parte do profissional/locador/lojista (dinheiro de terceiro). Comissão bruta = parte da casa antes das taxas do Asaas.',
+      'Cada pedido mostra valor do pedido, valor do profissional, comissão da casa e a porcentagem da casa NAQUELE pedido (snapshot guardado quando o pedido nasceu). Mudar a taxa na Gestora vale só para pedidos novos: pedido antigo nunca é recalculado com a taxa nova. Pedido antigo sem snapshot mostra a taxa efetiva derivada dos valores guardados, marcada como tal.',
       'Taxa Asaas só aparece quando registrada de verdade (antecipação registrada ou valor × líquido oficial do Asaas). Sem registro: "não registrado" — confira no extrato do Asaas, aqui não se estima.',
       'Estornos/créditos do mês são listados à parte; um estorno pode se referir a pagamento de mês anterior. Confira com o contador antes de fechar o mês.',
       'Prime guarda só a cobrança mais recente de cada pessoa; renovações antigas podem não aparecer aqui.',
@@ -700,9 +824,18 @@ function fiscalReportCsv(rep) {
     L.push('Diferença não classificada (bruto − repasse − comissão; ex.: taxa de entrega da lojinha);' + num(rep.totals.unclassified));
   L.push('');
   L.push('POR TIPO DE SERVIÇO');
-  L.push(['Tipo','Pedidos pagos','Bruto','Repasse','Comissão bruta','Taxas registradas','Sem taxa registrada'].join(';'));
+  L.push(['Tipo','Pedidos pagos','Valor dos pedidos (bruto)','Valor do profissional/locador/lojista (repasse)','Comissão da casa','Taxas aplicadas no mês','Taxas Asaas registradas','Sem taxa registrada'].join(';'));
   for (const c of rep.byCategory)
-    L.push([cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission), num(c.feesKnown), c.feesUnknownCount].join(';'));
+    L.push([cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission),
+      cell((c.ratesApplied || []).map(x => x.rateLabel + ' (' + x.count + ' pedido(s))').join(' | ')),
+      num(c.feesKnown), c.feesUnknownCount].join(';'));
+  L.push('');
+  L.push('RESUMO POR TAXA APLICADA (se a taxa mudou no mês, cada taxa aparece separada)');
+  L.push(['Tipo','Taxa aplicada naquele período','% da casa','Pedidos','Primeiro pedido','Último pedido','Valor dos pedidos','Valor do profissional','Comissão da casa'].join(';'));
+  for (const c of (rep.byRate || []))
+    L.push([cell(c.categoryLabel), cell(c.rateLabel),
+      c.housePctApplied == null ? 'ver taxa aplicada' : num(c.housePctApplied),
+      c.count, when(c.firstAt), when(c.lastAt), num(c.gross), num(c.repasse), num(c.commission)].join(';'));
   L.push('');
   L.push('POR RECEBEDOR');
   L.push(['Recebedor','Papel','Pedidos','Bruto','Repasse ao recebedor','Comissão da casa'].join(';'));
@@ -710,11 +843,13 @@ function fiscalReportCsv(rep) {
     L.push([cell(c.name), cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission)].join(';'));
   L.push('');
   L.push('DETALHE POR PEDIDO PAGO');
-  L.push(['Data/hora do pagamento','Pedido','Tipo','Descrição','Cliente','Recebedor','Método','Cobrança Asaas','Bruto pago','Repasse','Comissão bruta','Taxa Asaas','Status do pedido'].join(';'));
+  L.push(['Data/hora do pagamento','Pedido','Tipo','Descrição','Cliente','Recebedor','Método','Cobrança Asaas','Valor do pedido','Valor do profissional/locador/lojista','Comissão da casa','Porcentagem da casa neste pedido','Taxa aplicada neste pedido','Taxa Asaas','Status do pedido'].join(';'));
   for (const r of rep.rows)
     L.push([when(r.at), cell(r.id), cell(r.categoryLabel), cell(r.whatLabel || ''), cell(r.clientName || ''),
       cell(r.professionalName || ''), cell(r.method || ''), cell(r.chargeId || ''),
       num(r.total), num(r.professionalPart), num(r.housePart),
+      r.housePctApplied == null ? 'ver taxa aplicada' : num(r.housePctApplied),
+      cell(r.rateLabel || ''),
       r.fee == null ? 'não registrado' : num(r.fee), cell(r.status || '')].join(';'));
   L.push('');
   L.push('ESTORNOS E CRÉDITOS DO MÊS');
@@ -4096,7 +4231,9 @@ const MANAGER_CANCELLABLE = ['awaiting_payment','pending','no_caregiver','accept
 function managerCancelPreview(order, keepFee) {
   if (!MANAGER_CANCELLABLE.includes(order.status)) return null;
   const feePct = typeof db.settings.cancelFeePct === 'number' ? db.settings.cancelFeePct : 20;
-  const pct = db.settings.caregiverPct || 78;
+  // Taxa do pedido (snapshot), nao a atual: mudar a Gestora nao recalcula passado.
+  const pct = (order.rateSnapshot && order.rateSnapshot.receiverPct != null)
+    ? order.rateSnapshot.receiverPct : (db.settings.caregiverPct || 78);
   const total = round2(order.total || 0);
   const paid = !!(order.payment && order.payment.status === 'paid');
   let phase, kept = 0, refundable = 0, elapsedMin = null;
@@ -4213,7 +4350,7 @@ function orderView(order, viewer) {
     const canSeeMeds = viewer.role === 'manager' || order.familyId === viewer.id || o.readOnlyShare || order.caregiverId === viewer.id;
     o.medicationReminders = canSeeMeds ? meds : [];
     if (viewer.role === 'caregiver' && order.split) o.caregiverShare = order.split.caregiver;
-    if (viewer.role !== 'manager') { delete o.split; delete o.houseObligation; }
+    if (viewer.role !== 'manager') { delete o.split; delete o.houseObligation; delete o.rateSnapshot; }
     if (o.readOnlyShare && o.payment) o.payment = { status: o.payment.status, paidAt: o.payment.paidAt || null };
     if (viewer.role === 'family') { const cp = familyCancelPreview(order); if (cp && !o.readOnlyShare) o.cancelPreview = cp; } // família vê só o total, nunca a divisão
     if (viewer.role === 'caregiver' && order.status === 'pending' && order.caregiverId !== viewer.id) {
@@ -4556,6 +4693,12 @@ async function materializeRecurrencesInner(familyId) {
         elder: rec.elder || {}, baseTotal, dynamicPct: dynP.dynamicPct, dynamicAmount: dynP.dynamicAmount, dynamicApplied: dynP.dynamicApplied, listTotal, discountAmount: 0, bonusAmount: bonus.amount, bonusApplied: bonus.applied,
         total: listTotal, creditApplied, chargeAmount, refundableAmount: listTotal,
         split: { caregiver: caregiverPay, manager: round2(listTotal - caregiverPay) },
+        rateSnapshot: makeRateSnapshot({ housePct: round2(100 - pct), receiverPct: pct,
+          baseAmount: listTotal, commissionAmount: round2(listTotal - caregiverPay),
+          receiverAmount: caregiverPay,
+          components: [{ label: 'plantão', pct: round2(100 - pct), baseAmount: listTotal,
+            commissionAmount: round2(listTotal - caregiverPay), receiverAmount: caregiverPay }],
+          note: bonus.amount > 0 ? 'inclui bônus ao cuidador' : null }),
         houseObligation: round2(Math.max(0, caregiverPay - listTotal)),
         preferredCaregiverId: rec.preferredCaregiverId || null,
         preferredCaregiverName: rec.preferredCaregiverName || null,
@@ -4833,6 +4976,7 @@ const SHOP_STATUS_LABEL = {
 function shopOrderView(o, viewer) {
   if (!o) return null;
   const out = { ...o, statusLabel: SHOP_STATUS_LABEL[o.status] || o.status }; delete out._prevChargeIds; delete out.duplicateCredits;
+  if (!viewer || viewer.role !== 'manager') delete out.rateSnapshot;
   if (out.payment) { out.payment = { ...out.payment }; delete out.payment.invoiceUrl; }
   if (viewer && viewer.role === 'manager') {
     const buyer = findUserById(o.userId);
@@ -5005,7 +5149,15 @@ function markShopOrderPaid(order, via) {
         packageSize: order.packageSize || 'pequeno', weightKg: order.weightKg || 0,
         suggestedVehicle: order.suggestedVehicle || null,
         commissionPct: 0, commissionAmount: 0, pharmacyAmount: 0,
+        platformPct: order.deliveryVehicle === 'car' ? dcfg.carPlatformPct : dcfg.errandPlatformPct,
         courierAmount: round2(order.deliveryFee - platformAmount), platformAmount,
+        rateSnapshot: makeRateSnapshot({ baseAmount: order.deliveryFee,
+          commissionAmount: platformAmount,
+          receiverAmount: round2(order.deliveryFee - platformAmount),
+          components: [{ label: order.deliveryVehicle === 'car' ? 'corrida carro' : 'corrida moto',
+            pct: order.deliveryVehicle === 'car' ? dcfg.carPlatformPct : dcfg.errandPlatformPct,
+            baseAmount: order.deliveryFee, commissionAmount: platformAmount,
+            receiverAmount: round2(order.deliveryFee - platformAmount) }] }),
         pickupAddress: order.pickupGeo || { street: shopConfig().pickupAddress, number: '', neighborhood: '', city: 'Contagem', complement: '', lat: shopConfig().pickupLat, lng: shopConfig().pickupLng },
         dropoffAddress: order.address,
         description: 'Entrega da lojinha Prepara Téc: ' + order.items.map(i => i.quantity + 'x ' + i.name).join(', ') + '. Coletar na loja com foto.',
@@ -5282,14 +5434,14 @@ function deliveryOrderView(o, viewer) {
   } else if (viewer && ['family','caregiver'].includes(viewer.role)) {
     // Família vê total/produto/entrega, nunca a divisão interna.
     delete out.commissionPct; delete out.commissionAmount; delete out.pharmacyAmount;
-    delete out.courierAmount; delete out.platformAmount; delete out.productNetSubtotal;
+    delete out.courierAmount; delete out.platformAmount; delete out.platformPct; delete out.rateSnapshot; delete out.productNetSubtotal;
     for (const it of (out.items || [])) { delete it.unitNetPrice; delete it.lineNetTotal; }
     out.courierName = courier ? courier.name : null;
     out.courierPlate = courier ? plateFor(courier, o.vehicleType || 'moto') : '';
     out.courierPhoto = courier ? (courier.photo || null) : null;
   } else if (viewer && ['courier','driver'].includes(viewer.role)) {
     delete out.commissionPct; delete out.commissionAmount; delete out.pharmacyAmount;
-    delete out.platformAmount; delete out.productNetSubtotal;
+    delete out.platformAmount; delete out.platformPct; delete out.rateSnapshot; delete out.productNetSubtotal;
     for (const it of (out.items || [])) { delete it.unitNetPrice; delete it.lineNetTotal; }
     out.familyName = o.courierId === viewer.id && fam ? fam.name : null;
     if (o.courierId !== viewer.id) {
@@ -5301,7 +5453,7 @@ function deliveryOrderView(o, viewer) {
       delete out.pickupPhoto; delete out.deliveryPhoto;
     }
   } else if (viewer && viewer.role === 'pharmacy') {
-    delete out.courierAmount; delete out.platformAmount;
+    delete out.courierAmount; delete out.platformAmount; delete out.platformPct; delete out.rateSnapshot;
     out.familyName = fam ? fam.name : '';
     out.courierName = courier ? courier.name : null;
   }
@@ -5597,11 +5749,17 @@ function applyDeliveryExtra(order, extra) {
   if (extra.purpose === 'bonus') {
     order.bonusAmount = round2((order.bonusAmount || 0) + extra.amount);
     order.courierAmount = round2((order.courierAmount || 0) + extra.amount); // bônus 100% do motoqueiro
+    replaceRateComponents(order, c => c.label === 'bônus entrega',
+      { label: 'bônus entrega', pct: 0, baseAmount: order.bonusAmount,
+        commissionAmount: 0, receiverAmount: order.bonusAmount });
   } else if (extra.purpose === 'waiting_extension') {
     const cfg = deliveryConfig();
     const platform = round2(extra.amount * cfg.carPlatformPct / 100);
     order.platformAmount = round2((order.platformAmount || 0) + platform);
     order.courierAmount = round2((order.courierAmount || 0) + extra.amount - platform);
+    replaceRateComponents(order, c => false,
+      { label: 'espera extra', pct: cfg.carPlatformPct, baseAmount: extra.amount,
+        commissionAmount: platform, receiverAmount: round2(extra.amount - platform) });
     order.waitEstimatedMinutes = Math.min(order.waitCapMinutes || cfg.waitCapMinutes, (order.waitEstimatedMinutes || 0) + 60);
     order.waitSoonAlertAt = null; order.waitOverrunAlertAt = null;
     order.waitFee = round2((order.waitFee || 0) + extra.amount);
@@ -5612,7 +5770,11 @@ function applyDeliveryExtra(order, extra) {
     const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
     const platform = round2(baseFee * cfg.carPlatformPct / 100);
     order.platformAmount = platform;
+    order.platformPct = cfg.carPlatformPct;
     order.courierAmount = round2(baseFee - platform + (order.bonusAmount || 0));
+    replaceRateComponents(order, c => c.label.startsWith('corrida'),
+      { label: 'corrida carro', pct: cfg.carPlatformPct, baseAmount: baseFee,
+        commissionAmount: platform, receiverAmount: round2(baseFee - platform) });
   }
   if (extra.purpose === 'waiting_extension') return true;
   order.courierAcceptAlertAt = null;
@@ -5865,7 +6027,7 @@ function rentalOrderView(o, viewer) {
     out.ownerPhone = owner ? (owner.phone || '') : '';
   } else if (viewer && viewer.id === o.familyId) {
     // Família vê só o total; contato do locador só depois do pagamento.
-    delete out.rentalAmount; delete out.platformAmount; delete out.commissionPct;
+    delete out.rentalAmount; delete out.platformAmount; delete out.commissionPct; delete out.rateSnapshot;
     if (out.item) { out.item = { ...out.item }; delete out.item.netPrice; }
     out.ownerName = owner ? (owner.rentalName || owner.name) : '';
     out.ownerPhoto = paid && owner ? (owner.photo || null) : null;
@@ -5874,7 +6036,7 @@ function rentalOrderView(o, viewer) {
   } else if (viewer && viewer.id === o.ownerId) {
     // Locador vê o líquido dele e, só com pagamento confirmado (a rota já
     // barra pedido não pago), nome/telefone/endereço da família.
-    delete out.platformAmount; delete out.commissionPct;
+    delete out.platformAmount; delete out.commissionPct; delete out.rateSnapshot;
     out.familyName = paid && fam ? fam.name : null;
     out.familyPhone = paid && fam ? (fam.phone || '') : null;
     out.familyPhoto = paid && fam ? (fam.photo || null) : null;
@@ -8562,6 +8724,11 @@ async function handleApi(req, res, pathname, body) {
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
       total, creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
+      rateSnapshot: makeRateSnapshot({ housePct: null, baseAmount: subtotal,
+        commissionAmount: subtotal, receiverAmount: 0,
+        components: [{ label: 'lojinha (receita própria)', pct: 100, baseAmount: subtotal,
+          commissionAmount: subtotal, receiverAmount: 0 }],
+        note: deliveryFee > 0 ? 'entrega cobrada à parte' : null }),
       fulfillment, address, pickupAddress: fulfillment === 'pickup' ? cfg.pickupAddress : null,
       note: String(b.note || '').slice(0, 500), paymentMethod,
       status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
@@ -8990,7 +9157,7 @@ async function handleApi(req, res, pathname, body) {
     // 2026-12-16). So a entrega CuidaGo cobra a corrida pela distancia.
     const deliveryFee = kind === 'pharmacy' && fulfillment === 'pharmacy_own' ? 0
       : elderlyRound ? round2(oneWayFee * 2 + waitQuote.fee) : oneWayFee;
-    let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0;
+    let commissionPct = 0, commissionAmount = 0, pharmacyAmount = 0, courierAmount = 0, platformAmount = 0, platformPct = null;
     if (kind === 'pharmacy') {
       commissionPct = cfg.storeCommissionPct; // comissao unica do produto
       // Comissao embutida no preco bruto: a loja recebe o liquido integral.
@@ -9002,11 +9169,13 @@ async function handleApi(req, res, pathname, body) {
         // e 80% motoboy/motorista, editavel na Gestora. A comissao do
         // produto da farmacia continua separada, acima.
         const ridePct = fulfillment === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct;
+        platformPct = ridePct;
         platformAmount = round2(deliveryFee * ridePct / 100);
         courierAmount = round2(deliveryFee - platformAmount);
       }
     } else {
-      platformAmount = round2(deliveryFee * (vehicleType === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct) / 100);
+      platformPct = vehicleType === 'car' ? cfg.carPlatformPct : cfg.errandPlatformPct;
+      platformAmount = round2(deliveryFee * platformPct / 100);
       courierAmount = round2(deliveryFee - platformAmount);
     }
     let scheduledAtMs = null;
@@ -9052,7 +9221,18 @@ async function handleApi(req, res, pathname, body) {
       creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false, fulfillment,
       packageSize: suggestion.packageSize, weightKg: suggestion.totalWeightKg,
       suggestedVehicle: suggestion.suggestedVehicle, suggestionReason: suggestion.suggestionReason,
-      commissionPct, commissionAmount, pharmacyAmount, courierAmount, platformAmount,
+      commissionPct, platformPct, commissionAmount, pharmacyAmount, courierAmount, platformAmount,
+      rateSnapshot: makeRateSnapshot({ baseAmount: total,
+        commissionAmount: round2(commissionAmount + platformAmount),
+        receiverAmount: round2(pharmacyAmount + courierAmount),
+        components: [
+          kind === 'pharmacy' ? { label: 'loja', pct: commissionPct,
+            baseAmount: productSubtotal, commissionAmount, receiverAmount: pharmacyAmount } : null,
+          platformPct != null && deliveryFee > 0 ? {
+            label: (kind === 'pharmacy' ? fulfillment : vehicleType) === 'car' ? 'corrida carro' : 'corrida moto',
+            pct: platformPct, baseAmount: deliveryFee,
+            commissionAmount: platformAmount, receiverAmount: courierAmount } : null,
+        ] }),
       pickupAddress, dropoffAddress, description, note: String(b.note || '').slice(0, 500),
       paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 30 * 60000,
       payment: null, paymentError: null, pixUnavailable: false, stockDecremented: false,
@@ -9364,7 +9544,11 @@ async function handleApi(req, res, pathname, body) {
           const baseFee = Math.max(0, order.deliveryFee - (order.bonusAmount || 0));
           const platform = round2(baseFee * cfg.carPlatformPct / 100);
           order.platformAmount = platform;
+          order.platformPct = cfg.carPlatformPct;
           order.courierAmount = round2(baseFee - platform + (order.bonusAmount || 0));
+          replaceRateComponents(order, c => c.label.startsWith('corrida'),
+            { label: 'corrida carro', pct: cfg.carPlatformPct, baseAmount: baseFee,
+              commissionAmount: platform, receiverAmount: round2(baseFee - platform) });
         }
         pushDeliveryToCouriers(order);
         await saveDb();
@@ -9442,6 +9626,7 @@ async function handleApi(req, res, pathname, body) {
         }
         order.total = round2(order.total - refundFee);
         order.deliveryFee = 0; order.courierAmount = 0; order.platformAmount = 0; order.bonusAmount = 0;
+        replaceRateComponents(order, c => c.label.startsWith('corrida') || c.label === 'bônus entrega' || c.label === 'espera extra', null);
         order.fulfillment = 'pickup';
         order.status = 'ready_pickup';
         order.history.push({ status: order.status, at: Date.now(), note: 'Família vai retirar no local. Preço do produto mantido; estorno só da entrega: R$ ' + refundFee.toFixed(2).replace('.', ',') + '.' });
@@ -9894,6 +10079,11 @@ async function handleApi(req, res, pathname, body) {
         description: it.description || '', photo: it.photo || null, netPrice: netMonthly, price: grossMonthly },
       months, date, address, note: String(b.note || '').slice(0, 500),
       total, rentalAmount, platformAmount: round2(total - rentalAmount), commissionPct: cfg.commissionPct,
+      rateSnapshot: makeRateSnapshot({ housePct: cfg.commissionPct,
+        receiverPct: round2(100 - cfg.commissionPct), baseAmount: total,
+        commissionAmount: round2(total - rentalAmount), receiverAmount: rentalAmount,
+        components: [{ label: 'locação', pct: cfg.commissionPct, baseAmount: total,
+          commissionAmount: round2(total - rentalAmount), receiverAmount: rentalAmount }] }),
       creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
       paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 2 * 3600000,
       payment: null, paymentError: null, pixUnavailable: false,
@@ -10270,6 +10460,14 @@ async function handleApi(req, res, pathname, body) {
       medicationReminders: [],
       total, creditApplied, chargeAmount, refundableAmount: total,
       split: { caregiver: caregiverShare, manager: round2(total - caregiverShare) },
+      rateSnapshot: makeRateSnapshot({ housePct: round2(100 - pct), receiverPct: pct,
+        baseAmount: listTotal, commissionAmount: round2(total - caregiverShare),
+        receiverAmount: caregiverShare,
+        components: [{ label: isCleaning ? 'faxina' : 'plantão', pct: round2(100 - pct),
+          baseAmount: listTotal, commissionAmount: round2(total - caregiverShare),
+          receiverAmount: caregiverShare }],
+        note: [bonus.amount > 0 ? 'inclui bônus ao cuidador' : null,
+          discountAmount > 0 ? 'com desconto/voucher da família' : null].filter(Boolean).join('; ') || null }),
       status: 'awaiting_payment',
       paymentExpiresAt: Date.now() + 30 * 60000, dispatchedAt: null, paidAt: null,
       refundChoice: null,
@@ -10838,6 +11036,8 @@ async function handleApi(req, res, pathname, body) {
           total: order.total, creditApplied: 0, chargeAmount: 0,
           refundableAmount: round2(Math.max(0, order.total - round2((order.listTotal || order.total) * 0.20))),
           split: { ...order.split },
+          rateSnapshot: order.rateSnapshot ? { ...order.rateSnapshot,
+            components: (order.rateSnapshot.components || []).map(c => ({ ...c })) } : null,
           status: 'pending', isSubstitute: true, replacesOrderId: order.id,
           payment: { provider: 'herdado', status: 'paid', amount: 0, fromOrderId: order.id, createdAt: now, paidAt: now },
           paidAt: now, dispatchedAt: now, refundChoice: null,
