@@ -5421,6 +5421,16 @@ function viewManagerDashboard(){
     <div onclick="A.managerOrdersTab('all','all')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${o.active||0}</b><span>plantões ativos · toque para ver</span></div>
     <div class="${at.openSos?'danger':''}" onclick="A.goTab('monitoring')" style="cursor:pointer" title="Toque para ver no monitoramento"><b>${at.openSos||0}</b><span>SOS abertos · toque para ver</span></div>
   </div>`;
+  const vis=d.visits||{};
+  const visOrigin=Object.entries(vis.byOrigin||{}).sort((a,b)=>b[1]-a[1]);
+  h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
+    <div class="kv"><span>Total de visitas</span><b>${(vis.total||0).toLocaleString('pt-BR')}</b></div>
+    <div class="kv"><span>Hoje</span><b>${vis.today||0}</b></div>
+    <div class="kv"><span>Últimos 7 dias</span><b>${vis.week||0}</b></div>
+    <div class="kv"><span>Página inicial/app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
+    <div class="kv"><span>Página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
+    ${visOrigin.length?`<div class="kv"><span>De onde vieram</span><b>${visOrigin.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''}
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
@@ -5452,16 +5462,6 @@ function viewManagerDashboard(){
     h+=`<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Aviso da Gestora" onclick="if(event.target===this)A.closeManagerNotification()"><div class="install-panel"><h2 style="margin-top:0">${esc(openNote.title)}</h2><p>${esc(openNote.body)}</p><div class="kv"><span>Tipo</span><b>${esc(kindLabel)}</b></div><div class="kv"><span>Quando</span><b>${dt(openNote.createdAt)}</b></div><div class="kv"><span>Situação</span><b>${openNote.readAt?'Lido':'Novo'}</b></div>${openNote.userId?`<button class="btn btn-blue" onclick="A.closeManagerNotification();A.openManagerPerson('${esc(openNote.userId)}','${esc(openNote.id)}')">Ver cadastro da pessoa</button>`:''}<button class="btn btn-ghost" onclick="A.closeManagerNotification()">Fechar</button></div></div>`;
   }
 
-  const vis=d.visits||{};
-  const visOrigin=Object.entries(vis.byOrigin||{}).sort((a,b)=>b[1]-a[1]);
-  h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
-    <div class="kv"><span>Total de visitas</span><b>${(vis.total||0).toLocaleString('pt-BR')}</b></div>
-    <div class="kv"><span>Hoje</span><b>${vis.today||0}</b></div>
-    <div class="kv"><span>Últimos 7 dias</span><b>${vis.week||0}</b></div>
-    <div class="kv"><span>Página inicial/app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
-    <div class="kv"><span>Página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
-    ${visOrigin.length?`<div class="kv"><span>De onde vieram</span><b>${visOrigin.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''}
-    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   const origins=d.origins||{};
   const originLine=(label,map)=>{ const e=Object.entries(map||{}).sort((a,b)=>b[1]-a[1]); return e.length?`<div class="kv"><span>${label}</span><b>${e.map(([k,v])=>esc(k)+' ('+v+')').join(' · ')}</b></div>`:''; };
   if (originLine('Hoje',origins.today) || originLine('7 dias',origins.week)) h+=`<div class="card"><h3 style="margin-top:0">🧭 De onde vieram os cadastros</h3>${originLine('Hoje',origins.today)}${originLine('7 dias',origins.week)}<p class="small muted">Para saber a origem dos próximos, compartilhe o link com marca: cuidagoapp.com.br/baixar?ref=instagram, ?ref=whatsapp, ?ref=panfleto, ?ref=google.</p></div>`;
