@@ -399,7 +399,7 @@ function replaceRateComponents(order, removeFn, component) {
 // Extrato da Gestora (Bruno 2026-12-22): tudo que entrou por serviço,
 // parte do profissional x parte da Prepara Téc, estornos/créditos, saques
 // e saldos. Só valores reais registrados — sem recebimento, zero/vazio.
-function managerStatementData() {
+function managerStatementData(opts) {
   const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
   const paidAt = o => (o && o.payment && o.payment.paidAt) || o.paidAt || o.createdAt || 0;
   const isPaid = o => o && o.payment && o.payment.status === 'paid';
@@ -426,7 +426,18 @@ function managerStatementData() {
       && o.rateSnapshot.components.length ? o.rateSnapshot : null;
     const effective = total > 0 ? round2(housePart / total * 100) : null;
     if (snap) {
-      const label = snap.components.map(c => c.label + ' ' + pctLabel(c.pct) + ' casa').join(' + ')
+      const compLabel = c => {
+        // Locacao: a % e do VALOR FINAL pago pela familia (comissao
+        // embutida), nao acrescimo sobre o valor do locador. Mostra as
+        // duas leituras rotuladas p/ nao confundir (Bruno 2026-12-23):
+        // locador R$300 + 15% do final = familia R$352,94, casa R$52,94;
+        // sobre os R$300 do locador isso equivale a +17,65%.
+        if (c.label === 'locação' && c.pct != null && c.pct > 0 && c.pct < 100)
+          return 'locação ' + pctLabel(c.pct) + ' do valor final pago pela família (comissão embutida; equivale a +'
+            + pctLabel(round2(c.pct / (100 - c.pct) * 100)) + ' sobre o valor do locador)';
+        return c.label + ' ' + pctLabel(c.pct) + ' casa';
+      };
+      const label = snap.components.map(compLabel).join(' + ')
         + (snap.note ? ' (' + snap.note + ')' : '');
       return { rateSnapshot: snap, rateLabel: label,
         housePctApplied: snap.housePct != null ? snap.housePct : effective,
@@ -468,11 +479,12 @@ function managerStatementData() {
       caregiver_ride: car ? 'Transporte do cuidador (carro)' : 'Transporte do cuidador (moto)',
       errand: car ? 'Busca/entrega de carro' : 'Busca/entrega de moto' }[o.kind]
       || (loja ? 'Compra em loja/farmácia' : (car ? 'Corrida de carro' : 'Corrida de moto'));
-    rows.push({ id: o.id, at: paidAt(o), category: loja ? 'lojas' : 'transporte',
+    rows.push({ id: o.id, at: paidAt(o), category: loja ? 'lojas' : (car ? 'carro' : 'moto'),
       categoryLabel: loja ? '💊 Lojas de entrega' : (car ? '🚗 Carro' : '🛵 Moto'),
       whatLabel: kindWhat + (itemsText ? ' · ' + itemsText : '') + (o.roundTrip ? ' · ida + espera + volta' : ''),
       itemsText: itemsText || null, storeName: ph ? ph.name : null,
-      clientName: nameOf(o.familyId), professionalName: nameOf(o.courierId),
+      clientName: nameOf(o.familyId),
+      professionalName: loja ? [ph ? ph.name : null, nameOf(o.courierId)].filter(Boolean).join(' + ') || null : nameOf(o.courierId),
       professionalLabel: loja ? 'Loja + entrega' : (car ? 'Motorista' : 'Motoqueiro'),
       total: round2(o.total || 0),
       professionalPart: round2((o.courierAmount || 0) + (o.pharmacyAmount || 0)),
@@ -490,15 +502,32 @@ function managerStatementData() {
   for (const o of (db.shopOrders || [])) {
     if (!isPaid(o)) continue;
     const shopItems = (o.items || []).map(it => (it.quantity || 1) + 'x ' + (it.name || '')).join(', ');
+    // Entrega da lojinha (moto/carro) e uma corrida ligada: a parte do
+    // motoqueiro/motorista e a comissao da corrida entram NESTA linha
+    // (o bruto ja inclui a taxa de entrega — nao conta duas vezes).
+    const ride = (db.deliveryOrders || []).find(x => x.kind === 'shop' && x.shopOrderId === o.id) || null;
+    const productBase = round2(o.subtotal != null ? o.subtotal : Math.max(0, (o.total || 0) - (o.deliveryFee || 0)));
+    const courierPart = ride ? round2(ride.courierAmount || 0) : 0;
+    const housePart = round2(Math.max(0, (o.total || 0) - courierPart));
+    const rideComps = ride && ride.rateSnapshot && Array.isArray(ride.rateSnapshot.components)
+      ? ride.rateSnapshot.components : (ride && (ride.deliveryFee || 0) > 0
+        ? [{ label: ride.vehicleType === 'car' ? 'corrida carro (entrega lojinha)' : 'corrida moto (entrega lojinha)',
+             pct: ride.platformPct != null ? ride.platformPct : null,
+             baseAmount: round2(ride.deliveryFee || 0),
+             commissionAmount: round2(ride.platformAmount || 0), receiverAmount: courierPart }] : []);
+    const pseudo = { rateSnapshot: { housePct: null, note: (o.deliveryFee || 0) > 0 && !ride
+        ? 'entrega cobrada à parte sem corrida detalhada (pedido antigo)' : null,
+      components: [{ label: 'lojinha (receita própria da casa, sem comissão de terceiro)', pct: 100,
+        baseAmount: productBase, commissionAmount: productBase, receiverAmount: 0 }, ...rideComps] } };
     rows.push({ id: o.id, at: paidAt(o), category: 'lojinha', categoryLabel: '🛒 Lojinha Prepara Téc',
-      whatLabel: 'Compra na lojinha' + (shopItems ? ' · ' + shopItems : ''),
+      whatLabel: 'Compra na lojinha' + (shopItems ? ' · ' + shopItems : '')
+        + (ride ? ' · entrega ' + (ride.vehicleType === 'car' ? 'de carro' : 'de moto') : ''),
       itemsText: shopItems || null,
-      clientName: nameOf(o.userId), professionalName: null, professionalLabel: 'Entrega',
-      total: round2(o.total || 0), professionalPart: 0,
-      housePart: round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))),
-      ...rateFields(o, round2(o.total || 0),
-        round2(Math.max(0, (o.total || 0) - (o.deliveryFee || 0))),
-        { label: 'lojinha: receita própria da casa (sem comissão de terceiro)', pct: null }),
+      clientName: nameOf(o.userId),
+      professionalName: ride ? nameOf(ride.courierId) : null,
+      professionalLabel: ride ? (ride.vehicleType === 'car' ? 'Motorista (entrega lojinha)' : 'Motoqueiro (entrega lojinha)') : 'Prepara Téc/CuidaGo',
+      total: round2(o.total || 0), professionalPart: courierPart, housePart,
+      ...rateFields(pseudo, round2(o.total || 0), housePart),
       ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
   }
@@ -513,7 +542,10 @@ function managerStatementData() {
       housePart: round2(o.platformAmount || 0),
       ...rateFields(o, round2(o.total || 0), round2(o.platformAmount || 0),
         o.commissionPct != null ? {
-          label: 'locação ' + pctLabel(o.commissionPct) + ' casa (guardado no pedido)',
+          label: 'locação ' + pctLabel(o.commissionPct) + ' do valor final pago pela família (comissão embutida'
+            + (o.commissionPct > 0 && o.commissionPct < 100
+              ? '; equivale a +' + pctLabel(round2(o.commissionPct / (100 - o.commissionPct) * 100)) + ' sobre o valor do locador' : '')
+            + '; guardado no pedido)',
           pct: round2(o.commissionPct) } : null),
       ...payFields(o),
       method: o.paymentMethod || (o.payment && o.payment.method) || null, status: o.status });
@@ -557,7 +589,7 @@ function managerStatementData() {
   const refunds = [];
   const refundSources = [
     ...(db.orders || []).map(o => [o, isCleaningOrder(o) ? 'faxina' : 'cuidador', isCleaningOrder(o) ? '🧹 Faxina' : '🧑‍⚕️ Cuidador', nameOf(o.caregiverId)]),
-    ...(db.deliveryOrders || []).filter(o => o.kind !== 'shop').map(o => [o, (o.kind === 'pharmacy' || o.pharmacyId) ? 'lojas' : 'transporte', (o.kind === 'pharmacy' || o.pharmacyId) ? '💊 Lojas de entrega' : '🛵🚗 Moto/carro', nameOf(o.courierId)]),
+    ...(db.deliveryOrders || []).filter(o => o.kind !== 'shop').map(o => [o, (o.kind === 'pharmacy' || o.pharmacyId) ? 'lojas' : (o.vehicleType === 'car' ? 'carro' : 'moto'), (o.kind === 'pharmacy' || o.pharmacyId) ? '💊 Lojas de entrega' : (o.vehicleType === 'car' ? '🚗 Carro' : '🛵 Moto'), nameOf(o.courierId)]),
     ...(db.shopOrders || []).map(o => [o, 'lojinha', '🛒 Lojinha Prepara Téc', null]),
     ...(db.rentalOrders || []).map(o => [o, 'locacao', '🛏️ Locações', nameOf(o.ownerId)]),
   ];
@@ -699,12 +731,12 @@ function managerStatementData() {
   const detailTotal = sum(toReceiveDetail, d => d.amount);
   const anticipationOrders = [...(db.orders || []), ...(db.shopOrders || []), ...(db.deliveryOrders || [])]
     .filter(o => o.payment && o.payment.anticipation);
-  return { generatedAt: Date.now(), rows: rows.slice(0, 500), byCategory: Object.values(byCategory),
+  return { generatedAt: Date.now(), rows: (opts && opts.allRows) ? rows : rows.slice(0, 500), byCategory: Object.values(byCategory),
     totals: { count: rows.length, gross: sum(rows, r => r.total),
       professionalPart: sum(rows, r => r.professionalPart), housePart: sum(rows, r => r.housePart),
       refundTotal: sum(refunds, r => r.amount),
       anticipationFeeTotal: round2(anticipationOrders.reduce((a, o) => a + ((o.payment.anticipation && o.payment.anticipation.fee) || 0), 0)) },
-    refunds: refunds.slice(0, 100), withdrawals: withdrawals.slice(0, 100),
+    refunds: (opts && opts.allRows) ? refunds : refunds.slice(0, 100), withdrawals: withdrawals.slice(0, 100),
     payouts: payouts.slice(0, 200),
     toReceiveDetail: toReceiveDetail.slice(0, 300), detailTotal,
     balance: { available: round2(available),
@@ -728,7 +760,7 @@ function fiscalMonthKey(at) {
 function managerFiscalReport(monthRaw) {
   const nowKey = fiscalMonthKey(Date.now());
   const month = /^\d{4}-\d{2}$/.test(String(monthRaw || '')) ? String(monthRaw) : nowKey;
-  const st = managerStatementData();
+  const st = managerStatementData({ allRows: true });
   const rows = (st.rows || []).filter(r => fiscalMonthKey(r.at) === month)
     .sort((a, b) => a.at - b.at);
   const refunds = (st.refunds || []).filter(r => fiscalMonthKey(r.at) === month)
@@ -766,7 +798,34 @@ function managerFiscalReport(monthRaw) {
   for (const c of Object.values(byCategory)) {
     c.ratesApplied = Object.values(c._rates).sort((a, b) => b.gross - a.gross);
     delete c._rates;
+    c.effectivePct = c.gross > 0 ? round2(c.commission / c.gross * 100) : null;
   }
+  for (const br of Object.values(byRate))
+    br.effectivePct = br.gross > 0 ? round2(br.commission / br.gross * 100) : null;
+  // Medidor do ano / teto MEI (Bruno 2026-12-23): o teto conta SO a
+  // comissao/receita da casa acumulada no ano — o bruto que passou pelo
+  // app e repasse de terceiro e NUNCA soma no teto (senao estoura o MEI
+  // facil). Receita fora do CuidaGo (cursos/Hotmart etc.) nao entra aqui:
+  // contador soma e confirma ocupacao/teto proporcional.
+  const year = month.slice(0, 4);
+  const yearRows = (st.rows || []).filter(r => fiscalMonthKey(r.at).slice(0, 4) === year);
+  const yearRefunds = (st.refunds || []).filter(r => fiscalMonthKey(r.at).slice(0, 4) === year);
+  const meiCeiling = (db.settings && typeof db.settings.meiCeiling === 'number' && db.settings.meiCeiling > 0)
+    ? db.settings.meiCeiling : 81000;
+  const yearCommission = sum(yearRows, r => r.housePart);
+  const yearMeter = {
+    year, ceiling: round2(meiCeiling),
+    commissionAccumulated: yearCommission,
+    grossAccumulated: sum(yearRows, r => r.total),
+    repasseAccumulated: sum(yearRows, r => r.professionalPart),
+    refundAccumulated: sum(yearRefunds, r => r.amount),
+    count: yearRows.length,
+    pctOfCeiling: meiCeiling > 0 ? round2(yearCommission / meiCeiling * 100) : null,
+    remaining: round2(meiCeiling - yearCommission),
+    level: yearCommission >= meiCeiling ? 'estourou'
+      : yearCommission >= meiCeiling * 0.9 ? 'perigo'
+      : yearCommission >= meiCeiling * 0.7 ? 'atencao' : 'ok',
+  };
   const byReceiver = {};
   for (const r of rows) {
     const name = r.professionalName || (r.professionalPart > 0 ? '(recebedor não identificado no pedido)' : 'Prepara Téc/CuidaGo (receita própria)');
@@ -789,6 +848,7 @@ function managerFiscalReport(monthRaw) {
       grossMinusRefunds: round2(gross - refundTotal),
       unclassified: round2(gross - repasse - commissionGross),
     },
+    yearMeter,
     byCategory: Object.values(byCategory).sort((a, b) => b.gross - a.gross),
     byRate: Object.values(byRate).sort((a, b) => a.firstAt - b.firstAt || b.gross - a.gross),
     byReceiver: Object.values(byReceiver).sort((a, b) => (b.repasse + b.commission) - (a.repasse + a.commission)),
@@ -800,6 +860,10 @@ function managerFiscalReport(monthRaw) {
       'Taxa Asaas só aparece quando registrada de verdade (antecipação registrada ou valor × líquido oficial do Asaas). Sem registro: "não registrado" — confira no extrato do Asaas, aqui não se estima.',
       'Estornos/créditos do mês são listados à parte; um estorno pode se referir a pagamento de mês anterior. Confira com o contador antes de fechar o mês.',
       'Prime guarda só a cobrança mais recente de cada pessoa; renovações antigas podem não aparecer aqui.',
+      'Todos os serviços pagos entram na mesma tabela: cuidador, faxina, lojas/farmácia, motorista, motoqueiro, locação de cama/utensílios, lojinha, Prime e gorjeta — cada pedido com valor do pedido, valor do recebedor, comissão da casa em R$ e a % da época. A nota da casa é só sobre a comissão/receita própria, nunca sobre o bruto.',
+      'Locação: a % é do valor FINAL pago pela família (comissão embutida no preço). Ex.: locador quer R$ 300,00, família paga R$ 352,94, casa fica com R$ 52,94 = 15% do valor final — o que equivale a +17,65% sobre os R$ 300,00 do locador. Não some as duas leituras.',
+      'Prime é receita integral da casa (100%); gorjeta é repasse integral ao cuidador (0% da casa). Nenhuma comissão é inventada nesses dois.',
+      'Medidor do ano/teto MEI: o teto deve contar só a comissão/receita da casa acumulada — o bruto que passou pelo app não é faturamento e não soma no teto. Este medidor conta só o CuidaGo; receita fora do app (cursos, Hotmart etc.) o contador soma à parte e confirma ocupação e teto proporcional.',
       'Relatório de apoio ao contador — não substitui nota fiscal nem a conferência no Asaas.',
     ],
   };
@@ -821,20 +885,33 @@ function fiscalReportCsv(rep) {
   L.push('Estornos/créditos registrados no mês;' + num(rep.totals.refundTotal) + ';quantidade;' + rep.totals.refundCount);
   L.push('Bruto menos estornos do mês (conferir com contador);' + num(rep.totals.grossMinusRefunds));
   if (Math.abs(rep.totals.unclassified) >= 0.01)
-    L.push('Diferença não classificada (bruto − repasse − comissão; ex.: taxa de entrega da lojinha);' + num(rep.totals.unclassified));
+    L.push('Diferença não classificada (bruto − repasse − comissão);' + num(rep.totals.unclassified));
+  if (rep.yearMeter) {
+    const ym = rep.yearMeter;
+    L.push('');
+    L.push('MEDIDOR DO ANO ' + ym.year + ' / TETO MEI (só a comissão conta no teto; bruto NÃO soma)');
+    L.push('Comissão/receita da casa acumulada no ano (base que declara);' + num(ym.commissionAccumulated));
+    L.push('Teto MEI anual configurado na Gestora (contador confirma ocupação/teto proporcional);' + num(ym.ceiling));
+    L.push('Percentual do teto usado só pela comissão do CuidaGo;' + (ym.pctOfCeiling == null ? '—' : num(ym.pctOfCeiling) + '%'));
+    L.push('Falta para o teto (só CuidaGo; somar receita fora do app à parte);' + num(ym.remaining));
+    L.push('Bruto que passou pelo app no ano (NÃO é faturamento, NÃO soma no teto);' + num(ym.grossAccumulated));
+    L.push('Repasse de terceiro no ano;' + num(ym.repasseAccumulated));
+    L.push('Situação;' + cell({ ok: 'ok', atencao: 'atenção: passou de 70% do teto', perigo: 'perigo: passou de 90% do teto', estourou: 'estourou o teto configurado' }[ym.level] || ym.level));
+  }
   L.push('');
   L.push('POR TIPO DE SERVIÇO');
-  L.push(['Tipo','Pedidos pagos','Valor dos pedidos (bruto)','Valor do profissional/locador/lojista (repasse)','Comissão da casa','Taxas aplicadas no mês','Taxas Asaas registradas','Sem taxa registrada'].join(';'));
+  L.push(['Tipo','Pedidos pagos','Valor dos pedidos (bruto)','Valor do profissional/locador/lojista (repasse)','Comissão da casa','% efetiva da casa no tipo','Taxas aplicadas no mês','Taxas Asaas registradas','Sem taxa registrada'].join(';'));
   for (const c of rep.byCategory)
     L.push([cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission),
+      c.effectivePct == null ? '—' : num(c.effectivePct),
       cell((c.ratesApplied || []).map(x => x.rateLabel + ' (' + x.count + ' pedido(s))').join(' | ')),
       num(c.feesKnown), c.feesUnknownCount].join(';'));
   L.push('');
   L.push('RESUMO POR TAXA APLICADA (se a taxa mudou no mês, cada taxa aparece separada)');
-  L.push(['Tipo','Taxa aplicada naquele período','% da casa','Pedidos','Primeiro pedido','Último pedido','Valor dos pedidos','Valor do profissional','Comissão da casa'].join(';'));
+  L.push(['Tipo','Taxa aplicada naquele período','% efetiva da casa','Pedidos','Primeiro pedido','Último pedido','Valor dos pedidos','Valor do profissional','Comissão da casa'].join(';'));
   for (const c of (rep.byRate || []))
     L.push([cell(c.categoryLabel), cell(c.rateLabel),
-      c.housePctApplied == null ? 'ver taxa aplicada' : num(c.housePctApplied),
+      c.effectivePct == null ? 'ver taxa aplicada' : num(c.effectivePct),
       c.count, when(c.firstAt), when(c.lastAt), num(c.gross), num(c.repasse), num(c.commission)].join(';'));
   L.push('');
   L.push('POR RECEBEDOR');
@@ -843,7 +920,7 @@ function fiscalReportCsv(rep) {
     L.push([cell(c.name), cell(c.label), c.count, num(c.gross), num(c.repasse), num(c.commission)].join(';'));
   L.push('');
   L.push('DETALHE POR PEDIDO PAGO');
-  L.push(['Data/hora do pagamento','Pedido','Tipo','Descrição','Cliente','Recebedor','Método','Cobrança Asaas','Valor do pedido','Valor do profissional/locador/lojista','Comissão da casa','Porcentagem da casa neste pedido','Taxa aplicada neste pedido','Taxa Asaas','Status do pedido'].join(';'));
+  L.push(['Data/hora do pagamento','Pedido','Tipo','Descrição','Cliente','Recebedor','Método','Cobrança Asaas','Valor do pedido','Valor do profissional/locador/lojista','Comissão da casa','% efetiva da casa neste pedido','Taxa aplicada neste pedido (componentes)','Taxa Asaas','Status do pedido'].join(';'));
   for (const r of rep.rows)
     L.push([when(r.at), cell(r.id), cell(r.categoryLabel), cell(r.whatLabel || ''), cell(r.clientName || ''),
       cell(r.professionalName || ''), cell(r.method || ''), cell(r.chargeId || ''),
@@ -2312,7 +2389,10 @@ function seedData() {
         dependente: { day12: 265, night12: 295, h24: 535 },
       },
       hospital: { day12: 195, night12: 215, h24: 365 },
-      caregiverPct: 78,
+      caregiverPct: 75, // cuidador recebe 75%, casa 25% (Bruno 2026-12-23)
+      cleaningPct: 78, // faxina separada: faxineiro 78%, casa 22% (nao muda com cuidador)
+      caregiverCommission25V1: true,
+      meiCeiling: 81000, // teto MEI anual editavel na Gestora (contador confirma)
       cleaning: { small: 200, medium: 250, large: 320 }, // faxina Bruno 2026-12-19
       priceTableVersion: 'bruno-2026-12-15-v1',
       cancelFeePct: 20, // taxa de atendimento: cliente cancela antes do cuidador chegar
@@ -2470,6 +2550,21 @@ function normalizeDb(parsed) {
     out.settings.priceTableVersion = 'bruno-2026-12-15-v1';
   }
   out.settings.cleaning = { small: 200, medium: 250, large: 320, ...(out.settings.cleaning || {}) };
+  // Bruno 2026-12-23: comissao da casa no CUIDADOR sobe p/ 25% (cuidador
+  // 75%); faxina continua 22% (faxineiro 78%). Antes os dois dividiam o
+  // mesmo campo caregiverPct: separa uma vez, preservando na faxina o
+  // percentual que valia, e depois a Gestora edita cada um livre.
+  // Pedidos ja criados/pagos nao mudam: guardam snapshot da taxa da epoca.
+  if (out.settings.caregiverCommission25V1 !== true) {
+    const prevPct = (typeof out.settings.caregiverPct === 'number' && out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)
+      ? out.settings.caregiverPct : 78;
+    if (typeof out.settings.cleaningPct !== 'number') out.settings.cleaningPct = prevPct;
+    out.settings.caregiverPct = 75;
+    out.settings.caregiverCommission25V1 = true;
+  }
+  if (typeof out.settings.cleaningPct !== 'number' || !(out.settings.cleaningPct >= 1 && out.settings.cleaningPct <= 99)) out.settings.cleaningPct = 78;
+  if (typeof out.settings.caregiverPct !== 'number' || !(out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)) out.settings.caregiverPct = 75;
+  if (typeof out.settings.meiCeiling !== 'number' || !(out.settings.meiCeiling > 0)) out.settings.meiCeiling = 81000;
   out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
   if (!Array.isArray(out.rentalItems)) out.rentalItems = [];
   if (!Array.isArray(out.rentalOrders)) out.rentalOrders = [];
@@ -3622,7 +3717,7 @@ const TERMS_COMMON = [
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia e locador de camas e utensílios hospitalares, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira, não é dona nem locadora das camas/utensílios anunciados (são do locador cadastrado) e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família, cuidador ou faxineiro chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
-  '4. Pagamento sempre antes, sem pagar depois: plantão, faxina, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão/faxina ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, faxineiro, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/faxina/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado), cobrado só sobre as horas do plantão que caírem dentro dessas datas, proporcional às horas; na faxina, 24 e 25 de dezembro têm acréscimo padrão de +30%; o valor final aparece antes do pagamento e a divisão padrão é 78% para o cuidador/faxineiro e 22% para a Prepara Téc, salvo alteração mostrada na tela.',
+  '4. Pagamento sempre antes, sem pagar depois: plantão, faxina, corrida de carro/moto, entrega, farmácia e loja só são liberados depois do pagamento confirmado da estimativa/valor mostrado, por Pix ou cartão (crédito já existente na carteira/app, quando aceito, também é pagamento antecipado). Não existe pagar na hora, na entrega, no fim da corrida/plantão/faxina ou depois. Se a espera do idoso passar da estimativa paga, a família precisa autorizar e pagar a extensão antes de o motorista continuar esperando além do tempo pago; extensão só vale após confirmação do pagamento. Cancelamento e estorno seguem a regra mostrada na tela no momento do pedido (por exemplo, antes da coleta/chegada, durante o plantão proporcional ao tempo trabalhado, ou crédito no app quando essa opção for escolhida). Prazos de estorno dependem do banco/provedor de pagamento. Para quem recebe (cuidador, faxineiro, motorista/motoqueiro e loja/farmácia): pagamento em Pix cai imediato na conclusão do plantão/faxina/corrida/pedido; pagamento em cartão cai em até 2 dias úteis, porque o cartão leva esse prazo para liberar o dinheiro — a forma de pagamento de cada chamado aparece destacada antes do aceite. No cartão parcelado, os juros do parcelamento são do cliente e aparecem antes de pagar (valor do serviço, juros, total e valor de cada parcela); à vista e no Pix não há juros de parcelamento. Se você autorizar salvar o cartão, o provedor de pagamento (Asaas) guarda um token seguro para pagamento com um toque; o CuidaGo não guarda número nem CVV do cartão e você pode remover o cartão salvo na Conta quando quiser. No plantão, feriado tem acréscimo automático configurado pela Gestora (padrão +30%) e 24 e 25 de dezembro e 31 de dezembro e 1º de janeiro têm acréscimo especial (padrão +50%, sem somar com o de feriado), cobrado só sobre as horas do plantão que caírem dentro dessas datas, proporcional às horas; na faxina, 24 e 25 de dezembro têm acréscimo padrão de +30%; o valor final aparece antes do pagamento e a divisão padrão é 75% para o cuidador e 25% para a Prepara Téc no plantão, e 78% para o faxineiro e 22% para a Prepara Téc na faxina, salvo alteração mostrada na tela.',
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Identidade e documentos: no cadastro, a foto do rosto deve ser tirada na hora pela câmera do app (não da galeria) e os documentos pedidos são conferidos automaticamente pelo conteúdo legível (nome e número, quando houver). Documento errado, ilegível ou de outra pessoa bloqueia a conclusão/troca até enviar o documento correto. Essa conferência reduz fraude, mas não é garantia absoluta de autenticidade; a Gestora pode pedir nova foto/documento e bloquear cadastro falso.',
   '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, faxineiro, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
@@ -4233,7 +4328,7 @@ function managerCancelPreview(order, keepFee) {
   const feePct = typeof db.settings.cancelFeePct === 'number' ? db.settings.cancelFeePct : 20;
   // Taxa do pedido (snapshot), nao a atual: mudar a Gestora nao recalcula passado.
   const pct = (order.rateSnapshot && order.rateSnapshot.receiverPct != null)
-    ? order.rateSnapshot.receiverPct : (db.settings.caregiverPct || 78);
+    ? order.rateSnapshot.receiverPct : (order.serviceType === 'cleaning' ? (db.settings.cleaningPct || 78) : (db.settings.caregiverPct || 75));
   const total = round2(order.total || 0);
   const paid = !!(order.payment && order.payment.status === 'paid');
   let phase, kept = 0, refundable = 0, elapsedMin = null;
@@ -4677,7 +4772,7 @@ async function materializeRecurrencesInner(familyId) {
       const dynP = applyDynamic(baseTotal, date, rec.shift, rec.duration, { startsAt: occStartsAt, endsAt: occStartsAt + rec.duration * 3600000 });
       const listTotal = dynP.listTotal;
       const bonus = bonusForOrder(date, rec.shift, rec.duration, rec.address);
-      const pct = db.settings.caregiverPct || 78;
+      const pct = db.settings.caregiverPct || 75; // recorrencia e so plantao de cuidador
       const caregiverPay = round2(listTotal * pct / 100 + bonus.amount);
       const fam = findUserById(rec.familyId);
       const creditApplied = round2(Math.min(fam ? familyCreditBalance(fam.id) : 0, listTotal));
@@ -7375,6 +7470,14 @@ async function handleApi(req, res, pathname, body) {
     if (typeof s.caregiverPct === 'number') {
       if (!(s.caregiverPct >= 1 && s.caregiverPct <= 99)) return sendErr(res, 400, 'Percentual do cuidador deve ficar entre 1% e 99%.');
       db.settings.caregiverPct = s.caregiverPct;
+    }
+    if (typeof s.meiCeiling === 'number') {
+      if (!(s.meiCeiling >= 1000 && s.meiCeiling <= 1000000)) return sendErr(res, 400, 'Teto MEI inválido: informe um valor anual em reais.');
+      db.settings.meiCeiling = round2(s.meiCeiling);
+    }
+    if (typeof s.cleaningPct === 'number') {
+      if (!(s.cleaningPct >= 1 && s.cleaningPct <= 99)) return sendErr(res, 400, 'Percentual do faxineiro deve ficar entre 1% e 99%.');
+      db.settings.cleaningPct = s.cleaningPct;
     }
     if (s.rental && typeof s.rental === 'object' && typeof s.rental.commissionPct === 'number') {
       db.settings.rental = { commissionPct: Math.min(90, Math.max(0, s.rental.commissionPct)) };
@@ -10404,7 +10507,7 @@ async function handleApi(req, res, pathname, body) {
     }
     const total = round2(listTotal - discountAmount);
     const bonus = isCleaning ? { amount: 0, applied: [] } : bonusForOrder(orderDate, shiftNorm, Number(duration), addr);
-    const pct = db.settings.caregiverPct || 78;
+    const pct = isCleaning ? (db.settings.cleaningPct || 78) : (db.settings.caregiverPct || 75);
     const caregiverShare = round2(listTotal * pct / 100 + bonus.amount);
     // Favorito recebe primeiro (30 min); depois abre p/ todos.
     let preferred = null;

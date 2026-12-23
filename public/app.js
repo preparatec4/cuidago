@@ -4619,7 +4619,7 @@ function viewCaregiverHome(){
     ${o.elder && o.elder.notes ? `<div class="meta">📝 ${esc(o.elder.notes)}</div>` : ''}
     <div class="meta">📅 ${dt(o.createdAt)}</div>${payMethodBanner(o.paymentMethod,'plantao')}
     <div class="price-big">${BRL(o.total)}</div>
-    <div class="small muted">Você recebe ${BRL(o.caregiverShare != null ? o.caregiverShare : o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:78)||78)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
+    <div class="small muted">Você recebe ${BRL(o.caregiverShare != null ? o.caregiverShare : o.split ? o.split.caregiver : (o.listTotal||o.total) * ((A.settings?A.settings.caregiverPct:75)||75)/100 + (o.bonusAmount||0))}${o.bonusAmount>0?' (inclui bônus de '+BRL(o.bonusAmount)+')':''}${o.preferredCaregiverId===A.user.id?' · ⭐ a família pediu direto para você':''}</div>
     ${moneyNote()}
     <div class="row"><button class="btn btn-green" style="flex:2" onclick="A.acceptOrder('${o.id}')">${isCleaning(o)?'Aceitar faxina':'Aceitar plantão'}</button><button class="btn btn-ghost" onclick="A.refuseOrder('${o.id}')">Recusar</button></div></div>`;
   });
@@ -5241,7 +5241,7 @@ function viewOrderDetail(){
     ${o.caregiverName ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'}</span><b>${esc(o.caregiverName)}${verifiedBadge(o.caregiverVerified)}</b></div>` : ''}
     ${o.preferredCaregiverId ? `<div class="kv"><span>Pedido direto</span><b>⭐ ${esc(o.preferredCaregiverName||'favorito')}</b></div>` : ''}
     ${o.caregiverSexPreference&&o.caregiverSexPreference!=='any' ? `<div class="kv"><span>Preferência</span><b>${o.caregiverSexPreference==='female'?'👩 Cuidadora mulher':'👨 Cuidador homem'}${o.sexPreferenceStatus==='waiting'?' · chamando primeiro':o.sexPreferenceStatus==='released'?' · aberto também para o outro sexo':''}</b></div>` : ''}
-    ${o.split && !isFamily ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'} recebe (${o.rateSnapshot&&o.rateSnapshot.receiverPct!=null?o.rateSnapshot.receiverPct:(A.settings?A.settings.caregiverPct:78)}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${o.rateSnapshot&&o.rateSnapshot.housePct!=null?o.rateSnapshot.housePct:100-(A.settings?A.settings.caregiverPct:78)}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.manager)}</b></div>` : ''}
+    ${o.split && !isFamily ? `<div class="kv"><span>${isCleaning(o)?'Faxineiro(a)':'Cuidador(a)'} recebe (${o.rateSnapshot&&o.rateSnapshot.receiverPct!=null?o.rateSnapshot.receiverPct:(A.settings?(isCleaning(o)?(A.settings.cleaningPct!=null?A.settings.cleaningPct:78):A.settings.caregiverPct):(isCleaning(o)?78:75))}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.caregiver)}</b></div><div class="kv"><span>Prepara Téc (${o.rateSnapshot&&o.rateSnapshot.housePct!=null?o.rateSnapshot.housePct:100-(A.settings?(isCleaning(o)?(A.settings.cleaningPct!=null?A.settings.cleaningPct:78):A.settings.caregiverPct):(isCleaning(o)?78:75))}%${o.rateSnapshot?' deste pedido':''})</span><b>${BRL(o.split.manager)}</b></div>` : ''}
     ${o.endedEarly ? `<div class="kv"><span>Encerramento antecipado</span><b>${esc(o.earlyEndReason||'')}</b></div>` : ''}
   </div>`;
   if (isFamily && active) {
@@ -6305,7 +6305,7 @@ async function initManagerMap(){
 }
 
 function viewManagerPrices(){
-  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:78,primePrice:9.90,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]}};
+  const s = A.settings || {home:{independente:{day12:195,night12:215,h24:395},semi:{day12:225,night12:245,h24:455},dependente:{day12:265,night12:295,h24:535}},hospital:{day12:195,night12:215,h24:365},caregiverPct:75,cleaningPct:78,primePrice:9.90,holidayPricing:{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]}};
   const hp=s.holidayPricing||{enabled:true,holidayPct:30,specialPct:50,specialDates:['12-24','12-25','12-31','01-01'],extraHolidayDates:[],excludedHolidayDates:[]};
   let h = `<h1>Preços</h1>${banner()}
   <form onsubmit="return A.saveSettings(event)">
@@ -6315,10 +6315,11 @@ function viewManagerPrices(){
   <div><label>Casa pequena (R$)</label><input name="cleanSmall" type="number" step="0.01" value="${(s.cleaning||{}).small!=null?s.cleaning.small:200}"></div>
   <div><label>Casa média (R$)</label><input name="cleanMedium" type="number" step="0.01" value="${(s.cleaning||{}).medium!=null?s.cleaning.medium:250}"></div>
   <div><label>Casa grande (R$)</label><input name="cleanLarge" type="number" step="0.01" value="${(s.cleaning||{}).large!=null?s.cleaning.large:320}"></div></div>
-  <p class="small muted">Cliente vê o preço do tamanho da casa antes de pagar. Divisão igual ao plantão: ${s.caregiverPct}% faxineiro(a) / ${100-s.caregiverPct}% Prepara Téc.</p></div>
+  <p class="small muted">Cliente vê o preço do tamanho da casa antes de pagar. Divisão da faxina (separada do cuidador): <b>${s.cleaningPct!=null?s.cleaningPct:78}% faxineiro(a) / sua comissão ${100-(s.cleaningPct!=null?s.cleaningPct:78)}%</b>.</p></div>
   <div class="card"><h3>Repartição e Prime</h3>
-  <label>% do(a) cuidador(a) por plantão</label><input name="caregiverPct" type="number" min="1" max="99" value="${s.caregiverPct}">
-  <p class="small muted">Hoje: cuidador(a)/faxineiro(a) <b>${s.caregiverPct}%</b> · <b>sua comissão ${100-s.caregiverPct}%</b>. Para sua comissão virar <b>30%</b>, coloque <b>70</b> neste campo; para <b>40%</b>, coloque <b>60</b>. A mudança vale só para pedidos novos — cada pedido guarda a taxa da época e o relatório fiscal mostra pedido a pedido.</p>
+  <div class="row"><div><label>Sua comissão cuidador (%)</label><input name="caregiverCommissionPct" type="number" min="1" max="99" step="0.01" value="${100-s.caregiverPct}"></div>
+  <div><label>Sua comissão faxina (%)</label><input name="cleaningCommissionPct" type="number" min="1" max="99" step="0.01" value="${100-(s.cleaningPct!=null?s.cleaningPct:78)}"></div></div>
+  <p class="small muted">Hoje: <b>sua comissão cuidador ${100-s.caregiverPct}%</b> (cuidador(a) recebe <b>${s.caregiverPct}%</b> — ex.: plantão de R$ 215,00 → você <b>${BRL(215*(100-s.caregiverPct)/100)}</b>, cuidador(a) <b>${BRL(215*s.caregiverPct/100)}</b>) · <b>sua comissão faxina ${100-(s.cleaningPct!=null?s.cleaningPct:78)}%</b> (faxineiro(a) recebe <b>${s.cleaningPct!=null?s.cleaningPct:78}%</b>). São campos separados: mexer no cuidador não mexe na faxina. A mudança vale só para pedidos novos — cada pedido guarda a taxa da época e o relatório fiscal mostra pedido a pedido.</p>
   <label>Preço do Prime (R$/mês)</label><input name="primePrice" type="number" step="0.01" value="${s.primePrice}">
   <label>Dias grátis do Prime</label><input name="primeTrialDays" type="number" min="0" value="${s.primeTrialDays||5}">
   <label>Taxa de atendimento — cliente cancela antes do cuidador chegar (% do plantão)</label><input name="cancelFeePct" type="number" min="0" max="90" value="${s.cancelFeePct!=null?s.cancelFeePct:20}">
@@ -6344,7 +6345,7 @@ function viewManagerPrices(){
 A.saveSettings = async function(ev){
   ev.preventDefault();
   const f = new FormData(ev.target); const n = k => Number(f.get(k));
-  const body = { cleaning:{small:n('cleanSmall'),medium:n('cleanMedium'),large:n('cleanLarge')}, home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:n('caregiverPct'), rental:{commissionPct:n('rentalPct')}, primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
+  const body = { cleaning:{small:n('cleanSmall'),medium:n('cleanMedium'),large:n('cleanLarge')}, home:{independente:{day12:n('indDay'),night12:n('indNight'),h24:n('ind24')},semi:{day12:n('semiDay'),night12:n('semiNight'),h24:n('semi24')},dependente:{day12:n('depDay'),night12:n('depNight'),h24:n('dep24')}}, hospital:{day12:n('hospDay'),night12:n('hospNight'),h24:n('hosp24')}, caregiverPct:100-n('caregiverCommissionPct'), cleaningPct:100-n('cleaningCommissionPct'), rental:{commissionPct:n('rentalPct')}, primePrice:n('primePrice'), primeTrialDays:n('primeTrialDays'), cancelFeePct:n('cancelFeePct'),
     holidayPricing:{enabled:!!f.get('holidayEnabled'),holidayPct:n('holidayPct'),specialPct:n('specialPct'),
       specialDates:String(f.get('specialDates')||'').split(/[\s,;]+/).filter(Boolean),
       extraHolidayDates:String(f.get('extraHolidayDates')||'').split(/[\s,;]+/).filter(Boolean),
@@ -6729,6 +6730,16 @@ A.refreshFiscal = async function(month){
   if (A.tab==='statement' && !isEditing()) render();
 };
 A.fiscalMonthChange = function(month){ A.fiscalMonth = month; A.manager.fiscal = null; render(); A.refreshFiscal(month); };
+A.saveMeiCeiling = async function(){
+  const el = document.getElementById('fiscal-mei-ceiling');
+  const v = Number(el && el.value);
+  if (!(v >= 1000 && v <= 1000000)) { A.err = 'Informe o teto MEI anual em reais (ex.: 81000).'; render(); return; }
+  try { A.settings = await api('PUT','/settings', { meiCeiling: v });
+    A.msg = 'Teto MEI salvo: ' + BRL(v) + '/ano. O medidor conta só sua comissão do CuidaGo.';
+    await A.refreshFiscal(A.fiscalMonth); }
+  catch(e){ A.err = e.message; }
+  render();
+};
 A.downloadFiscalCsv = async function(){
   try {
     const res = await fetch('/api/manager/fiscal-report.csv?month=' + encodeURIComponent(A.fiscalMonth || ''),
@@ -6749,9 +6760,21 @@ A.printFiscal = function(){
   const t = f.totals;
   const pctTxt = v => v==null ? 'ver taxa' : String(Math.round(v*100)/100).replace('.',',') + '%';
   const rowsHtml = (f.rows||[]).map(r => '<tr><td>' + dt(r.at) + '</td><td>' + esc(r.categoryLabel) + '<br><small>' + esc(r.whatLabel||'') + '</small></td><td>' + esc(r.clientName||'') + '</td><td>' + esc(r.professionalName||'—') + '</td><td style="text-align:right">' + BRL(r.total) + '</td><td style="text-align:right">' + BRL(r.professionalPart) + '</td><td style="text-align:right">' + BRL(r.housePart) + '</td><td style="text-align:right">' + pctTxt(r.housePctApplied) + '<br><small>' + esc(r.rateLabel||'') + '</small></td><td style="text-align:right">' + (r.fee==null ? 'não registrado' : BRL(r.fee)) + '</td></tr>').join('');
+  const ym = f.yearMeter || null;
+  const yearHtml = ym ? '<h2>Medidor do ano ' + esc(ym.year) + ' / teto MEI</h2>'
+    + '<p><small>O teto conta <b>só a comissão/receita da casa</b>. O bruto que passou pelo app não é faturamento e <b>não soma no teto</b>. Receita fora do CuidaGo (cursos/Hotmart) entra à parte — contador confirma ocupação e teto proporcional.</small></p>'
+    + '<div class="kv"><span>Comissão acumulada no ano (base que declara)</span><b>' + BRL(ym.commissionAccumulated) + '</b></div>'
+    + '<div class="kv"><span>Teto MEI configurado</span><b>' + BRL(ym.ceiling) + '</b></div>'
+    + '<div class="kv"><span>Usado do teto (só comissão CuidaGo)</span><b>' + pctTxt(ym.pctOfCeiling) + ' · falta ' + BRL(ym.remaining) + '</b></div>'
+    + '<div class="kv"><span>Bruto que passou pelo app no ano (não soma no teto)</span><b>' + BRL(ym.grossAccumulated) + '</b></div>'
+    + '<div class="kv"><span>Repasse de terceiro no ano</span><b>' + BRL(ym.repasseAccumulated) + '</b></div>' : '';
+  const byCatHtml = (f.byCategory||[]).length
+    ? '<h2>Por tipo de serviço</h2><table><tr><th>Tipo</th><th>Pedidos</th><th>Valor dos pedidos</th><th>Valor do recebedor</th><th>Comissão da casa</th><th>% efetiva</th><th>Taxa(s) aplicada(s)</th></tr>'
+      + f.byCategory.map(c => '<tr><td>' + esc(c.label) + '</td><td style="text-align:right">' + c.count + '</td><td style="text-align:right">' + BRL(c.gross) + '</td><td style="text-align:right">' + BRL(c.repasse) + '</td><td style="text-align:right">' + BRL(c.commission) + '</td><td style="text-align:right">' + pctTxt(c.effectivePct) + '</td><td><small>' + esc((c.ratesApplied||[]).map(x => x.rateLabel + ' (' + x.count + ')').join(' | ')) + '</small></td></tr>').join('')
+      + '</table>' : '';
   const byRateHtml = (f.byRate||[]).length > 1
-    ? '<h2>Resumo por taxa aplicada no mês</h2><p><small>A taxa mudou neste mês: cada linha é uma taxa da época, com os pedidos dela. Pedido antigo não é recalculado com taxa nova.</small></p><table><tr><th>Tipo</th><th>Taxa aplicada</th><th>% da casa</th><th>Pedidos</th><th>Valor dos pedidos</th><th>Valor do profissional</th><th>Comissão da casa</th></tr>'
-      + f.byRate.map(c => '<tr><td>' + esc(c.categoryLabel) + '</td><td>' + esc(c.rateLabel) + '<br><small>' + dt(c.firstAt) + ' a ' + dt(c.lastAt) + '</small></td><td style="text-align:right">' + pctTxt(c.housePctApplied) + '</td><td style="text-align:right">' + c.count + '</td><td style="text-align:right">' + BRL(c.gross) + '</td><td style="text-align:right">' + BRL(c.repasse) + '</td><td style="text-align:right">' + BRL(c.commission) + '</td></tr>').join('')
+    ? '<h2>Resumo por taxa aplicada no mês</h2><p><small>A taxa mudou neste mês: cada linha é uma taxa da época, com os pedidos dela. Pedido antigo não é recalculado com taxa nova.</small></p><table><tr><th>Tipo</th><th>Taxa aplicada</th><th>% efetiva da casa</th><th>Pedidos</th><th>Valor dos pedidos</th><th>Valor do profissional</th><th>Comissão da casa</th></tr>'
+      + f.byRate.map(c => '<tr><td>' + esc(c.categoryLabel) + '</td><td>' + esc(c.rateLabel) + '<br><small>' + dt(c.firstAt) + ' a ' + dt(c.lastAt) + '</small></td><td style="text-align:right">' + pctTxt(c.effectivePct!=null?c.effectivePct:c.housePctApplied) + '</td><td style="text-align:right">' + c.count + '</td><td style="text-align:right">' + BRL(c.gross) + '</td><td style="text-align:right">' + BRL(c.repasse) + '</td><td style="text-align:right">' + BRL(c.commission) + '</td></tr>').join('')
       + '</table>'
     : '';
   const w = window.open('', '_blank');
@@ -6766,8 +6789,8 @@ A.printFiscal = function(){
     + '<div class="kv"><span>Taxas Asaas registradas (' + t.feesUnknownCount + ' pedido(s) sem taxa registrada)</span><b>' + BRL(t.feesKnown) + '</b></div>'
     + '<div class="kv"><span>Comissão após taxas registradas</span><b>' + BRL(t.commissionNetAfterKnownFees) + '</b></div>'
     + '<div class="kv"><span>Estornos/créditos do mês</span><b>' + BRL(t.refundTotal) + '</b></div>'
-    + byRateHtml
-    + '<h2>Detalhe por pedido pago</h2><table><tr><th>Pagamento</th><th>Tipo</th><th>Cliente</th><th>Recebedor</th><th>Valor do pedido</th><th>Valor do profissional</th><th>Comissão da casa</th><th>% da casa neste pedido</th><th>Taxa Asaas</th></tr>'
+    + yearHtml + byCatHtml + byRateHtml
+    + '<h2>Detalhe por pedido pago</h2><table><tr><th>Pagamento</th><th>Tipo</th><th>Cliente</th><th>Recebedor</th><th>Valor do pedido</th><th>Valor do profissional</th><th>Comissão da casa</th><th>% efetiva da casa neste pedido</th><th>Taxa Asaas</th></tr>'
     + (rowsHtml || '<tr><td colspan="9">Nenhum pedido pago neste mês.</td></tr>') + '</table>'
     + '<h2>Observações</h2>' + (f.notes||[]).map(n => '<p><small>' + esc(n) + '</small></p>').join('')
     + '<script>window.onload=function(){window.print()}<\/script></body></html>');
@@ -6791,16 +6814,35 @@ function fiscalReportHtml(){
   <div class="kv"><span>🏦 Taxas Asaas registradas${t.feesUnknownCount ? ' · ⚠️ ' + t.feesUnknownCount + ' pedido(s) sem taxa registrada (conferir no Asaas)' : ''}</span><b>${BRL(t.feesKnown)}</b></div>
   <div class="kv"><span><b>Sua comissão após taxas registradas</b>${t.feesUnknownCount ? ' (pode baixar com as taxas não registradas)' : ''}</span><b>${BRL(t.commissionNetAfterKnownFees)}</b></div>
   <div class="kv"><span>↩️ Estornos/créditos registrados no mês (${t.refundCount})</span><b>${BRL(t.refundTotal)}</b></div>
-  ${Math.abs(t.unclassified) >= 0.01 ? `<div class="kv"><span>❔ Diferença não classificada (bruto − repasse − comissão; ex.: entrega da lojinha)</span><b>${BRL(t.unclassified)}</b></div>` : ''}
+  ${Math.abs(t.unclassified) >= 0.01 ? `<div class="kv"><span>❔ Diferença não classificada (bruto − repasse − comissão)</span><b>${BRL(t.unclassified)}</b></div>` : ''}
+  ${f.yearMeter ? (() => { const ym = f.yearMeter;
+    const pctBar = Math.max(0, Math.min(100, ym.pctOfCeiling || 0));
+    const color = ym.level === 'estourou' || ym.level === 'perigo' ? '#c0392b' : ym.level === 'atencao' ? '#e67e22' : '#1a7f37';
+    const alert = ym.level === 'estourou' ? '🚨 Passou do teto configurado — fale com o contador já.'
+      : ym.level === 'perigo' ? '🚨 Perigo: passou de 90% do teto (só comissão do CuidaGo).'
+      : ym.level === 'atencao' ? '⚠️ Atenção: passou de 70% do teto (só comissão do CuidaGo).'
+      : '✅ Dentro do teto configurado (só comissão do CuidaGo).';
+    return `<div style="border:2px solid ${color};border-radius:12px;padding:10px;margin:10px 0">
+    <h4 style="margin:0 0 6px">📏 Medidor do ano ${esc(ym.year)} / teto MEI</h4>
+    <p class="small" style="margin:0 0 8px">O teto conta <b>só sua comissão/receita</b> — o bruto que passou pelo app <b>não é seu faturamento e não soma no teto</b>, senão estoura o MEI fácil. Receita fora do CuidaGo (cursos/Hotmart) entra à parte: contador confirma ocupação e teto proporcional.</p>
+    <div style="background:#e5e7eb;border-radius:999px;height:16px;overflow:hidden"><div style="background:${color};height:16px;width:${pctBar}%"></div></div>
+    <div class="kv"><span><b>Sua comissão acumulada no ano (base que você declara)</b></span><b>${BRL(ym.commissionAccumulated)} · ${pctTxt(ym.pctOfCeiling)} do teto</b></div>
+    <div class="kv"><span>Teto MEI anual configurado</span><b>${BRL(ym.ceiling)} · falta ${BRL(ym.remaining)}</b></div>
+    <div class="kv"><span>Bruto que passou pelo app no ano — <b>não soma no teto</b></span><b>${BRL(ym.grossAccumulated)}</b></div>
+    <div class="kv"><span>Repasse de terceiro no ano</span><b>${BRL(ym.repasseAccumulated)}</b></div>
+    <p class="small" style="margin:6px 0"><b>${alert}</b></p>
+    <div class="row"><div><label>Teto MEI anual (R$) — editável</label><input id="fiscal-mei-ceiling" type="number" min="1000" step="0.01" value="${ym.ceiling}"></div>
+    <div style="display:flex;align-items:flex-end"><button class="btn btn-blue" style="width:auto" onclick="A.saveMeiCeiling()">Salvar teto</button></div></div>
+    </div>`; })() : ''}
   ${(f.byCategory||[]).length ? `<h4 style="margin:12px 0 4px">Por tipo de serviço</h4>` + f.byCategory.map(c =>
-    `<div class="kv"><span>${esc(c.label)} · ${c.count} pago(s)<br><span class="small muted">taxa(s) do mês: ${esc((c.ratesApplied||[]).map(x => x.rateLabel + ' (' + x.count + ')').join(' | ') || '—')}</span></span><span>valor dos pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : '<p class="small muted">Nenhum pedido pago neste mês — relatório zerado, sem número inventado.</p>'}
+    `<div class="kv"><span>${esc(c.label)} · ${c.count} pago(s)<br><span class="small muted">taxa(s) do mês: ${esc((c.ratesApplied||[]).map(x => x.rateLabel + ' (' + x.count + ')').join(' | ') || '—')}</span></span><span>valor dos pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b> (${pctTxt(c.effectivePct)} efetiva)</span></div>`).join('') : '<p class="small muted">Nenhum pedido pago neste mês — relatório zerado, sem número inventado.</p>'}
   ${(f.byRate||[]).length > 1 ? `<h4 style="margin:12px 0 4px">Resumo por taxa aplicada no mês</h4><p class="small muted">A taxa mudou neste mês: cada linha é a taxa da época, com os pedidos dela. Pedido antigo não é recalculado com a taxa nova.</p>` + f.byRate.map(c =>
-    `<div class="kv"><span>${esc(c.categoryLabel)} · <b>${esc(c.rateLabel)}</b> · ${c.count} pedido(s)<br><span class="small muted">${dt(c.firstAt)} a ${dt(c.lastAt)}</span></span><span>pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b> (${pctTxt(c.housePctApplied)})</span></div>`).join('') : ''}
+    `<div class="kv"><span>${esc(c.categoryLabel)} · <b>${esc(c.rateLabel)}</b> · ${c.count} pedido(s)<br><span class="small muted">${dt(c.firstAt)} a ${dt(c.lastAt)}</span></span><span>pedidos <b>${BRL(c.gross)}</b> · profissional <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b> (${pctTxt(c.effectivePct!=null?c.effectivePct:c.housePctApplied)} efetiva)</span></div>`).join('') : ''}
   ${(f.byReceiver||[]).length ? `<h4 style="margin:12px 0 4px">Por recebedor</h4>` + f.byReceiver.slice(0,30).map(c =>
     `<div class="kv"><span>${esc(c.name)}${c.label ? ' · ' + esc(c.label) : ''} · ${c.count} pedido(s)</span><span>repasse <b>${BRL(c.repasse)}</b> · sua comissão <b>${BRL(c.commission)}</b></span></div>`).join('') : ''}
   ${(f.rows||[]).length ? `<h4 style="margin:12px 0 4px">Detalhe por pedido pago</h4>` + f.rows.slice(0,100).map(r =>
     `<div class="card" style="margin:6px 0"><div class="kv"><span>${esc(r.categoryLabel)} · ${esc(r.whatLabel||'')}<br><span class="small muted">${dt(r.at)} · ${esc(r.clientName||'cliente')}${r.professionalName ? ' → ' + esc(r.professionalName) : ''}${r.method ? ' · ' + esc(r.method) : ''}${r.chargeId ? ' · cobrança ' + esc(r.chargeId) : ''}</span></span><b>${BRL(r.total)}</b></div>
-    <div class="small muted">Valor do pedido: <b>${BRL(r.total)}</b> · Valor do profissional: <b>${BRL(r.professionalPart)}</b> · <b>Sua comissão: ${BRL(r.housePart)} (${pctTxt(r.housePctApplied)} neste pedido)</b><br>Taxa aplicada: ${esc(r.rateLabel||'—')} · Taxa Asaas: ${r.fee==null ? 'não registrado' : BRL(r.fee)}</div></div>`).join('') : ''}
+    <div class="small muted">Valor do pedido: <b>${BRL(r.total)}</b> · Valor do profissional: <b>${BRL(r.professionalPart)}</b> · <b>Sua comissão: ${BRL(r.housePart)} (${pctTxt(r.housePctApplied)} efetiva neste pedido)</b><br>Taxa aplicada: ${esc(r.rateLabel||'—')} · Taxa Asaas: ${r.fee==null ? 'não registrado' : BRL(r.fee)}</div></div>`).join('') : ''}
   ${(f.refunds||[]).length ? `<h4 style="margin:12px 0 4px">Estornos e créditos do mês</h4>` + f.refunds.map(r =>
     `<div class="kv"><span>${esc(r.categoryLabel||'')} · ${esc(r.kind)} · ${dt(r.at)} · ${esc(r.clientName||'')}</span><b>- ${BRL(r.amount)}</b></div>`).join('') : ''}
   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
@@ -6880,7 +6922,7 @@ function viewManagerStatement(){
   <p class="small muted">${asaas.balance!=null?'Consultado direto no Asaas: é o dinheiro que está lá dentro agora, esperando você sacar para o seu banco.':asaas.configured?'Não consegui consultar o saldo no Asaas agora'+(asaas.error?': '+esc(asaas.error):'')+'. Confira direto no Asaas — aqui nunca inventamos saldo.':'Asaas ainda não conectado no servidor.'}</p></div>
   <div class="card"><h3 style="margin-top:0">💡 Como funciona o dinheiro</h3>
   <p class="small">O cliente <b>paga antes</b> (Pix ou cartão) e o dinheiro cai na sua conta do <b>Asaas</b>. Depois ele é dividido: a maior parte é de quem trabalhou, e a sua parte fica para você sacar.</p>
-  <p class="small"><b>Exemplo de um plantão:</b> cliente pagou <b>R$ 195,00</b> → a cuidadora recebe <b>R$ 152,10</b> (78%) → <b>sua parte é R$ 42,90</b> (22%) → você saca essa parte pela sua chave Pix, aqui nesta tela.</p>
+  <p class="small"><b>Exemplo de um plantão:</b> cliente pagou <b>R$ 215,00</b> → a cuidadora recebe <b>${BRL(215*((A.settings&&A.settings.caregiverPct)||75)/100)}</b> (${(A.settings&&A.settings.caregiverPct)||75}%) → <b>sua parte é ${BRL(215*(100-((A.settings&&A.settings.caregiverPct)||75))/100)}</b> (${100-((A.settings&&A.settings.caregiverPct)||75)}%) → você saca essa parte pela sua chave Pix, aqui nesta tela.</p>
   <p class="small"><b>O que cada número quer dizer:</b><br>
   • <b>Você tem para receber</b> — sua parte de tudo que já foi pago (liberado + a liberar).<br>
   • <b>Disponível para saque</b> — sua parte já liberada; pode sacar agora.<br>
@@ -6890,7 +6932,7 @@ function viewManagerStatement(){
   • <b>Falta repassar</b> — parte do profissional/loja ainda não enviada (ex.: cartão aguardando liberação).<br>
   • <b>Recebimentos</b> — cada pagamento de cliente, um por um, com a divisão.<br>
   • <b>Estorno</b> — dinheiro devolvido ao cliente (cancelamento ou crédito no app).</p>
-  <p class="small muted">Divisão: cuidador e faxina 78% profissional / 22% sua; moto e carro 80% / 20%; lojas taxa embutida no preço (a loja recebe o valor dela inteiro).</p></div>
+  <p class="small muted">Divisão: cuidador ${(A.settings&&A.settings.caregiverPct)||75}% / sua comissão ${100-((A.settings&&A.settings.caregiverPct)||75)}%; faxina ${(A.settings&&A.settings.cleaningPct!=null?A.settings.cleaningPct:78)}% faxineiro(a) / sua comissão ${100-(A.settings&&A.settings.cleaningPct!=null?A.settings.cleaningPct:78)}%; moto e carro 80% / 20%; lojas taxa embutida no preço (a loja recebe o valor dela inteiro).</p></div>
   ${fiscalReportHtml()}
   <div class="card"><h3 style="margin-top:0">💸 Sacar a sua parte</h3>
   <div class="kv"><span>Disponível para saque agora (sua parte liberada)</span><b>${BRL(bal.available||0)}</b></div>
