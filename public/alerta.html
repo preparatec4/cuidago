@@ -40,7 +40,8 @@
     <div class="sino" aria-hidden="true">🚨</div>
     <h1 id="titulo">ALERTA CuidaGo!</h1>
     <p id="texto">Chegou um chamado para você.</p>
-    <a class="botao interesse" href="/baixar">✅ TENHO INTERESSE — CADASTRAR AGORA</a>
+    <button class="botao interesse" id="sim" type="button">✅ TENHO INTERESSE — CADASTRAR AGORA</button>
+    <button class="botao parar" id="nao" type="button">❌ Não tenho interesse</button>
     <button class="botao som" id="tocar" type="button">🔊 Tocar a sirene</button>
     <button class="botao parar" id="parar" type="button">Parar a sirene</button>
     <p class="rodape">CuidaGo — delivery de cuidadores de idosos, profissionais de limpeza, motoristas e motoqueiros.</p>
@@ -93,6 +94,26 @@
   }
   document.getElementById('tocar').addEventListener('click', sirene);
   document.getElementById('parar').addEventListener('click', parar);
+  function responder(interesse, depois) {
+    var token = params.get('t') || '';
+    if (!token) { depois(); return; }
+    fetch('/api/alerta-resposta', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: token, interesse: interesse, tipo: tipo })
+    }).then(depois, depois);
+  }
+  document.getElementById('sim').addEventListener('click', function () {
+    parar();
+    responder(true, function () { location.href = '/baixar'; });
+  });
+  document.getElementById('nao').addEventListener('click', function () {
+    parar();
+    document.body.style.animation = 'none';
+    document.body.style.background = '#263238';
+    document.getElementById('titulo').textContent = 'Tudo bem, obrigado!';
+    document.getElementById('texto').textContent = 'Registramos que você não tem interesse agora. Não vamos insistir.';
+    responder(false, function () {});
+  });
   sirene();
 })();
 </script>

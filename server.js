@@ -5526,6 +5526,26 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt });
   }
 
+  // Retorno do alerta SOS do Radar (Bruno 23/12): a pessoa clica no link
+  // /alerta?t=TOKEN e responde Tenho/Nao tenho interesse na tela dela.
+  // Token aleatorio gerado pelo Radar; aqui so guarda interesse + hora,
+  // sem nome/telefone. O Radar le o retorno pelo mesmo token.
+  if (method === 'POST' && pathname === '/api/alerta-resposta') {
+    if (authRateLimited(req, 'alerta-resposta', 60, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde um pouco.');
+    const token = String((body && body.token) || '');
+    if (!/^[A-Za-z0-9_-]{16,80}$/.test(token)) return sendErr(res, 400, 'Código do alerta inválido.');
+    if (!db.alertaRespostas || typeof db.alertaRespostas !== 'object') db.alertaRespostas = {};
+    db.alertaRespostas[token] = { interesse: !!(body && body.interesse), tipo: String((body && body.tipo) || '').slice(0, 30), at: Date.now() };
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (method === 'GET' && pathname === '/api/alerta-resposta') {
+    const token = new URL(req.url, 'http://localhost').searchParams.get('token') || '';
+    if (!/^[A-Za-z0-9_-]{16,80}$/.test(token)) return sendErr(res, 400, 'Código do alerta inválido.');
+    const r = (db.alertaRespostas && db.alertaRespostas[token]) || null;
+    return sendJson(res, 200, r ? { respondido: true, interesse: !!r.interesse, tipo: r.tipo || '', at: r.at } : { respondido: false });
+  }
+
   // Aceite dos termos SOMENTE no cadastro (Bruno 14/12): sem bloqueio de novo aceite p/ contas existentes.
   if (method === 'POST' && pathname === '/api/auth/accept-terms') {
     const u = needAuth(); if (!u) return;
