@@ -2459,6 +2459,12 @@ function seedData() {
         features:'Tudo do Profissional · prioridade nos pedidos urgentes · acompanhamento de perto' },
     ],
     buscadorSubscribers: [], // {id,name,phone,email,niche,city,packageId,packageName,status,startsAt,expiresAt,notes,createdAt,updatedAt}
+    // Mega Aulao Gratuito Auxiliar de Necropsia (Bruno 2026-12-23): pagina
+    // publica separada /mega-aulao-necropsia, cadastros SO na Gestora.
+    megaAulao: { config: { open: true, date: '', note: '',
+        groupLink: 'https://chat.whatsapp.com/H9j68DocMnUBmpekWtzWIy',
+        times: [ { id: '18h', label: '18h', capacity: 24 }, { id: '19h', label: '19h', capacity: 23 }, { id: '20h', label: '20h', capacity: 23 } ] },
+      registrations: [] },
     visitCounter: { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {}, byRolePage: {}, rolePageStartedAt: null }, // contador real de visitas (Bruno 2026-12-22), sem numero inventado
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
@@ -2653,6 +2659,11 @@ function normalizeDb(parsed) {
   // contatos públicos já encontrados; depois vale o estado salvo/Gestora.
   if (!Array.isArray(out.buscadorPackages)) out.buscadorPackages = seed.buscadorPackages;
   if (!Array.isArray(out.buscadorSubscribers)) out.buscadorSubscribers = [];
+  // Mega Aulao: garante config/cadastros em banco antigo, sem apagar nada.
+  if (!out.megaAulao || typeof out.megaAulao !== 'object') out.megaAulao = seed.megaAulao;
+  out.megaAulao.config = { ...seed.megaAulao.config, ...(out.megaAulao.config || {}) };
+  if (!Array.isArray(out.megaAulao.config.times) || !out.megaAulao.config.times.length) out.megaAulao.config.times = seed.megaAulao.config.times;
+  if (!Array.isArray(out.megaAulao.registrations)) out.megaAulao.registrations = [];
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
@@ -6348,7 +6359,7 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
 // Páginas públicas de SEO (Google orgânico): URL limpa -> arquivo .html em public/
-const SEO_PAGES = new Set(['privacidade', 'termos', 'cuidador-de-idosos-contagem', 'cuidador-de-idosos-belo-horizonte', 'cuidador-de-idosos-betim', 'acompanhante-hospitalar', 'cuidador-de-idosos-ibirite', 'cuidador-de-idosos-ribeirao-das-neves', 'cuidador-de-idosos-nova-lima', 'cuidador-de-idosos-sabara', 'cuidador-de-idosos-santa-luzia', 'cuidador-de-idosos-vespasiano', 'cuidador-de-idosos-lagoa-santa']);
+const SEO_PAGES = new Set(['mega-aulao-necropsia', 'privacidade', 'termos', 'cuidador-de-idosos-contagem', 'cuidador-de-idosos-belo-horizonte', 'cuidador-de-idosos-betim', 'acompanhante-hospitalar', 'cuidador-de-idosos-ibirite', 'cuidador-de-idosos-ribeirao-das-neves', 'cuidador-de-idosos-nova-lima', 'cuidador-de-idosos-sabara', 'cuidador-de-idosos-santa-luzia', 'cuidador-de-idosos-vespasiano', 'cuidador-de-idosos-lagoa-santa']);
 
 // Arquivos do app em memória + gzip + ETag: abertura repetida não relê disco
 // nem rebaixa app.js/style.css (versão na URL = cache imutável no celular).
@@ -7953,6 +7964,153 @@ async function handleApi(req, res, pathname, body) {
       updatedAt: Date.now(),
     };
   };
+
+  // ---- Mega Aulão Gratuito (Bruno 2026-12-23) ----------------------------
+  // Página pública separada /mega-aulao-necropsia (100% Prepara Téc).
+  // Cadastro cai aqui no banco; Bruno vê SÓ na Gestora > 🎓 Mega Aulão.
+  // Vagas são reais: capacidade do horário menos cadastros ativos.
+  const megaStore = () => {
+    if (!db.megaAulao || typeof db.megaAulao !== 'object') db.megaAulao = { config: {}, registrations: [] };
+    if (!db.megaAulao.config || typeof db.megaAulao.config !== 'object') db.megaAulao.config = {};
+    if (!Array.isArray(db.megaAulao.config.times) || !db.megaAulao.config.times.length) {
+      db.megaAulao.config.times = [{ id: '18h', label: '18h', capacity: 24 }, { id: '19h', label: '19h', capacity: 23 }, { id: '20h', label: '20h', capacity: 23 }];
+    }
+    if (!Array.isArray(db.megaAulao.registrations)) db.megaAulao.registrations = [];
+    return db.megaAulao;
+  };
+  const MEGA_ACTIVE = ['novo', 'confirmado', 'compareceu', 'faltou'];
+  const megaTimesView = () => {
+    const st = megaStore();
+    return st.config.times.map(t => {
+      const capacity = Math.max(0, Math.min(1000, parseInt(t.capacity, 10) || 0));
+      const taken = st.registrations.filter(r => r.timeId === t.id && MEGA_ACTIVE.includes(r.status)).length;
+      const waitlist = st.registrations.filter(r => r.timeId === t.id && r.status === 'lista_espera').length;
+      return { id: String(t.id), label: String(t.label || t.id), capacity, taken, waitlist, remaining: Math.max(0, capacity - taken) };
+    });
+  };
+  const megaPublicView = () => {
+    const st = megaStore();
+    const times = megaTimesView();
+    return { open: st.config.open !== false, date: st.config.date || '', note: st.config.note || '',
+      times, totalCapacity: times.reduce((a, t) => a + t.capacity, 0),
+      totalRemaining: times.reduce((a, t) => a + t.remaining, 0),
+      totalTaken: times.reduce((a, t) => a + t.taken, 0) };
+  };
+  const megaManagerView = () => {
+    const st = megaStore();
+    const regs = [...st.registrations].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map(r => { const { clickToken, ...rest } = r; return rest; });
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    return { config: { open: st.config.open !== false, date: st.config.date || '', note: st.config.note || '',
+        groupLink: st.config.groupLink || '', times: megaTimesView() },
+      registrations: regs,
+      counts: { total: regs.length,
+        ativos: regs.filter(r => MEGA_ACTIVE.includes(r.status)).length,
+        hoje: regs.filter(r => (r.createdAt || 0) >= today.getTime()).length,
+        grupo: regs.filter(r => r.groupClickedAt).length,
+        espera: regs.filter(r => r.status === 'lista_espera').length,
+        cancelados: regs.filter(r => r.status === 'cancelado').length } };
+  };
+  if (method === 'GET' && pathname === '/api/mega-aulao') {
+    return sendJson(res, 200, megaPublicView());
+  }
+  if (method === 'POST' && pathname === '/api/mega-aulao/inscricao') {
+    if (authRateLimited(req, 'mega-aulao', 20, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
+    const b = body || {};
+    if (String(b.website || '').trim()) return sendJson(res, 200, { ok: true, updated: false, registration: null, groupLink: megaStore().config.groupLink || '' }); // honeypot: robo nao salva
+    const st = megaStore();
+    if (st.config.open === false) return sendErr(res, 403, 'As inscrições do Mega Aulão estão fechadas no momento. Fale com a escola pelo WhatsApp 31 98260-3167.');
+    const name = String(b.name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (name.split(' ').filter(Boolean).length < 2) return sendErr(res, 400, 'Informe seu nome completo.');
+    let phone = String(b.phone || '').replace(/\D/g, '');
+    if (phone.startsWith('55') && phone.length >= 12) phone = phone.slice(2);
+    if (!/^[1-9][0-9](9[0-9]{8}|[2-9][0-9]{7})$/.test(phone)) return sendErr(res, 400, 'WhatsApp inválido. Confira o DDD e o número (ex.: 31 99999-9999).');
+    const city = String(b.city || '').trim().slice(0, 100);
+    if (city.length < 2) return sendErr(res, 400, 'Informe sua cidade/bairro.');
+    if (b.lgpd !== true) return sendErr(res, 400, 'Marque a autorização para a escola falar com você sobre o aulão.');
+    const times = megaTimesView();
+    const time = times.find(t => t.id === String(b.timeId || ''));
+    if (!time) return sendErr(res, 400, 'Escolha um horário do aulão.');
+    const wantWaitlist = b.waitlist === true;
+    const existing = st.registrations.find(r => r.phone === phone);
+    const alreadyCountedHere = existing && existing.timeId === time.id && MEGA_ACTIVE.includes(existing.status);
+    if (!wantWaitlist && time.remaining <= 0 && !alreadyCountedHere) {
+      return sendErr(res, 409, 'Esse horário lotou agora. Escolha outro horário ou entre na lista de espera.', { code: 'mega_full', ...megaPublicView() });
+    }
+    const now = Date.now();
+    const ref = String(b.ref || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
+    let reg = existing;
+    if (reg) {
+      reg.name = name; reg.city = city; reg.timeId = time.id; reg.timeLabel = time.label;
+      reg.area = b.area === true; reg.ref = ref || reg.ref || ''; reg.updatedAt = now;
+      if (reg.status === 'cancelado') reg.status = wantWaitlist ? 'lista_espera' : 'novo';
+      else if (wantWaitlist && !MEGA_ACTIVE.includes(reg.status)) reg.status = 'lista_espera';
+      else if (!wantWaitlist && reg.status === 'lista_espera') reg.status = 'novo';
+      if (!reg.clickToken) reg.clickToken = crypto.randomBytes(16).toString('hex');
+    } else {
+      reg = { id: nextId('mega'), name, phone, city, timeId: time.id, timeLabel: time.label,
+        area: b.area === true, ref, status: wantWaitlist ? 'lista_espera' : 'novo',
+        groupClickedAt: null, clickToken: crypto.randomBytes(16).toString('hex'),
+        createdAt: now, updatedAt: now };
+      st.registrations.push(reg);
+    }
+    await saveDb();
+    return sendJson(res, existing ? 200 : 201, { ok: true, updated: !!existing,
+      registration: { id: reg.id, name: reg.name, timeId: reg.timeId, timeLabel: reg.timeLabel, status: reg.status },
+      clickToken: reg.clickToken, groupLink: st.config.groupLink || '', date: st.config.date || '',
+      ...megaPublicView() });
+  }
+  if (method === 'POST' && pathname === '/api/mega-aulao/grupo-clique') {
+    if (authRateLimited(req, 'mega-grupo', 60, 15 * 60000, true)) return sendJson(res, 200, { ok: true });
+    const st = megaStore();
+    const reg = st.registrations.find(r => r.id === String((body && body.id) || ''));
+    if (reg && reg.clickToken && String((body && body.token) || '') === reg.clickToken && !reg.groupClickedAt) {
+      reg.groupClickedAt = Date.now(); await saveDb();
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+  if (method === 'GET' && pathname === '/api/manager/mega-aulao') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, megaManagerView());
+  }
+  if ((method === 'PUT' || method === 'PATCH') && pathname === '/api/manager/mega-aulao/config') {
+    const u = needRole(['manager']); if (!u) return;
+    const st = megaStore(); const b = body || {};
+    const date = String(b.date || '').trim();
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendErr(res, 400, 'Data inválida. Use o calendário ou deixe em branco.');
+    const groupLink = String(b.groupLink || '').trim().slice(0, 300);
+    if (groupLink && !/^https:\/\/(chat\.whatsapp\.com|wa\.me)\//.test(groupLink)) return sendErr(res, 400, 'Link do grupo inválido. Cole o link de convite do WhatsApp (chat.whatsapp.com/...).');
+    let times = st.config.times;
+    if (Array.isArray(b.times)) {
+      if (!b.times.length || b.times.length > 6) return sendErr(res, 400, 'Deixe de 1 a 6 horários.');
+      times = b.times.map((t, i) => {
+        const label = String((t && t.label) || '').trim().slice(0, 20);
+        const capacity = Math.max(0, Math.min(1000, parseInt(t && t.capacity, 10) || 0));
+        const id = String((t && t.id) || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || ('h' + (i + 1));
+        return { id, label: label || id, capacity };
+      });
+      if (new Set(times.map(t => t.id)).size !== times.length) return sendErr(res, 400, 'Horários repetidos. Confira os horários.');
+    }
+    st.config = { ...st.config, open: b.open !== false, date, groupLink, times,
+      note: String(b.note || '').trim().slice(0, 300) };
+    await saveDb();
+    return sendJson(res, 200, megaManagerView());
+  }
+  const megaRegMatch = pathname.match(/^\/api\/manager\/mega-aulao\/inscricoes\/([^/]+)$/);
+  if ((method === 'PATCH' || method === 'DELETE') && megaRegMatch) {
+    const u = needRole(['manager']); if (!u) return;
+    const st = megaStore();
+    const idx = st.registrations.findIndex(r => r.id === decodeURIComponent(megaRegMatch[1]));
+    if (idx < 0) return sendErr(res, 404, 'Inscrição não encontrada.');
+    if (method === 'DELETE') { st.registrations.splice(idx, 1); await saveDb(); return sendJson(res, 200, megaManagerView()); }
+    const status = String((body && body.status) || '');
+    if (!['novo', 'confirmado', 'compareceu', 'faltou', 'cancelado', 'lista_espera'].includes(status)) return sendErr(res, 400, 'Situação inválida.');
+    st.registrations[idx].status = status;
+    st.registrations[idx].updatedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, megaManagerView());
+  }
+
   if (method === 'GET' && pathname === '/api/manager/buscador') {
     const u = needRole(['manager']); if (!u) return;
     return sendJson(res, 200, buscadorView());

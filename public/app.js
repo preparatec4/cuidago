@@ -16,8 +16,9 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null, mega: null },
   buscadorFilter: 'all', buscadorEditSubId: '', buscadorEditPkgId: '', buscadorSearch: '',
+  megaSearch: '', megaTimeFilter: 'all', megaStatusFilter: 'all',
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
@@ -386,7 +387,7 @@ function setTabbar(){
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'rental'
     ? [['home','Pedidos','🛏️'],['items','Meus itens','🧰'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}${id==='rentals'&&A.managerRentalPending>0?`<span class="msg-badge blink">${A.managerRentalPending}</span>`:''}</button>`).join('');
@@ -408,6 +409,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
     ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); }); }
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
   if (A.user && A.user.role==='manager' && tab==='buscador') A.refreshBuscador();
+  if (A.user && A.user.role==='manager' && tab==='mega') A.refreshMega();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
@@ -5704,6 +5706,7 @@ function viewManager(){
   if (A.tab==='ads') return viewManagerAds();
   if (A.tab==='radar') return viewManagerRadar();
   if (A.tab==='buscador') return viewManagerBuscador();
+  if (A.tab==='mega') return viewManagerMega();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='rentals') return viewManagerRentals();
   if (A.tab==='people') return viewManagerPeople();
@@ -7209,6 +7212,139 @@ function viewManagerRadar(){
       <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteLead('${l.id}')">🗑️ Excluir lead</button>
       </div></div>`;
   }).join('') : '<div class="empty">Ninguém com essas características no Radar ainda. Tente outro serviço, cidade ou característica, ou adicione uma pessoa encontrada.</div>';
+  return h;
+}
+
+
+/* ---------- 🎓 Mega Aulão (só Gestora, Bruno 2026-12-23) ----------
+   Página pública separada /mega-aulao-necropsia; quem se cadastra cai
+   aqui: nome, WhatsApp, cidade, horário, vagas reais e grupo. */
+A.refreshMega = async function(){
+  try { A.manager.mega = await api('GET','/manager/mega-aulao');
+    if (A.tab==='mega' && !isEditing()) render();
+  } catch(e){ if (A.tab==='mega'){ A.err=e.message; render(); } }
+};
+function megaApply(r,msg){ A.manager.mega=r; A.msg=msg||''; A.err=''; render(); }
+A.setMegaSearch = function(v){ A.megaSearch=v; render();
+  const el=document.getElementById('mega-search');
+  if (el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+A.setMegaFilter = function(kind,v){ if(kind==='time')A.megaTimeFilter=v; else A.megaStatusFilter=v; render(); };
+A.saveMegaConfig = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  const times=[0,1,2].map(i=>({ id:f.get('timeId'+i), label:f.get('timeLabel'+i), capacity:f.get('timeCap'+i) }))
+    .filter(t=>String(t.label||'').trim());
+  try {
+    const r=await api('PATCH','/manager/mega-aulao/config',{
+      open:f.get('open')==='on', date:f.get('date')||'', groupLink:f.get('groupLink')||'',
+      note:f.get('note')||'', times });
+    megaApply(r,'✅ Mega Aulão atualizado — a página pública já reflete data, horários e vagas.');
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.setMegaStatus = async function(id,status){
+  try { const r=await api('PATCH','/manager/mega-aulao/inscricoes/'+encodeURIComponent(id),{status});
+    megaApply(r, status==='cancelado'?'Inscrição cancelada — a vaga voltou para a página.':'✅ Situação atualizada.');
+  } catch(e){ A.err=e.message; render(); }
+};
+A.deleteMegaReg = async function(id){
+  const reg=((A.manager.mega||{}).registrations||[]).find(x=>x.id===id);
+  if (!confirm('Excluir a inscrição de '+(reg?reg.name:'esta pessoa')+' do Mega Aulão?\n\nSai da lista e libera a vaga. Não apaga ninguém do CuidaGo.')) return;
+  try { const r=await api('DELETE','/manager/mega-aulao/inscricoes/'+encodeURIComponent(id));
+    megaApply(r,'🗑️ Inscrição excluída do Mega Aulão.');
+  } catch(e){ A.err=e.message; render(); }
+};
+function megaFilteredRegs(){
+  const regs=(A.manager.mega||{}).registrations||[];
+  const q=A.megaSearch.trim().toLowerCase(), qd=q.replace(/\D/g,'');
+  return regs.filter(r=>
+    (A.megaTimeFilter==='all'||r.timeId===A.megaTimeFilter) &&
+    (A.megaStatusFilter==='all'||r.status===A.megaStatusFilter) &&
+    (!q || String(r.name||'').toLowerCase().includes(q) || (qd && String(r.phone||'').includes(qd)) || String(r.city||'').toLowerCase().includes(q)));
+}
+A.exportMegaCsv = function(){
+  const regs=megaFilteredRegs();
+  const cell=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  const rows=[['Nome','WhatsApp','Cidade/bairro','Horario','Ja trabalha na area','Situacao','Clicou no grupo','Origem','Cadastrado em']];
+  const stLabel={novo:'novo',confirmado:'confirmado',compareceu:'compareceu',faltou:'faltou',cancelado:'cancelado',lista_espera:'lista de espera'};
+  regs.forEach(r=>rows.push([r.name,r.phone,r.city,r.timeLabel||r.timeId,r.area?'sim':'nao',stLabel[r.status]||r.status,r.groupClickedAt?'sim':'nao',r.ref||'',new Date(r.createdAt).toLocaleString('pt-BR')]));
+  const blob=new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(';')).join('\n')],{type:'text/csv;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='mega-aulao-inscritos.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+};
+function viewManagerMega(){
+  const data=A.manager.mega;
+  let h=`<h1>🎓 Mega Aulão</h1>${banner()}
+  <p class="muted small"><b>Só você, Gestora, vê esta aba.</b> A página pública separada é <b>cuidagoapp.com.br/mega-aulao-necropsia</b> (100% Prepara Téc, sem cara de CuidaGo). Quem se cadastra lá cai aqui: nome, WhatsApp, cidade, horário e se entrou no grupo. Sem planilha.</p>
+  <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
+    <a class="btn btn-blue btn-sm" href="/mega-aulao-necropsia" target="_blank" rel="noopener">👀 Abrir a página do aulão</a>
+    <button class="btn btn-ghost btn-sm" onclick="A.refreshMega()">↻ Atualizar inscritos</button>
+  </div>`;
+  if (!data) return h+`<div class="empty">Carregando inscritos do Mega Aulão…</div>`;
+  const cfg=data.config||{}, counts=data.counts||{}, times=cfg.times||[];
+  const totalCap=times.reduce((a,t)=>a+(t.capacity||0),0);
+  const totalRem=times.reduce((a,t)=>a+(t.remaining||0),0);
+  h+=`<div class="monitor-stats">
+    <div><b>${counts.ativos||0}</b><span>inscritos ativos</span></div>
+    <div><b>${totalRem}</b><span>vagas restantes de ${totalCap}</span></div>
+    <div><b>${counts.hoje||0}</b><span>cadastros hoje</span></div>
+    <div><b>${counts.grupo||0}</b><span>clicaram p/ entrar no grupo</span></div>
+    <div class="${counts.espera?'warn':''}"><b>${counts.espera||0}</b><span>na lista de espera</span></div>
+    <div><b>${counts.total||0}</b><span>cadastros no total</span></div>
+  </div>
+  <div class="card" style="border:2px solid var(--blue)"><h3 style="margin-top:0">⚙️ Configurar o aulão</h3>
+  <p class="small muted">${cfg.date?'Data atual na página: <b>'+esc(cfg.date.split('-').reverse().join('/'))+'</b> (com contagem regressiva).':'<b>Sem data definida:</b> a página mostra “próxima turma — inscrições abertas” e já capta cadastro. Defina a data aqui quando decidir.'} Salvar reflete na página na hora.</p>
+  <form onsubmit="return A.saveMegaConfig(event)">
+    <div class="row"><div><label>Data do aulão</label><input type="date" name="date" value="${esc(cfg.date||'')}"></div>
+    <div><label>Inscrições</label><label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" name="open" ${cfg.open!==false?'checked':''} style="width:auto;margin:0"> Abertas na página</label></div></div>
+    <label>Link do grupo de WhatsApp (pós-cadastro)</label>
+    <input name="groupLink" value="${esc(cfg.groupLink||'')}" placeholder="https://chat.whatsapp.com/...">
+    ${times.map((t,i)=>`<div class="row">
+      <input type="hidden" name="timeId${i}" value="${esc(t.id)}">
+      <div><label>Horário ${i+1}</label><input name="timeLabel${i}" value="${esc(t.label)}" placeholder="Ex.: 18h"></div>
+      <div><label>Vagas nesse horário</label><input name="timeCap${i}" type="number" min="0" max="1000" value="${t.capacity}"></div>
+      <div><label>Ocupadas / restantes</label><div style="padding:12px 2px;font-weight:900">${t.taken} ocupadas · <span style="color:${t.remaining?'var(--blue-dark)':'#b00020'}">${t.remaining} restantes</span>${t.waitlist?' · '+t.waitlist+' na espera':''}</div></div>
+    </div>`).join('')}
+    <button class="btn btn-green" type="submit">Salvar configuração do aulão</button>
+  </form></div>`;
+
+  const regs=megaFilteredRegs();
+  const stLabel={novo:'🆕 novo',confirmado:'✅ confirmado',compareceu:'🎓 compareceu',faltou:'🚫 faltou',cancelado:'✖️ cancelado',lista_espera:'⏳ lista de espera'};
+  const stPill={novo:'blue',confirmado:'green',compareceu:'green',faltou:'amber',cancelado:'grey',lista_espera:'amber'};
+  h+=`<h2>👥 Inscritos (${regs.length}${regs.length!==(data.registrations||[]).length?' de '+(data.registrations||[]).length:''})</h2>
+  <div class="card">
+    <label>Buscar por nome, WhatsApp ou cidade</label>
+    <input id="mega-search" value="${esc(A.megaSearch)}" placeholder="Ex.: Maria, 99999, Eldorado" oninput="A.setMegaSearch(this.value)">
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">
+      <div><label>Horário</label><select onchange="A.setMegaFilter('time',this.value)">
+        <option value="all" ${A.megaTimeFilter==='all'?'selected':''}>Todos os horários</option>
+        ${times.map(t=>`<option value="${esc(t.id)}" ${A.megaTimeFilter===t.id?'selected':''}>${esc(t.label)} (${t.taken}/${t.capacity})</option>`).join('')}
+      </select></div>
+      <div><label>Situação</label><select onchange="A.setMegaFilter('status',this.value)">
+        <option value="all" ${A.megaStatusFilter==='all'?'selected':''}>Todas</option>
+        ${Object.keys(stLabel).map(st=>`<option value="${st}" ${A.megaStatusFilter===st?'selected':''}>${stLabel[st]}</option>`).join('')}
+      </select></div>
+    </div>
+    <button class="btn btn-ghost btn-sm" style="margin-top:10px" onclick="A.exportMegaCsv()">⬇️ Exportar esta lista (CSV)</button>
+  </div>`;
+  if (!regs.length) return h+`<div class="empty">${(data.registrations||[]).length?'Ninguém bate com essa busca/filtro.':'Nenhum inscrito ainda. Divulgue o link <b>cuidagoapp.com.br/mega-aulao-necropsia</b> — cada cadastro aparece aqui na hora.'}</div>`;
+  h+=regs.map(r=>{
+    const phone=String(r.phone||'').replace(/\D/g,'');
+    const wa='https://wa.me/55'+phone+'?text='+encodeURIComponent('Olá, '+(String(r.name||'').split(' ')[0]||'')+'! Aqui é da Prepara Téc. Vi seu cadastro no Mega Aulão Gratuito de Auxiliar de Necropsia, turma das '+(r.timeLabel||r.timeId)+(cfg.date?', dia '+cfg.date.split('-').reverse().join('/'):'')+'. Posso confirmar sua vaga?');
+    return `<div class="card" style="${r.status==='cancelado'?'opacity:.6':''}">
+    <h3 style="margin:0">${esc(r.name)} <span class="pill ${stPill[r.status]||'grey'}">${stLabel[r.status]||esc(r.status)}</span>
+    ${r.groupClickedAt?'<span class="pill green">💬 clicou no grupo</span>':'<span class="pill grey">ainda não clicou no grupo</span>'}</h3>
+    <p class="small" style="margin:7px 0">
+      🕕 <b>${esc(r.timeLabel||r.timeId)}</b> · 📍 ${esc(r.city||'—')} · ${r.area?'já trabalha na área':'começando do zero'}<br>
+      📱 ${esc(r.phone||'—')} · cadastrado em ${dt(r.createdAt)}${r.ref?' · veio de: '+esc(r.ref):''}
+    </p>
+    <div class="row" style="flex-wrap:wrap;align-items:center">
+      <a class="btn btn-green btn-sm" href="${wa}" target="_blank" rel="noopener">💬 Chamar no WhatsApp</a>
+      <select style="width:auto" onchange="A.setMegaStatus('${r.id}',this.value)" aria-label="Situação">
+        ${Object.keys(stLabel).map(st=>`<option value="${st}" ${r.status===st?'selected':''}>${stLabel[st]}</option>`).join('')}
+      </select>
+      <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteMegaReg('${r.id}')">🗑️ Excluir</button>
+    </div></div>`;
+  }).join('');
   return h;
 }
 
