@@ -2062,7 +2062,7 @@ function seedData() {
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
     tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
-    rentalItems: [], rentalOrders: [], // locacao de camas/utensilios (Bruno 2026-12-23)
+    rentalItems: [], rentalOrders: [], rentalContracts: [], // locacao + contratos adaptados (Bruno 2026-12-23)
     managerNotifications: [], // cadastros e avisos internos da Gestora
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
@@ -2218,7 +2218,7 @@ function normalizeDb(parsed) {
   if (out.settings.delivery.storeFixedPrice15V2 !== true) {
     Object.assign(out.settings.delivery, { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15, storeFixedPriceV1: true, storeFixedPrice15V2: true });
   }
-  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications']) if (!Array.isArray(out[k])) out[k] = [];
+  for (const k of ['coupons','vouchers','bonusRules','recurrences','orderShares','supportTickets','withdrawRequests','tips','shopProducts','shopOrders','waitlist','pharmacies','pharmacyProducts','deliveryOrders','managerNotifications','rentalItems','rentalOrders','rentalContracts']) if (!Array.isArray(out[k])) out[k] = [];
   // Migracao loja parceiro -> loja propria: produto antigo perde parceiro/
   // comissao/link e ganha estoque (0 = nao vende ate a Gestora ajustar).
   for (const pr of out.shopProducts) {
@@ -5517,6 +5517,145 @@ function rentalConfig() {
 function rentalOwnerApproved(u) {
   return !!(u && u.role === 'rental' && !u.deletedAt && !u.disabledAt && u.approvalStatus === 'approved');
 }
+
+// ---- Contrato de locação: cláusulas fixas travadas + parte do locador ----
+// (Bruno 2026-12-23) Modelo pronto: o locador edita só prazo, entrega,
+// valores/condições próprias e dados da empresa; NÃO consegue tirar nem
+// alterar a parte fixa — CuidaGo/Prepara Téc é só intermediadora e toda a
+// responsabilidade do aluguel (entregar, buscar, levar, montar, retirar,
+// higiene, manutenção) é do locador. Contrato próprio do locador entra só
+// como complemento pendente de aprovação na Gestora. A família dá aceite
+// na versão final a CADA locação, antes de pagar, com registro no pedido.
+const RENTAL_CONTRACT_BASE_VERSION = 'padrao-cuidago-v1';
+function rentalContractFields(owner, f) {
+  f = f || {};
+  const clean = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+  return {
+    // FONTE UNICA (Bruno 2026-12-23): nome/documento/responsavel/areas vem
+    // TRAVADOS do cadastro — sem campo duplicado editavel no contrato, para
+    // a empresa nao colocar dado diferente. Corrigir = corrigir no cadastro
+    // e voltar para aprovacao na Gestora (ver rentalApprovedContract).
+    companyName: owner ? (owner.rentalName || owner.name || '') : clean(f.companyName, 160),
+    cnpj: owner ? clean(owner.cnpj || owner.cpf, 30) : clean(f.cnpj, 30),
+    responsible: owner ? (owner.name || '') : clean(f.responsible, 120),
+    areas: owner ? [owner.rentalAreas, owner.city].filter(Boolean).join(' · ') : clean(f.areas, 300),
+    deliveryTime: clean(f.deliveryTime, 160) || 'a combinar pelo chat do app após o pagamento confirmado',
+    minTerm: clean(f.minTerm, 120) || '1 mês',
+    deliveryInfo: clean(f.deliveryInfo, 300) || 'Entrega, montagem e retirada inclusas no valor mensal, dentro das áreas atendidas.',
+    renewal: clean(f.renewal, 400) || 'A renovação é feita por um novo pedido no app, pelo período escolhido; sem renovação, o locador retira o item ao fim do prazo pago.',
+    deposit: clean(f.deposit, 300) || 'Sem caução cobrada fora do app.',
+    extraConditions: clean(f.extraConditions, 3000),
+  };
+}
+function rentalApprovedContract(ownerId) {
+  const c = (db.rentalContracts || []).filter(x => x.ownerId === ownerId && x.status === 'approved')
+    .sort((a, b) => (b.reviewedAt || 0) - (a.reviewedAt || 0))[0] || null;
+  if (!c) return null;
+  // Cadastro mudou depois da aprovacao: contrato volta a precisar de
+  // aprovacao — familia ve o termo padrao (dados atuais) ate reaprovar.
+  const now = rentalContractFields(findUserById(ownerId), null);
+  const snap = c.fields || {};
+  if (snap.companyName !== now.companyName || snap.cnpj !== now.cnpj
+      || snap.responsible !== now.responsible || snap.areas !== now.areas) return null;
+  return c;
+}
+function rentalContractNeedsReapproval(ownerId) {
+  const any = (db.rentalContracts || []).some(c => c.ownerId === ownerId && c.status === 'approved');
+  return any && !rentalApprovedContract(ownerId);
+}
+function rentalLatestContract(ownerId) {
+  return (db.rentalContracts || []).filter(c => c.ownerId === ownerId)
+    .sort((a, b) => b.submittedAt - a.submittedAt)[0] || null;
+}
+function rentalContractVersion(ownerId) {
+  const c = rentalApprovedContract(ownerId);
+  return c ? ('contrato-' + c.id + '-v' + (c.version || 1)) : RENTAL_CONTRACT_BASE_VERSION;
+}
+// Termo final que a família lê e aceita. ctx: {itemName, monthlyTotal,
+// months, total, date, addressText} quando já é um pedido concreto.
+function rentalContractText(owner, fields, ctx) {
+  const f = rentalContractFields(owner, fields);
+  const company = f.companyName || 'Locador cadastrado';
+  const cfg = rentalConfig();
+  const lines = [
+    'CONTRATO/TERMO DE LOCAÇÃO DE CAMA E UTENSÍLIOS HOSPITALARES — ' + company.toUpperCase(),
+    'Locador: ' + company + (f.cnpj ? ' · CNPJ/CPF ' + f.cnpj : '') + (f.responsible ? ' · responsável: ' + f.responsible : '') + (f.areas ? ' · áreas de entrega: ' + f.areas : '') + '.',
+  ];
+  if (ctx && ctx.itemName) lines.push('Item desta locação: ' + ctx.itemName
+    + (ctx.monthlyTotal ? ' · ' + Number(ctx.monthlyTotal).toFixed(2).replace('.', ',') + ' reais por mês' : '')
+    + (ctx.months ? ' · período: ' + ctx.months + ' mês(es)' : '')
+    + (ctx.total ? ' · total desta locação: R$ ' + Number(ctx.total).toFixed(2).replace('.', ',') : '')
+    + (ctx.date ? ' · entrega pedida para ' + ctx.date.split('-').reverse().join('/') : '')
+    + (ctx.addressText ? ' · endereço de entrega: ' + ctx.addressText : '') + '.');
+  lines.push(
+    'PARTE FIXA DO CUIDAGO/PREPARA TÉC (não pode ser alterada pelo locador):',
+    '1. Intermediação: o CuidaGo, juntamente com a Prepara Téc (CNPJ 64.998.640/0001-15), é somente a empresa intermediadora tecnológica desta locação. O CuidaGo/Prepara Téc não é dono do item, não é o locador, não entrega, não busca, não leva, não monta e não retira cama ou utensílio algum.',
+    '2. Responsabilidade total do locador: a responsabilidade do aluguel é toda do locador ' + company + ' — entregar, buscar, levar, montar/instalar, orientar o uso básico, manter, higienizar, consertar ou trocar item com defeito e retirar ao fim do prazo, tudo por conta dele, no endereço informado pela família. Atraso, defeito, mau estado, falta de higiene e dano causado pelo item ou pela entrega/montagem são responsabilidade do locador, sem excluir direitos previstos em lei.',
+    '3. Pagamento só dentro do app, antes do contato: a família paga primeiro, por Pix ou cartão dentro do CuidaGo; só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. O valor mensal mostrado no app é o total que a família paga e já inclui a intermediação do CuidaGo (comissão de ' + cfg.commissionPct + '% sobre a parte do locador). Não existe pagar na entrega, depois, em dinheiro, por Pix direto ao locador ou por fora do app.',
+    '4. Proibido fechar por fora: família e locador não podem combinar esta locação, renovação ou outra locação vinda do app por fora para fugir da intermediação/comissão. Quem fizer isso pode ter a conta bloqueada.',
+    '5. Prazo, renovação e devolução: o período pago é o escolhido no pedido (1 a 12 meses). Renovação é um novo pedido no app, com novo aceite deste termo. Sem renovação, o locador retira o item ao fim do prazo pago, combinando pelo chat; a família deve liberar o acesso para a retirada.',
+    '6. Cancelamento e reembolso: antes da entrega, a família pode cancelar no app ou o locador pode recusar — o valor pago volta para a família como crédito no app, sem repasse ao locador. Depois da entrega, o encerramento antecipado e a retirada são combinados pelo chat do app e registrados com a Gestora; não há devolução automática de período já usado.',
+    '7. Dano, perda e mau uso: a família deve cuidar do item e conferir estado e funcionamento na entrega. Dano ou perda por mau uso durante a locação pode ser cobrado pelo locador somente com registro e comprovação pelo app/Gestora (foto e descrição), sem reter bens da família e sem cobrança direta por fora sem esse registro. Defeito que não seja mau uso é reparo/troca por conta do locador.',
+    '8. Caução/garantia: nenhuma caução, taxa ou valor extra pode ser cobrado da família fora do app. Só vale o que estiver expresso nas condições aprovadas abaixo e cobrado/registrado pelo CuidaGo/Gestora.',
+    '9. Aceite eletrônico: ao tocar em "Li e aceito" antes de pagar, a família aceita esta versão do termo para esta locação. O aceite fica registrado no pedido com data, hora e versão, visível para família, locador e Gestora.',
+    'PARTE DO LOCADOR ' + company.toUpperCase() + ' (preenchida pelo locador e aprovada pela Gestora):',
+    '10. Prazo mínimo de locação: ' + f.minTerm + '.',
+    '11. Entrega: ' + f.deliveryTime + '. ' + f.deliveryInfo,
+    '12. Renovação/devolução (condição do locador): ' + f.renewal,
+    '13. Caução/garantia (condição do locador, valendo a cláusula 8): ' + f.deposit,
+  );
+  if (f.extraConditions) lines.push('14. Condições próprias do locador aprovadas pela Gestora: ' + f.extraConditions);
+  lines.push('Em caso de conflito entre qualquer condição do locador ou contrato próprio anexado e a parte fixa acima, vale a parte fixa do CuidaGo/Prepara Téc.');
+  return lines.join('\n');
+}
+function rentalContractForItem(it) {
+  const owner = findUserById(it.ownerId);
+  const approved = rentalApprovedContract(it.ownerId);
+  const cfg = rentalConfig();
+  const monthlyTotal = storeGrossPrice(round2(Math.max(0, Number(it.netPrice) || 0)), cfg.commissionPct);
+  return { version: rentalContractVersion(it.ownerId),
+    company: owner ? (owner.rentalName || owner.name) : '',
+    approved: !!approved,
+    text: rentalContractText(owner, approved ? approved.fields : null,
+      { itemName: it.name, monthlyTotal }) };
+}
+// Adaptação assistida: sinaliza trechos do contrato próprio que conflitam
+// com as regras fixas. Não é revisão jurídica automática perfeita — quem
+// aprova é a Gestora (Bruno), editando as condições antes de aprovar.
+function rentalContractConflictFlags(text) {
+  const rules = [
+    [/dinheiro|esp[ée]cie|pix direto|transfer[êe]ncia direta|pagar (na|no ato da) entrega|pagamento na entrega|boleto/i, 'pagamento fora do app / na entrega'],
+    [/por fora|sem comiss[ãa]o|isento de comiss[ãa]o|direto comigo|fecha direto/i, 'fechar por fora / fugir da comissão'],
+    [/whatsapp|telefone|celular|liga(r)? (para|pra)/i, 'contato direto antes do pagamento'],
+    [/cau[çc][ãa]o|dep[óo]sito|garantia/i, 'caução/garantia (só vale registrada/cobrada pelo app)'],
+    [/multa|juros|mora/i, 'multa/juros do locador (conferir se não conflita com cancelamento do app)'],
+    [/reter|reten[çc][ãa]o|documento (retido|como garantia)/i, 'retenção de bem/documento da família'],
+    [/prepara t[ée]c|cuidago/i, 'menciona CuidaGo/Prepara Téc (conferir se não transfere responsabilidade à intermediadora)'],
+  ];
+  const flags = [];
+  for (const line of String(text || '').split(/\n+/)) {
+    const t = line.trim(); if (!t) continue;
+    for (const [re, label] of rules) if (re.test(t)) flags.push(label + ': "' + t.slice(0, 180) + '"');
+  }
+  return [...new Set(flags)].slice(0, 30);
+}
+function rentalContractView(c, viewer) {
+  if (!c) return null;
+  const owner = findUserById(c.ownerId);
+  const out = { id: c.id, ownerId: c.ownerId, status: c.status, version: c.version || null,
+    fields: c.fields, conflictFlags: c.conflictFlags || [],
+    submittedAt: c.submittedAt, reviewedAt: c.reviewedAt || null,
+    ownerName: owner ? (owner.rentalName || owner.name) : '',
+    hasOriginalFile: !!(c.originalFile && c.originalFile.dataUrl),
+    originalFileName: c.originalFile ? c.originalFile.name : null };
+  if (viewer && (viewer.role === 'manager' || viewer.id === c.ownerId)) {
+    out.originalText = c.originalText || '';
+    if (viewer.role === 'manager' && c.originalFile) out.originalFile = c.originalFile;
+    out.previewText = rentalContractText(owner, c.fields, null);
+  }
+  return out;
+}
+
 function rentalItemView(it, viewer) {
   if (!it) return null;
   const owner = findUserById(it.ownerId);
@@ -5530,6 +5669,7 @@ function rentalItemView(it, viewer) {
     city: it.city || (owner && owner.city) || '',
     areas: it.areas || (owner && owner.rentalAreas) || '',
     ownerName: owner ? (owner.rentalName || owner.name) : '',
+    contract: rentalContractForItem(it),
     active: !!it.active, createdAt: it.createdAt, updatedAt: it.updatedAt };
   if (viewer && (viewer.role === 'manager' || it.ownerId === viewer.id)) {
     out.netPrice = netPrice;
@@ -9456,6 +9596,10 @@ async function handleApi(req, res, pathname, body) {
       // Pedido sem pagamento é invisível ao locador (família paga primeiro).
       out.orders = (db.rentalOrders || []).filter(x => x.ownerId === u.id && rentalPaid(x))
         .sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map(o => rentalOrderView(o, u));
+      out.myContract = rentalContractView(rentalLatestContract(u.id), u);
+      out.approvedContract = rentalContractView(rentalApprovedContract(u.id), u);
+      out.contractTemplateFields = rentalContractFields(u, (rentalLatestContract(u.id) || {}).fields);
+      out.contractNeedsReapproval = rentalContractNeedsReapproval(u.id);
     }
     return sendJson(res, 200, out);
   }
@@ -9467,6 +9611,30 @@ async function handleApi(req, res, pathname, body) {
     if (b.city != null) u.city = String(b.city).trim().slice(0, 100) || null;
     await saveDb();
     return sendJson(res, 200, { user: sanitizeUser(u, true) });
+  }
+
+  if (method === 'POST' && pathname === '/api/rentals/contract') {
+    const u = needRole(['rental']); if (!u) return;
+    const b = body || {};
+    const fields = rentalContractFields(u, b.fields || b);
+    const originalText = String(b.originalText || '').slice(0, 30000);
+    let originalFile = null;
+    if (b.originalFileDataUrl) {
+      const m = String(b.originalFileDataUrl).match(/^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+      if (!m || String(b.originalFileDataUrl).length > 10 * 1024 * 1024)
+        return sendErr(res, 400, 'Arquivo do contrato inválido ou muito grande. Envie PDF ou foto de até cerca de 7 MB, ou cole o texto do contrato.');
+      originalFile = { dataUrl: String(b.originalFileDataUrl), mime: m[1],
+        name: String(b.originalFileName || (m[1] === 'application/pdf' ? 'contrato.pdf' : 'contrato.jpg')).slice(0, 160) };
+    }
+    const c = { id: nextId('rentcontract'), ownerId: u.id, status: 'pending', version: null,
+      fields, originalText, originalFile,
+      conflictFlags: rentalContractConflictFlags(originalText + '\n' + fields.extraConditions),
+      submittedAt: Date.now(), reviewedAt: null };
+    db.rentalContracts = db.rentalContracts || [];
+    db.rentalContracts.push(c);
+    await saveDb();
+    return sendJson(res, 201, { contract: rentalContractView(c, u),
+      note: 'Contrato enviado para adaptação/aprovação da Gestora. A parte fixa do CuidaGo/Prepara Téc não muda; só a sua parte aprovada aparece para a família.' });
   }
   if (method === 'POST' && pathname === '/api/rentals/items') {
     const u = needRole(['rental']); if (!u) return;
@@ -9532,6 +9700,10 @@ async function handleApi(req, res, pathname, body) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendErr(res, 400, 'Escolha a data em que você precisa da entrega.');
     if (date < new Date(Date.now() - 86400000).toISOString().slice(0, 10)) return sendErr(res, 400, 'Essa data já passou. Escolha uma data que ainda vai chegar.');
     const months = Math.max(1, Math.min(12, Math.round(Number(b.months) || 1)));
+    // Aceite obrigatório a cada locação, na versão final vigente.
+    const contractNow = rentalContractForItem(it);
+    if (b.contractAccepted !== true || String(b.contractVersion || '') !== contractNow.version)
+      return sendErr(res, 400, 'Leia o termo de locação e toque em "Li e aceito" para continuar. Sem o aceite não dá para pagar.', { needsContractAcceptance: true, contractVersion: contractNow.version });
     const paymentMethod = b.paymentMethod === 'card' ? 'card' : 'pix';
     const cfg = rentalConfig();
     const netMonthly = round2(it.netPrice);
@@ -9549,7 +9721,12 @@ async function handleApi(req, res, pathname, body) {
       paymentMethod, status: 'awaiting_payment', paymentExpiresAt: Date.now() + 2 * 3600000,
       payment: null, paymentError: null, pixUnavailable: false,
       acceptedAt: null, deliveredAt: null, returnedAt: null, settledAt: null,
-      history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido de locação criado, aguardando pagamento. O locador ainda não vê.' }],
+      contractAcceptance: { acceptedAt: Date.now(), version: contractNow.version,
+        company: contractNow.company, familyId: u.id, familyName: u.name,
+        itemName: it.name, months, total, date, addressText: managerAddrText(address),
+        termText: rentalContractText(owner, (rentalApprovedContract(it.ownerId) || {}).fields,
+          { itemName: it.name, monthlyTotal: grossMonthly, months, total, date, addressText: managerAddrText(address) }) },
+      history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido de locação criado com aceite do termo (' + contractNow.version + '), aguardando pagamento. O locador ainda não vê.' }],
       createdAt: Date.now(), paidAt: null };
     db.rentalOrders.push(order);
     if (credit.chargeAmount <= 0) {
@@ -9722,7 +9899,33 @@ async function handleApi(req, res, pathname, body) {
       owners,
       items: (db.rentalItems || []).sort((a, b) => b.createdAt - a.createdAt).map(it => rentalItemView(it, u)),
       orders: (db.rentalOrders || []).sort((a, b) => b.createdAt - a.createdAt).slice(0, 100).map(o => rentalOrderView(o, u)),
+      contracts: (db.rentalContracts || []).sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || b.submittedAt - a.submittedAt)
+        .slice(0, 100).map(c => rentalContractView(c, u)),
     });
+  }
+  const mRentContract = pathname.match(/^\/api\/manager\/rentals\/contracts\/([^/]+)\/(approve|reject)$/);
+  if (method === 'POST' && mRentContract) {
+    const u = needRole(['manager']); if (!u) return;
+    const c = (db.rentalContracts || []).find(x => x.id === mRentContract[1]);
+    if (!c) return sendErr(res, 404, 'Contrato de locação não encontrado.');
+    const owner = findUserById(c.ownerId);
+    if (mRentContract[2] === 'reject') {
+      c.status = 'rejected'; c.reviewedAt = Date.now();
+      await saveDb();
+      return sendJson(res, 200, { contract: rentalContractView(c, u), note: 'Contrato recusado. A família continua vendo a última versão aprovada ou o termo padrão.' });
+    }
+    // Gestora pode editar a parte do locador antes de aprovar; a parte fixa
+    // é gerada pelo servidor e não é editável aqui.
+    const b = body || {};
+    c.fields = rentalContractFields(owner, { ...c.fields, ...(b.fields || {}) }); // fonte unica: dados da empresa sempre do cadastro atual
+    c.conflictFlags = rentalContractConflictFlags((c.originalText || '') + '\n' + c.fields.extraConditions);
+    for (const other of (db.rentalContracts || []))
+      if (other.ownerId === c.ownerId && other.id !== c.id && other.status === 'approved') other.status = 'superseded';
+    c.version = (db.rentalContracts || []).filter(x => x.ownerId === c.ownerId && x.version).length + 1;
+    c.status = 'approved'; c.reviewedAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, { contract: rentalContractView(c, u),
+      note: 'Contrato adaptado aprovado (versão ' + c.version + '). É esta versão final que a família lê e aceita a cada locação.' });
   }
 
   // ---- Orders ---------------------------------------------------------------

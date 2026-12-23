@@ -2986,6 +2986,12 @@ A.sendRentalChat = async function(id){
   try { await api('POST','/rentals/orders/'+id+'/messages',{text}); await A.loadRentalChat(id); }
   catch(e){ A.err=e.message; render(); }
 };
+
+function rentalAcceptanceHtml(o){
+  const a=o.contractAcceptance; if(!a) return '';
+  return `<div class="cert-banner ok">✅ <b>Aceite do termo registrado</b> em ${dt(a.acceptedAt)} · versão ${esc(a.version||'')} · locador ${esc(a.company||'')}
+  <details><summary>Ver o termo aceito nesta locação</summary><pre style="white-space:pre-wrap;font:inherit;font-size:13px">${esc(a.termText||'')}</pre></details></div>`;
+}
 function rentalOrderFamilyHtml(o){
   const pay=o.payment||{};
   let h=`<div class="card" id="rental-order-${o.id}">${paymentResultBanner(o.payment,'Pagamento da locação liberado')}
@@ -3011,6 +3017,7 @@ function rentalOrderFamilyHtml(o){
     h += `<div class="cert-banner ok">✅ Pagamento confirmado — o locador já foi avisado. Combine entrega e montagem pelo chat abaixo.</div>`;
     if (['paid_waiting_owner','accepted'].includes(o.status)) h += `<button class="btn btn-ghost" onclick="A.cancelRentalOrder('${o.id}')">Cancelar antes da entrega (valor volta em crédito)</button>`;
   }
+  h += rentalAcceptanceHtml(o);
   h += rentalChatHtml(o);
   return h + '</div>';
 }
@@ -3034,7 +3041,13 @@ function viewRentalsFamily(){
     <label>Observação (opcional)</label><input name="note" placeholder="Ex.: é para minha mãe, casa térrea">
     <label>Como você vai pagar?</label><select name="paymentMethod"><option value="pix">Pix — libera na hora</option><option value="card">Cartão de crédito</option></select>
     <p class="small muted">Você paga <b>antes</b>, aqui no app. Só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. Não existe pagar na entrega nem depois.</p>
-    <button class="btn btn-green" type="submit">Solicitar e pagar</button>
+    <div class="card" style="border:2px solid #1e50c8;background:#f4f8ff">
+      <h3 style="margin-top:0">📄 Termo de locação — ${esc((sel.contract&&sel.contract.company)||sel.ownerName||'locador')}</h3>
+      <p class="small">Leia antes de pagar. O <b>CuidaGo, juntamente com a Prepara Téc, é só a empresa intermediadora</b>: quem aluga, entrega, busca, leva, monta e retira é o locador. O aceite vale para <b>esta locação</b> e fica registrado com data, hora e versão.</p>
+      <div style="max-height:300px;overflow:auto;background:#fff;border:1px solid #c9d8ff;border-radius:12px;padding:12px"><pre style="white-space:pre-wrap;font:inherit;font-size:13px;margin:0">${esc((sel.contract&&sel.contract.text)||'')}</pre></div>
+      <label style="display:flex;gap:10px;align-items:flex-start;margin-top:12px;font-weight:700"><input type="checkbox" name="contractAccepted" required style="width:26px;height:26px;flex:0 0 auto"> Li e aceito o termo de locação acima, com o nome da empresa locadora, para esta locação.</label>
+    </div>
+    <button class="btn btn-green" type="submit">Aceitei — solicitar e pagar</button>
     <button class="btn btn-ghost" type="button" onclick="A.rentalSelectItem='';render()">Voltar à lista</button></form>`;
   }
   h += `<h2>Itens para alugar (${(d.items||[]).length})</h2>`;
@@ -3044,10 +3057,12 @@ function viewRentalsFamily(){
 }
 A.submitRentalCheckout = async function(ev,itemId){
   ev.preventDefault(); const f=new FormData(ev.target);
+  const selItem=((A.rentals&&A.rentals.items)||[]).find(it=>it.id===itemId);
+  if(!f.get('contractAccepted')){ A.err='Leia o termo de locação e marque "Li e aceito" para continuar. Sem o aceite não dá para pagar.'; render(); return false; }
   try {
     const r=await api('POST','/rentals/checkout',{itemId,months:Number(f.get('months')),date:f.get('date'),
       address:{street:f.get('street'),number:f.get('number'),neighborhood:f.get('neighborhood'),city:f.get('city'),complement:f.get('complement')},
-      note:f.get('note'),paymentMethod:f.get('paymentMethod')});
+      note:f.get('note'),paymentMethod:f.get('paymentMethod'),contractAccepted:true,contractVersion:selItem&&selItem.contract?selItem.contract.version:''});
     A.rentalSelectItem=''; await reloadRentals(); try{ A.wallet=await api('GET','/wallet'); }catch(e){}
     A.msg=r.note||'Pedido criado. Pague para liberar.'; render();
     setTimeout(()=>{const el=document.getElementById('rental-order-'+r.order.id); if(el) el.scrollIntoView({behavior:'smooth'});},80);
@@ -3077,6 +3092,7 @@ function rentalOrderOwnerHtml(o){
   if (o.status==='accepted') h += `<button class="btn btn-green" onclick="A.rentalOrderAction('${o.id}','deliver')">🛏️ Entreguei e montei</button>
     <button class="btn btn-red" onclick="A.rentalOrderAction('${o.id}','refuse')">Não vou conseguir (valor volta à família)</button>`;
   if (o.status==='in_rental') h += `<button class="btn btn-blue" onclick="A.rentalOrderAction('${o.id}','return')">↩️ Retirei o item — encerrar locação</button>`;
+  h += rentalAcceptanceHtml(o);
   h += rentalChatHtml(o);
   return h + '</div>';
 }
@@ -3096,7 +3112,7 @@ function viewRentalOwner(){
       <label>Nome da empresa / nome que a família vê</label><input name="rentalName" value="${esc(A.user.rentalName||'')}" placeholder="Ex.: Locações Silva">
       <label>Cidade principal</label><input name="city" value="${esc(A.user.city||'')}" list="cuidago-cidades">
       <label>Cidades/bairros onde você entrega, monta e retira</label><input name="rentalAreas" value="${esc(A.user.rentalAreas||'')}" placeholder="Ex.: Contagem, Betim, BH — Eldorado, Centro">
-      <button class="btn btn-blue" type="submit">Salvar</button></form>`;
+      <button class="btn btn-blue" type="submit">Salvar</button></form>` + rentalContractOwnerHtml(d);
   let h=`<h1>🛏️ Locações — camas e utensílios</h1>${banner()}`;
   if (d.approvalStatus!=='approved') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ Seu cadastro está <b>aguardando aprovação da Gestora</b>. Você já pode cadastrar seus itens aqui embaixo — eles só aparecem para a família depois da aprovação, e você só recebe pedido pago depois de aprovado.</div>`;
   if (A.tab==='items') {
@@ -3181,6 +3197,46 @@ A.saveRentalProfile = async function(ev){
   catch(e){ A.err=e.message; render(); }
   return false;
 };
+
+function rentalContractOwnerHtml(d){
+  const c=d.myContract||null; const f=d.contractTemplateFields||{};
+  const status=!c?'Você ainda não enviou sua parte do contrato. A família vê o termo padrão do CuidaGo com o nome da sua empresa.'
+    :c.status==='approved'?'✅ Sua parte do contrato foi aprovada pela Gestora (versão '+(c.version||1)+'). É a versão final que a família lê e aceita a cada locação.'
+    :c.status==='pending'?'⏳ Sua parte do contrato está aguardando adaptação/aprovação da Gestora. Até aprovar, a família vê a última versão aprovada ou o termo padrão.'
+    :'Sua última parte do contrato foi recusada/substituída. Ajuste e envie de novo.';
+  return `<form class="card" style="border:2px solid #1e50c8" onsubmit="return A.submitRentalContract(event)">
+  <h3 style="margin-top:0">📄 Meu contrato de locação</h3>
+  <div class="cert-banner" style="background:#eef4ff;border:1px solid #1e50c8"><b>Parte fixa travada:</b> o CuidaGo, juntamente com a Prepara Téc, é só a empresa intermediadora. Responsabilidade do aluguel, entregar, buscar, levar, montar, retirar, higiene e manutenção é toda sua, locador. Pagamento só dentro do app, antes do contato, com a comissão do CuidaGo. <b>Isso você não consegue tirar nem alterar.</b> Você edita só a sua parte abaixo.</div>
+  <p class="small">${esc(status)}</p>
+  <div class="cert-banner ok">🔒 <b>Dados da empresa puxados do seu cadastro</b> (fonte única, travados aqui para não divergir):<br>
+  Empresa: <b>${esc(f.companyName||'')}</b>${f.cnpj?' · CNPJ/CPF '+esc(f.cnpj):''} · Responsável: ${esc(f.responsible||'')}<br>
+  Áreas de entrega: ${esc(f.areas||'—')}<br>
+  <span class="small">Precisa corrigir algum dado? Corrija no cadastro acima (“Minha locação”) e envie o contrato de novo — ele volta para aprovação da Gestora. Aqui você adapta só <b>valores, entrega, prazo e condições próprias</b>.</span></div>
+  ${d.contractNeedsReapproval?'<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Seus dados de cadastro mudaram</b> depois da aprovação do contrato. Envie de novo abaixo para a Gestora reaprovar — até lá a família vê o termo padrão com os dados atuais.</div>':''}
+  <div class="row"><div><label>Prazo mínimo de locação</label><input name="minTerm" value="${esc(f.minTerm||'1 mês')}"></div>
+  <div><label>Prazo de entrega</label><input name="deliveryTime" value="${esc(f.deliveryTime||'')}" placeholder="Ex.: até 24h após o pagamento"></div></div>
+  <label>Entrega/montagem/retirada — valores e condições</label><textarea name="deliveryInfo" rows="2">${esc(f.deliveryInfo||'')}</textarea>
+  <label>Renovação e devolução</label><textarea name="renewal" rows="2">${esc(f.renewal||'')}</textarea>
+  <label>Caução/garantia (só vale registrada/cobrada pelo app; nunca dinheiro por fora)</label><textarea name="deposit" rows="2">${esc(f.deposit||'')}</textarea>
+  <label>Suas condições próprias (vão para adaptação/aprovação da Gestora)</label><textarea name="extraConditions" rows="4" placeholder="Ex.: colchão incluso; troca em até 48h em caso de defeito...">${esc(f.extraConditions||'')}</textarea>
+  <label>Contrato próprio seu (opcional, só como complemento — cole o texto)</label><textarea name="originalText" rows="4" placeholder="Cole aqui o texto do seu contrato, se tiver. O que conflitar com as regras do CuidaGo é sinalizado e não entra na versão final sem aprovação da Gestora."></textarea>
+  <label>…ou anexe seu contrato (PDF ou foto, opcional)</label><input name="originalFile" type="file" accept="application/pdf,image/*">
+  <button class="btn btn-green" type="submit">Enviar minha parte para aprovação da Gestora</button>
+  <p class="small muted">A adaptação é assistida e a aprovação é da Gestora — não é revisão jurídica automática perfeita. Só a versão final aprovada aparece para a família aceitar.</p></form>`;
+}
+A.submitRentalContract = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  try {
+    const file=f.get('originalFile');
+    const originalFileDataUrl=(file&&file.size)?await readFileDataURL(file):'';
+    const fields={}; ['minTerm','deliveryTime','deliveryInfo','renewal','deposit','extraConditions']
+      .forEach(k=>fields[k]=f.get(k));
+    const r=await api('POST','/rentals/contract',{fields,originalText:f.get('originalText'),
+      originalFileDataUrl,originalFileName:file&&file.size?file.name:''});
+    await reloadRentals(); A.msg=r.note||'Contrato enviado para aprovação da Gestora.'; render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
 function viewManagerRentals(){
   const d=A.manager.rentals||{owners:[],items:[],orders:[],commissionPct:15};
   let h=`<h1>🛏️ Locações — camas e utensílios</h1>${banner()}
@@ -3190,7 +3246,24 @@ function viewManagerRentals(){
   <p class="small muted">O locador digita quanto quer <b>receber por mês</b> e o app coloca a taxa por cima no preço da família (família vê só o total). Ex. com ${d.commissionPct}%: locador quer R$ 300,00 → família paga <b>${BRL(storeGrossPreview(300,d.commissionPct))}</b>, locador recebe R$ 300,00, você fica com ${BRL(storeGrossPreview(300,d.commissionPct)-300)}. Também fica em <b>Preços</b>.</p>
   <label>Taxa da locação (%)</label><input name="commissionPct" type="number" min="0" max="90" step="0.01" value="${d.commissionPct}">
   <button class="btn btn-blue" type="submit">Salvar taxa</button></form>
-  <h2>Locadores (${d.owners.length})</h2>`;
+  <h2>📄 Contratos dos locadores (${(d.contracts||[]).length})</h2>
+  <p class="small muted">Adaptação assistida: cláusulas fixas do CuidaGo/Prepara Téc intermediadora são travadas e geradas pelo servidor. Confira a parte do locador, os trechos sinalizados e o contrato próprio anexado; edite as condições próprias se precisar e aprove. <b>A aprovação é sua</b> — não é revisão jurídica automática perfeita. Só a versão aprovada aparece para a família aceitar a cada locação.</p>`;
+  if(!(d.contracts||[]).length) h+=`<div class="empty">Nenhum contrato de locador enviado ainda. A família aceita o termo padrão com o nome da empresa.</div>`;
+  (d.contracts||[]).forEach(c=>{ const f=c.fields||{}; h+=`<div class="card" style="${c.status==='pending'?'border:3px solid #f59e0b':''}">
+    <div class="kv"><span><b>${esc(c.ownerName||'')}</b> · enviado em ${dt(c.submittedAt)}</span><span class="pill ${c.status==='approved'?'green':'red'}">${c.status==='approved'?'✅ aprovado v'+(c.version||1):c.status==='pending'?'⏳ aguardando sua aprovação':esc(c.status)}</span></div>
+    <p class="small muted">Empresa: <b>${esc(f.companyName||'')}</b>${f.cnpj?' · CNPJ/CPF '+esc(f.cnpj):''}${f.responsible?' · resp. '+esc(f.responsible):''}<br>
+    Prazo mínimo: ${esc(f.minTerm||'')} · Entrega: ${esc(f.deliveryTime||'')} · ${esc(f.deliveryInfo||'')}<br>
+    Renovação: ${esc(f.renewal||'')}<br>Caução: ${esc(f.deposit||'')}</p>
+    ${(c.conflictFlags||[]).length?`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Trechos sinalizados por possível conflito com o CuidaGo</b> (não entram na versão final sem você aprovar/editando):<br>${c.conflictFlags.map(x=>'• '+esc(x)).join('<br>')}</div>`:''}
+    ${c.originalText?`<details><summary>Ver contrato próprio original do locador (complemento)</summary><pre style="white-space:pre-wrap;font:inherit;font-size:13px">${esc(c.originalText)}</pre></details>`:''}
+    ${c.originalFile?`<p class="small"><a href="${esc(c.originalFile.dataUrl)}" download="${esc(c.originalFile.name||'contrato')}">⬇️ Baixar contrato anexado (${esc(c.originalFile.name||'arquivo')})</a></p>`:c.hasOriginalFile?`<p class="small muted">Arquivo anexado: ${esc(c.originalFileName||'')}</p>`:''}
+    <label>Condições próprias do locador na versão final (você pode editar antes de aprovar)</label>
+    <textarea id="rentcontract-extra-${c.id}" rows="4">${esc(f.extraConditions||'')}</textarea>
+    <details><summary>Ver termo final como a família vai ler e aceitar</summary><pre style="white-space:pre-wrap;font:inherit;font-size:13px">${esc(c.previewText||'')}</pre></details>
+    ${c.status!=='approved'?`<button class="btn btn-green btn-sm" onclick="A.decideRentalContract('${c.id}','approve')">✅ Aprovar versão adaptada</button>`:''}
+    ${c.status==='pending'?`<button class="btn btn-red btn-sm" onclick="A.decideRentalContract('${c.id}','reject')">Recusar</button>`:''}
+  </div>`; });
+  h+=`<h2>Locadores (${d.owners.length})</h2>`;
   if(!d.owners.length) h+=`<div class="empty">Nenhum locador cadastrado ainda.</div>`;
   d.owners.forEach(x=>{ h+=`<div class="card" style="${x.approvalStatus==='pending'?'border:3px solid #f59e0b':''}">
     <div class="kv"><span><b>${esc(x.rentalName||x.name)}</b> · ${esc(x.name)}</span><span class="pill ${x.approvalStatus==='approved'?'green':'red'}">${x.approvalStatus==='approved'?'✅ aprovado':x.approvalStatus==='rejected'?'recusado':'⏳ aguardando aprovação'}</span></div>
@@ -3204,7 +3277,7 @@ function viewManagerRentals(){
   d.orders.forEach(o=>{ h+=`<div class="card"><div class="kv"><span><b>${esc(o.statusLabel||o.status)}</b> · ${esc(o.item?o.item.name:'Item')} · ${o.months||1} mês(es)</span><b>${BRL(o.total)}</b></div>
     <p class="small muted">👨‍👩‍👧 ${esc(o.familyName||'')} ${o.familyPhone?'· 📞 '+esc(o.familyPhone):''} · locador ${esc(o.ownerName||'')} ${o.ownerPhone?'· 📞 '+esc(o.ownerPhone):''}<br>
     📅 Entrega pedida: ${o.date?esc(o.date.split('-').reverse().join('/')):'—'} · 📍 ${esc(addrText(o.address))}<br>
-    Locador recebe <b>${BRL(o.rentalAmount)}</b> · CuidaGo <b>${BRL(o.platformAmount)}</b> · pagamento ${esc(o.paymentMethod||'')} (${esc((o.payment&&o.payment.status)||'sem cobrança')}) · pedido em ${dt(o.createdAt)}</p></div>`; });
+    ${o.contractAcceptance?'✅ Aceite do termo em '+dt(o.contractAcceptance.acceptedAt)+' · versão '+esc(o.contractAcceptance.version||'')+'<br>':'⚠️ Sem aceite registrado (pedido anterior a esta regra)<br>'}Locador recebe <b>${BRL(o.rentalAmount)}</b> · CuidaGo <b>${BRL(o.platformAmount)}</b> · pagamento ${esc(o.paymentMethod||'')} (${esc((o.payment&&o.payment.status)||'sem cobrança')}) · pedido em ${dt(o.createdAt)}</p></div>`; });
   return h;
 }
 A.refreshManagerRentals = async function(){
@@ -3214,6 +3287,16 @@ A.decideRentalOwner = async function(id,decision){
   if(!confirm(decision==='approve'?'Aprovar este locador? Os itens dele passam a aparecer para a família.':'Recusar/bloquear este locador? Os itens dele somem da lista da família.')) return;
   try { await api('POST','/manager/approve/'+id,{decision}); await A.refreshManagerRentals(); A.msg=decision==='approve'?'✅ Locador aprovado.':'Locador recusado/bloqueado.'; render(); }
   catch(e){ A.err=e.message; render(); }
+};
+
+A.decideRentalContract = async function(id,decision){
+  if(!confirm(decision==='approve'?'Aprovar esta versão adaptada? É ela que a família vai ler e aceitar a cada locação. A parte fixa do CuidaGo/Prepara Téc intermediadora continua travada.':'Recusar este contrato? A família continua vendo a última versão aprovada ou o termo padrão.')) return;
+  try {
+    const el=document.getElementById('rentcontract-extra-'+id);
+    const r=await api('POST','/manager/rentals/contracts/'+id+'/'+decision,
+      decision==='approve'&&el?{fields:{extraConditions:el.value}}:{});
+    await A.refreshManagerRentals(); A.msg=r.note||'Feito.'; render();
+  } catch(e){ A.err=e.message; render(); }
 };
 A.saveRentalPct = async function(ev){
   ev.preventDefault(); const f=new FormData(ev.target);
