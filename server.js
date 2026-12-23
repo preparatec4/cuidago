@@ -8048,14 +8048,14 @@ async function handleApi(req, res, pathname, body) {
     let reg = existing;
     if (reg) {
       reg.name = name; reg.city = city; reg.timeId = time.id; reg.timeLabel = time.label;
-      reg.area = b.area === true; reg.ref = ref || reg.ref || ''; reg.updatedAt = now;
+      if (typeof b.area === 'boolean') reg.area = b.area; reg.ref = ref || reg.ref || ''; reg.updatedAt = now;
       if (reg.status === 'cancelado') reg.status = wantWaitlist ? 'lista_espera' : 'novo';
       else if (wantWaitlist && !MEGA_ACTIVE.includes(reg.status)) reg.status = 'lista_espera';
       else if (!wantWaitlist && reg.status === 'lista_espera') reg.status = 'novo';
       if (!reg.clickToken) reg.clickToken = crypto.randomBytes(16).toString('hex');
     } else {
       reg = { id: nextId('mega'), name, phone, city, timeId: time.id, timeLabel: time.label,
-        area: b.area === true, ref, status: wantWaitlist ? 'lista_espera' : 'novo',
+        area: typeof b.area === 'boolean' ? b.area : null, ref, status: wantWaitlist ? 'lista_espera' : 'novo',
         groupClickedAt: null, clickToken: crypto.randomBytes(16).toString('hex'),
         createdAt: now, updatedAt: now };
       st.registrations.push(reg);

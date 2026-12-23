@@ -118,9 +118,6 @@ section{padding:52px 0 8px}
 label{display:block;font-weight:800;font-size:14px;margin:17px 0 7px;color:#dbeafe}
 input[type=text],input[type=tel]{width:100%;border:2px solid rgba(255,255,255,.22);background:rgba(255,255,255,.96);color:#0a1626;border-radius:15px;padding:16px;font-size:17px;font-weight:600;outline:none}
 input:focus{border-color:var(--sky);box-shadow:0 0 0 4px rgba(47,155,255,.3)}
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:11px}
-.seg button{border:2px solid rgba(255,255,255,.25);background:rgba(255,255,255,.07);color:#fff;border-radius:16px;padding:16px;font-size:16px;font-weight:900;cursor:pointer}
-.seg button.sel{border-color:var(--red2);background:rgba(227,6,19,.2);box-shadow:0 0 0 3px rgba(255,42,53,.3)}
 .lgpd{display:flex;gap:11px;align-items:flex-start;margin:19px 0;font-size:14px;color:var(--mut);font-weight:600}
 .lgpd input{width:23px;height:23px;flex:none;margin-top:1px;accent-color:var(--red)}
 .err{display:none;background:rgba(227,6,19,.16);border:1px solid rgba(255,90,100,.7);color:#ffd7da;border-radius:15px;padding:14px 16px;font-weight:800;margin:16px 0}
@@ -194,14 +191,10 @@ footer b{color:#fff}
   <section>
     <div class="kicker reveal">Gente de verdade</div>
     <h2 class="sec-title reveal">Quem já passou por aqui</h2>
-    <p class="sec-sub reveal">Alunos reais da Prepara Téc, em laboratório e na formatura de Ciências Mortuárias em Contagem.</p>
+    <p class="sec-sub reveal">Alunos reais da Prepara Téc dentro do laboratório da escola, em Contagem.</p>
     <figure class="photo-card reveal" style="margin-left:0;margin-right:0">
-      <img src="/aulao-formada.jpg" alt="Aluna formada da Prepara Téc de jaleco branco segurando o certificado dentro do laboratório" loading="lazy">
+      <img src="/aulao-formada.jpg" alt="Aluna formada da Prepara Téc de jaleco branco segurando o certificado dentro do laboratório" loading="lazy" style="height:68svh">
       <figcaption>Formada em Auxiliar de Necropsia, Tanatopraxia e Necromaquiagem — certificado na mão, dentro do laboratório da escola.</figcaption>
-    </figure>
-    <figure class="photo-card reveal" style="margin-left:0;margin-right:0">
-      <img src="/aulao-aula.jpg" alt="Aula prática real na Prepara Téc, professor orientando alunos de perto" loading="lazy">
-      <figcaption>Aula prática de perto: professor do lado, mão na massa, tirando a dúvida na hora.</figcaption>
     </figure>
     <div class="grid2">
       <div class="info reveal"><div class="ic">🧤</div><h3>Começando do zero</h3><p>Não precisa de experiência nem de curso anterior. O aulão foi feito pra quem está descobrindo a área agora.</p></div>
@@ -236,11 +229,6 @@ footer b{color:#fff}
         <input type="tel" id="fPhone" name="phone" placeholder="31 99999-9999" autocomplete="tel" inputmode="tel" required>
         <label for="fCity">Sua cidade / bairro</label>
         <input type="text" id="fCity" name="city" placeholder="Ex.: Contagem — Eldorado" autocomplete="address-level2" required>
-        <label>Você já trabalha na área da saúde ou funerária?</label>
-        <div class="seg" id="areaSeg">
-          <button type="button" data-area="nao" class="sel">Não, começando agora</button>
-          <button type="button" data-area="sim">Sim, já trabalho</button>
-        </div>
         <label class="lgpd"><input type="checkbox" id="fLgpd"> Autorizo a Prepara Téc a falar comigo no WhatsApp sobre este aulão e os cursos da escola. Posso pedir para parar quando quiser.</label>
         <div class="err" id="formErr"></div>
         <button class="btn" type="submit" id="submitBtn">GARANTIR MINHA VAGA GRATUITA →</button>
@@ -331,7 +319,7 @@ var AREAS=[
   lead:'O auxiliar de perito criminal apoia a perícia na preservação da cena, coleta e registro de vestígios. Não é o perito — é quem aprende a pensar como a perícia pensa, para trabalhar ao lado dela.',
   items:['<b>Aula prática real:</b> a foto é da nossa sala — análise de vestígios e manchas, mão na massa.','<b>A cena:</b> o que pode e o que nunca pode ser tocado, e por que um erro apaga uma prova.','<b>Coleta e registro:</b> fotografia, identificação, acondicionamento e cadeia de custódia.','<b>O caminho:</b> onde esse profissional atua e como a formação abre essa porta.']}
 ];
-var state={cfg:null,timeId:'',waitlist:false,area:false,reg:null};
+var state={cfg:null,timeId:'',waitlist:false,reg:null};
 var $=function(id){return document.getElementById(id)};
 var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
 var ref=(new URLSearchParams(location.search).get('ref')||'').slice(0,40);
@@ -430,13 +418,6 @@ function loadCfg(){
 }
 loadCfg();
 
-/* área sim/não */
-$('areaSeg').querySelectorAll('button').forEach(function(b){
- b.addEventListener('click',function(){
-  $('areaSeg').querySelectorAll('button').forEach(function(x){x.classList.remove('sel')});
-  b.classList.add('sel'); state.area=b.dataset.area==='sim';
- });
-});
 /* máscara WhatsApp */
 $('fPhone').addEventListener('input',function(e){
  var d=e.target.value.replace(/\D/g,'').slice(0,11), out=d;
@@ -456,7 +437,7 @@ $('form').addEventListener('submit',function(ev){
  if(!$('fLgpd').checked)return showErr('Marque a autorização para a escola falar com você sobre o aulão.');
  var btn=$('submitBtn'); btn.disabled=true; btn.textContent='RESERVANDO SUA VAGA…';
  fetch('/api/mega-aulao/inscricao',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({name:name,phone:phone,city:city,timeId:state.timeId,waitlist:state.waitlist,area:state.area,lgpd:true,ref:ref,website:document.querySelector('[name=website]').value})})
+  body:JSON.stringify({name:name,phone:phone,city:city,timeId:state.timeId,waitlist:state.waitlist,lgpd:true,ref:ref,website:document.querySelector('[name=website]').value})})
  .then(function(r){return r.json().then(function(j){return{status:r.status,j:j}})})
  .then(function(x){
   btn.disabled=false; updateChosen();

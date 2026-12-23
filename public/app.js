@@ -7266,7 +7266,7 @@ A.exportMegaCsv = function(){
   const cell=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
   const rows=[['Nome','WhatsApp','Cidade/bairro','Horario','Ja trabalha na area','Situacao','Clicou no grupo','Origem','Cadastrado em']];
   const stLabel={novo:'novo',confirmado:'confirmado',compareceu:'compareceu',faltou:'faltou',cancelado:'cancelado',lista_espera:'lista de espera'};
-  regs.forEach(r=>rows.push([r.name,r.phone,r.city,r.timeLabel||r.timeId,r.area?'sim':'nao',stLabel[r.status]||r.status,r.groupClickedAt?'sim':'nao',r.ref||'',new Date(r.createdAt).toLocaleString('pt-BR')]));
+  regs.forEach(r=>rows.push([r.name,r.phone,r.city,r.timeLabel||r.timeId,typeof r.area==='boolean'?(r.area?'sim':'nao'):'',stLabel[r.status]||r.status,r.groupClickedAt?'sim':'nao',r.ref||'',new Date(r.createdAt).toLocaleString('pt-BR')]));
   const blob=new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(';')).join('\n')],{type:'text/csv;charset=utf-8'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download='mega-aulao-inscritos.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
@@ -7334,7 +7334,7 @@ function viewManagerMega(){
     <h3 style="margin:0">${esc(r.name)} <span class="pill ${stPill[r.status]||'grey'}">${stLabel[r.status]||esc(r.status)}</span>
     ${r.groupClickedAt?'<span class="pill green">💬 clicou no grupo</span>':'<span class="pill grey">ainda não clicou no grupo</span>'}</h3>
     <p class="small" style="margin:7px 0">
-      🕕 <b>${esc(r.timeLabel||r.timeId)}</b> · 📍 ${esc(r.city||'—')} · ${r.area?'já trabalha na área':'começando do zero'}<br>
+      🕕 <b>${esc(r.timeLabel||r.timeId)}</b> · 📍 ${esc(r.city||'—')}${typeof r.area==='boolean'?' · '+(r.area?'já trabalha na área':'começando do zero'):''}<br>
       📱 ${esc(r.phone||'—')} · cadastrado em ${dt(r.createdAt)}${r.ref?' · veio de: '+esc(r.ref):''}
     </p>
     <div class="row" style="flex-wrap:wrap;align-items:center">
