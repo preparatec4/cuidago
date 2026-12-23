@@ -1959,6 +1959,21 @@ function seedData() {
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
     managerLeadsDeleted: [],
+    // Buscador de Clientes (Bruno 2026-12-23): gestao de pacotes e
+    // assinantes DENTRO da Gestora. Preco nasce vazio (null = a definir
+    // pela Gestora na aba) — nenhum valor inventado.
+    buscadorPackages: [
+      { id:'busc-pac-essencial', name:'Essencial', price:null, period:'mês', active:true,
+        description:'Para quem quer começar a achar cliente sem tráfego pago.',
+        features:'1 nicho · 1 cidade · cartões de quem já precisa do serviço · mensagem pronta para abordar' },
+      { id:'busc-pac-profissional', name:'Profissional', price:null, period:'mês', active:true,
+        description:'Para quem atende mais de um serviço ou mais de uma cidade.',
+        features:'Vários nichos · várias cidades · busca por bairro e urgência · mensagem pronta para abordar' },
+      { id:'busc-pac-turbo', name:'Turbo', price:null, period:'mês', active:true,
+        description:'Para quem precisa de cliente urgente toda semana.',
+        features:'Tudo do Profissional · prioridade nos pedidos urgentes · acompanhamento de perto' },
+    ],
+    buscadorSubscribers: [], // {id,name,phone,email,niche,city,packageId,packageName,status,startsAt,expiresAt,notes,createdAt,updatedAt}
     visitCounter: { startedAt: null, total: 0, byDay: {}, byOrigin: {}, byPage: {}, byRolePage: {}, rolePageStartedAt: null }, // contador real de visitas (Bruno 2026-12-22), sem numero inventado
     vapid: null, // {publicKey,privateKey} gerado 1x e persistido
     seq: 1,
@@ -2129,6 +2144,8 @@ function normalizeDb(parsed) {
   // Radar de famílias (Bruno 2026-12-16): somente pessoas precisando de
   // cuidador de idosos em BH/Contagem/Betim. Seed uma vez a partir de
   // contatos públicos já encontrados; depois vale o estado salvo/Gestora.
+  if (!Array.isArray(out.buscadorPackages)) out.buscadorPackages = seed.buscadorPackages;
+  if (!Array.isArray(out.buscadorSubscribers)) out.buscadorSubscribers = [];
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
@@ -6820,6 +6837,139 @@ async function handleApi(req, res, pathname, body) {
       db.managerLeads[idx] = lead; await saveDb();
       return sendJson(res, 200, { lead, leads: leadList() });
     } catch(e){ return sendErr(res, e.statusCode || 400, e.message); }
+  }
+
+  // ---- Buscador de Clientes (Bruno 2026-12-23) -----------------------------
+  // Aba SO da Gestora: pacotes + assinantes/interessados do Buscador.
+  // Toda rota exige login de Gestora no servidor (needRole manager) —
+  // cliente/cuidador/lojista nao ve a aba nem acessa a API (403).
+  // O Radar completo com telefones de terceiros continua no Muse
+  // (Space privado); nada disso vira link publico aqui.
+  const buscadorToday = () => new Date().toISOString().slice(0, 10);
+  const buscadorView = () => {
+    if (!Array.isArray(db.buscadorPackages)) db.buscadorPackages = [];
+    if (!Array.isArray(db.buscadorSubscribers)) db.buscadorSubscribers = [];
+    const today = buscadorToday();
+    const in7 = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const subs = [...db.buscadorSubscribers].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const isExpired = x => x.status === 'ativo' && x.expiresAt && x.expiresAt < today;
+    const priceOf = x => {
+      const pkg = db.buscadorPackages.find(p => p.id === x.packageId);
+      return pkg && typeof pkg.price === 'number' ? pkg.price : null;
+    };
+    return {
+      packages: db.buscadorPackages,
+      subscribers: subs,
+      counts: {
+        total: subs.length,
+        ativos: subs.filter(x => x.status === 'ativo' && !isExpired(x)).length,
+        interessados: subs.filter(x => x.status === 'interessado').length,
+        pausados: subs.filter(x => x.status === 'pausado').length,
+        vencidos: subs.filter(isExpired).length,
+        vencendo7dias: subs.filter(x => x.status === 'ativo' && x.expiresAt && x.expiresAt >= today && x.expiresAt <= in7).length,
+        receitaMensalPrevista: Math.round(subs.filter(x => x.status === 'ativo' && !isExpired(x))
+          .reduce((sum, x) => sum + (priceOf(x) || 0), 0) * 100) / 100,
+        pacotesAtivos: db.buscadorPackages.filter(p => p.active !== false).length,
+        radarFamilias: (db.managerLeads || []).length,
+      },
+    };
+  };
+  const cleanBuscadorPackage = (b, existing) => {
+    const src = { ...(existing || {}), ...(b || {}) };
+    const name = String(src.name || '').trim().slice(0, 80);
+    if (!name) throw Object.assign(new Error('Informe o nome do pacote.'), { statusCode: 400 });
+    let price = src.price;
+    if (price === '' || price == null) price = null;
+    else {
+      price = Math.round(Number(String(price).replace(',', '.')) * 100) / 100;
+      if (!isFinite(price) || price < 0) throw Object.assign(new Error('Preço do pacote inválido. Use só números, ex.: 49,90.'), { statusCode: 400 });
+    }
+    return {
+      id: (existing && existing.id) || nextId('bpac'),
+      name, price,
+      period: String(src.period || 'mês').trim().slice(0, 20) || 'mês',
+      description: String(src.description || '').trim().slice(0, 300),
+      features: String(src.features || '').trim().slice(0, 500),
+      active: src.active !== false,
+      createdAt: (existing && existing.createdAt) || Date.now(),
+      updatedAt: Date.now(),
+    };
+  };
+  const cleanBuscadorSubscriber = (b, existing) => {
+    const src = { ...(existing || {}), ...(b || {}) };
+    const name = String(src.name || '').trim().slice(0, 120);
+    if (!name) throw Object.assign(new Error('Informe o nome do assinante/interessado.'), { statusCode: 400 });
+    const status = ['interessado', 'ativo', 'pausado', 'cancelado'].includes(src.status) ? src.status : 'interessado';
+    const dateOk = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
+    const pkg = (db.buscadorPackages || []).find(p => p.id === src.packageId) || null;
+    return {
+      id: (existing && existing.id) || nextId('bsub'),
+      name,
+      phone: String(src.phone || '').trim().slice(0, 40),
+      email: String(src.email || '').trim().slice(0, 160),
+      niche: String(src.niche || '').trim().slice(0, 120),
+      city: String(src.city || '').trim().slice(0, 80),
+      packageId: pkg ? pkg.id : '',
+      packageName: pkg ? pkg.name : String(src.packageName || '').trim().slice(0, 80),
+      status,
+      startsAt: dateOk(src.startsAt),
+      expiresAt: dateOk(src.expiresAt),
+      notes: String(src.notes || '').trim().slice(0, 500),
+      createdAt: (existing && existing.createdAt) || Date.now(),
+      updatedAt: Date.now(),
+    };
+  };
+  if (method === 'GET' && pathname === '/api/manager/buscador') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, buscadorView());
+  }
+  if (method === 'POST' && pathname === '/api/manager/buscador/packages') {
+    const u = needRole(['manager']); if (!u) return;
+    try {
+      const pkg = cleanBuscadorPackage(body || {});
+      if (!Array.isArray(db.buscadorPackages)) db.buscadorPackages = [];
+      db.buscadorPackages.push(pkg); await saveDb();
+      return sendJson(res, 201, { package: pkg, ...buscadorView() });
+    } catch (e) { return sendErr(res, e.statusCode || 400, e.message); }
+  }
+  const buscPkgMatch = pathname.match(/^\/api\/manager\/buscador\/packages\/([^/]+)$/);
+  if ((method === 'PATCH' || method === 'DELETE') && buscPkgMatch) {
+    const u = needRole(['manager']); if (!u) return;
+    const idx = (db.buscadorPackages || []).findIndex(x => x.id === decodeURIComponent(buscPkgMatch[1]));
+    if (idx < 0) return sendErr(res, 404, 'Pacote não encontrado.');
+    if (method === 'DELETE') {
+      db.buscadorPackages.splice(idx, 1); await saveDb();
+      return sendJson(res, 200, { ok: true, ...buscadorView() });
+    }
+    try {
+      db.buscadorPackages[idx] = cleanBuscadorPackage(body || {}, db.buscadorPackages[idx]);
+      await saveDb();
+      return sendJson(res, 200, { package: db.buscadorPackages[idx], ...buscadorView() });
+    } catch (e) { return sendErr(res, e.statusCode || 400, e.message); }
+  }
+  if (method === 'POST' && pathname === '/api/manager/buscador/subscribers') {
+    const u = needRole(['manager']); if (!u) return;
+    try {
+      const sub = cleanBuscadorSubscriber(body || {});
+      if (!Array.isArray(db.buscadorSubscribers)) db.buscadorSubscribers = [];
+      db.buscadorSubscribers.unshift(sub); await saveDb();
+      return sendJson(res, 201, { subscriber: sub, ...buscadorView() });
+    } catch (e) { return sendErr(res, e.statusCode || 400, e.message); }
+  }
+  const buscSubMatch = pathname.match(/^\/api\/manager\/buscador\/subscribers\/([^/]+)$/);
+  if ((method === 'PATCH' || method === 'DELETE') && buscSubMatch) {
+    const u = needRole(['manager']); if (!u) return;
+    const idx = (db.buscadorSubscribers || []).findIndex(x => x.id === decodeURIComponent(buscSubMatch[1]));
+    if (idx < 0) return sendErr(res, 404, 'Assinante não encontrado.');
+    if (method === 'DELETE') {
+      db.buscadorSubscribers.splice(idx, 1); await saveDb();
+      return sendJson(res, 200, { ok: true, ...buscadorView() });
+    }
+    try {
+      db.buscadorSubscribers[idx] = cleanBuscadorSubscriber(body || {}, db.buscadorSubscribers[idx]);
+      await saveDb();
+      return sendJson(res, 200, { subscriber: db.buscadorSubscribers[idx], ...buscadorView() });
+    } catch (e) { return sendErr(res, e.statusCode || 400, e.message); }
   }
 
   // ---- Caregiver status ----------------------------------------------------

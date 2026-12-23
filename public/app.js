@@ -16,7 +16,8 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null },
+  buscadorFilter: 'all', buscadorEditSubId: '', buscadorEditPkgId: '', buscadorSearch: '',
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
   leadSearch:'', leadCity:'all', leadStatus:'all', leadNeed:'qualquer', leadContact:'qualquer', leadKeyword:'', leadResults:null, leadSearching:false, leadSearchSummary:'', leadCitiesSel:['all'], leadNeedsSel:['all'], leadContactsSel:['all'], leadTypesSel:['all'],
   peopleSearch: '', peopleRoleFilter: 'all', peopleStatusFilter: 'all', highlightPersonId: '', managerNotificationSeenIds: null, openManagerNotificationId: '',
@@ -383,9 +384,11 @@ function setTabbar(){
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
+  bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}</button>`).join('');
+  if (A.user.role==='manager') { const on=bar.querySelector('button.on'); if (on) on.scrollIntoView({block:'nearest',inline:'center'}); }
 }
 A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = null; A.err=''; A.msg=''; render();
   if (tab==='account') ensureFullProfile();
@@ -402,6 +405,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
       api('GET','/alerts').then(v=>{ A.alerts=(v&&v.alerts)||v||[]; }).catch(()=>{})
     ]).then(()=>{ if (A.tab==='messages' && !isEditing()) render(); }); }
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
+  if (A.user && A.user.role==='manager' && tab==='buscador') A.refreshBuscador();
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
 // Bruno 2026-12-22: trocar de conta no MESMO aparelho nao pode herdar
@@ -5192,6 +5196,7 @@ function viewManager(){
   if (A.tab==='finances') return viewManagerFinances();
   if (A.tab==='ads') return viewManagerAds();
   if (A.tab==='radar') return viewManagerRadar();
+  if (A.tab==='buscador') return viewManagerBuscador();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='people') return viewManagerPeople();
   return viewManagerPrices();
@@ -5478,6 +5483,7 @@ function viewManagerDashboard(){
     <button class="btn btn-blue btn-sm" onclick="A.goTab('monitoring')">◎ Mapa ao vivo</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('finances')">▤ Finanças</button>
     <button class="btn btn-red btn-sm" onclick="A.goTab('radar')">◎ Radar de famílias</button>
+    <button class="btn btn-blue btn-sm" onclick="A.goTab('buscador')">🔎 Buscador de Clientes</button>
     <button class="btn btn-ghost btn-sm" onclick="A.goTab('alerts')">✉ Mensagens</button>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshManagerDashboard(true)">↻ Atualizar</button></div>
     ${at.passwordPending>0?`<div class="cert-banner" style="background:#fee2e2;border:2px solid #dc2626"><b>🔑 ${at.passwordPending} pessoa(s) aguardando envio de senha.</b> O automático não alcançou o celular dela(s). Toque para abrir só quem precisa e enviar daqui.<br><button type="button" class="btn btn-red btn-sm" onclick="A.openPasswordPendencies('')">🔑 Abrir Senhas pendentes</button></div>`:''}
@@ -6537,6 +6543,198 @@ function viewManagerRadar(){
       <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteLead('${l.id}')">🗑️ Excluir lead</button>
       </div></div>`;
   }).join('') : '<div class="empty">Ninguém com essas características no Radar ainda. Tente outro serviço, cidade ou característica, ou adicione uma pessoa encontrada.</div>';
+  return h;
+}
+
+/* ---------- 🔎 Buscador de Clientes (só Gestora, Bruno 2026-12-23) ----------
+   Pacotes + assinantes/interessados geridos aqui dentro da Gestora.
+   O Radar completo (cartões com telefone de terceiros) fica no Muse,
+   privado — não vira link público nem aparece para cliente/cuidador. */
+A.refreshBuscador = async function(){
+  try { A.manager.buscador = await api('GET','/manager/buscador');
+    if (A.tab==='buscador' && !isEditing()) render();
+  } catch(e){ if (A.tab==='buscador'){ A.err=e.message; render(); } }
+};
+A.setBuscadorFilter = function(f){ A.buscadorFilter=f; render(); };
+A.setBuscadorSearch = function(v){ A.buscadorSearch=v; render();
+  const el=document.getElementById('buscador-search');
+  if (el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+function buscadorApply(r, msg){ A.manager.buscador=r; A.msg=msg||''; A.err=''; render(); }
+A.saveBuscadorSubscriber = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  const data={ name:f.get('name'), phone:f.get('phone'), email:f.get('email'),
+    niche:f.get('niche'), city:f.get('city'), packageId:f.get('packageId'),
+    status:f.get('status'), startsAt:f.get('startsAt'), expiresAt:f.get('expiresAt'), notes:f.get('notes') };
+  try {
+    const id=A.buscadorEditSubId;
+    const r=id ? await api('PATCH','/manager/buscador/subscribers/'+encodeURIComponent(id),data)
+               : await api('POST','/manager/buscador/subscribers',data);
+    A.buscadorEditSubId='';
+    buscadorApply(r, id?'✅ Assinante atualizado.':'✅ Cadastrado no Buscador de Clientes.');
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.editBuscadorSubscriber = function(id){ A.buscadorEditSubId=id; A.msg=''; A.err=''; render();
+  const el=document.getElementById('buscador-sub-form'); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); };
+A.cancelBuscadorEdit = function(){ A.buscadorEditSubId=''; A.buscadorEditPkgId=''; render(); };
+A.setBuscadorStatus = async function(id,status){
+  try { const r=await api('PATCH','/manager/buscador/subscribers/'+encodeURIComponent(id),{status});
+    buscadorApply(r, status==='ativo'?'✅ Assinante ATIVADO.':status==='pausado'?'⏸️ Assinante pausado.':'Situação atualizada.');
+  } catch(e){ A.err=e.message; render(); }
+};
+A.renewBuscadorSubscriber = async function(id){
+  const sub=((A.manager.buscador||{}).subscribers||[]).find(x=>x.id===id); if(!sub) return;
+  const today=new Date(); today.setHours(0,0,0,0);
+  const base=sub.expiresAt && new Date(sub.expiresAt+'T12:00:00')>today ? new Date(sub.expiresAt+'T12:00:00') : today;
+  base.setDate(base.getDate()+30);
+  const expiresAt=base.toISOString().slice(0,10);
+  try { const r=await api('PATCH','/manager/buscador/subscribers/'+encodeURIComponent(id),{status:'ativo',expiresAt});
+    buscadorApply(r,'✅ Renovado por +30 dias e ativado. Novo vencimento: '+expiresAt.split('-').reverse().join('/')+'.');
+  } catch(e){ A.err=e.message; render(); }
+};
+A.deleteBuscadorSubscriber = async function(id){
+  const sub=((A.manager.buscador||{}).subscribers||[]).find(x=>x.id===id);
+  if (!confirm('Excluir '+(sub?sub.name:'este cadastro')+' do Buscador de Clientes?\n\nSai da lista de assinantes. Isso não apaga ninguém do CuidaGo.')) return;
+  try { const r=await api('DELETE','/manager/buscador/subscribers/'+encodeURIComponent(id));
+    if (A.buscadorEditSubId===id) A.buscadorEditSubId='';
+    buscadorApply(r,'🗑️ Cadastro excluído do Buscador.');
+  } catch(e){ A.err=e.message; render(); }
+};
+A.saveBuscadorPackage = async function(ev){
+  ev.preventDefault(); const f=new FormData(ev.target);
+  const data={ name:f.get('name'), price:f.get('price'), period:f.get('period')||'mês',
+    description:f.get('description'), features:f.get('features'), active:f.get('active')==='on' };
+  try {
+    const id=A.buscadorEditPkgId;
+    const r=id ? await api('PATCH','/manager/buscador/packages/'+encodeURIComponent(id),data)
+               : await api('POST','/manager/buscador/packages',data);
+    A.buscadorEditPkgId='';
+    buscadorApply(r, id?'✅ Pacote atualizado.':'✅ Pacote criado.');
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.editBuscadorPackage = function(id){ A.buscadorEditPkgId=id; A.msg=''; A.err=''; render();
+  const el=document.getElementById('buscador-pkg-form'); if (el) el.scrollIntoView({behavior:'smooth',block:'start'}); };
+A.toggleBuscadorPackage = async function(id,active){
+  try { const r=await api('PATCH','/manager/buscador/packages/'+encodeURIComponent(id),{active});
+    buscadorApply(r, active?'✅ Pacote ativado na vitrine.':'⏸️ Pacote pausado (sai da vitrine).');
+  } catch(e){ A.err=e.message; render(); }
+};
+A.deleteBuscadorPackage = async function(id){
+  const pkg=((A.manager.buscador||{}).packages||[]).find(x=>x.id===id);
+  if (!confirm('Excluir o pacote '+(pkg?pkg.name:'')+'?\n\nQuem já assinou continua na lista com o nome do pacote guardado.')) return;
+  try { const r=await api('DELETE','/manager/buscador/packages/'+encodeURIComponent(id));
+    if (A.buscadorEditPkgId===id) A.buscadorEditPkgId='';
+    buscadorApply(r,'🗑️ Pacote excluído.');
+  } catch(e){ A.err=e.message; render(); }
+};
+function buscadorDateLabel(v){ return v ? String(v).split('-').reverse().join('/') : '—'; }
+function viewManagerBuscador(){
+  const data=A.manager.buscador;
+  let h=`<h1>🔎 Buscador de Clientes</h1>${banner()}
+  <p class="muted small"><b>Só você, Gestora, vê esta aba</b> — cliente, cuidador e lojista não veem nem conseguem abrir. Aqui você gere os <b>pacotes</b> e <b>quem usa o Buscador</b> (assinantes e interessados): ativar, pausar, renovar e acompanhar vencimento.</p>`;
+  if (!data) return h+`<div class="empty">Carregando pacotes e assinantes…</div><button class="btn btn-blue" onclick="A.refreshBuscador()">Atualizar agora</button>`;
+  const counts=data.counts||{}, packages=data.packages||[], subs=data.subscribers||[];
+  const today=new Date().toISOString().slice(0,10);
+  const isExpired=x=>x.status==='ativo'&&x.expiresAt&&x.expiresAt<today;
+  const statusOf=x=>isExpired(x)?'vencido':x.status;
+  const statusLabel={ativo:'✅ ATIVO',interessado:'💬 interessado',pausado:'⏸️ pausado',vencido:'🔴 VENCIDO',cancelado:'cancelado'};
+  const statusPill={ativo:'green',interessado:'blue',pausado:'amber',vencido:'red',cancelado:'grey'};
+
+  h+=`<div class="monitor-stats">
+    <div><b>${counts.ativos||0}</b><span>assinantes ativos</span></div>
+    <div><b>${counts.interessados||0}</b><span>interessados</span></div>
+    <div class="${counts.vencidos?'danger':''}"><b>${counts.vencidos||0}</b><span>vencidos</span></div>
+    <div class="${counts.vencendo7dias?'warn':''}"><b>${counts.vencendo7dias||0}</b><span>vencem em 7 dias</span></div>
+    <div><b>${counts.total||0}</b><span>cadastros no total</span></div>
+    <div><b>${BRL(counts.receitaMensalPrevista||0)}</b><span>receita mensal prevista*</span></div>
+  </div>
+  <p class="small muted">* Soma do preço do pacote de quem está ativo. Pacote sem preço definido não entra na conta — defina o preço no pacote aqui embaixo.</p>
+
+  <div class="card" style="border:2px solid var(--blue)"><h3 style="margin-top:0">📡 Abrir o Radar completo</h3>
+    <p class="small">Os <b>cartões com telefone de quem está precisando de cliente</b> ficam no <b>Buscador de Clientes do Muse</b> (privado, só seu). Por segurança, telefone de terceiro <b>não vira link público</b> aqui no site — então o caminho é: abra o <b>Muse</b> e toque no espaço <b>“Buscador de Clientes Radar”</b> para buscar e abordar. Aqui na Gestora você controla <b>quem paga/usa</b> o Buscador.</p>
+    <button class="btn btn-ghost" type="button" onclick="A.goTab('radar')">◎ Abrir o Radar de famílias do CuidaGo (${counts.radarFamilias||0} no radar)</button>
+  </div>
+
+  <h2>📦 Pacotes (vitrine dos planos)</h2>`;
+  const editPkg=packages.find(p=>p.id===A.buscadorEditPkgId);
+  h+=packages.length?packages.map(p=>`<div class="card" style="${p.active===false?'opacity:.65':''}">
+    <h3 style="margin:0">${esc(p.name)} <span class="pill ${p.active===false?'grey':'green'}">${p.active===false?'pausado':'na vitrine'}</span></h3>
+    <div style="font-size:22px;font-weight:900;color:var(--blue-dark);margin:4px 0">${typeof p.price==='number'?BRL(p.price)+' <span class="small muted">/ '+esc(p.period||'mês')+'</span>':'<span style="color:var(--red-dark)">Preço a definir</span> <span class="small muted">— toque em Editar e coloque o valor</span>'}</div>
+    ${p.description?`<p class="small">${esc(p.description)}</p>`:''}
+    ${p.features?`<p class="small muted">${esc(p.features)}</p>`:''}
+    <div class="row" style="flex-wrap:wrap;margin-top:6px">
+      <button class="btn btn-blue btn-sm" onclick="A.editBuscadorPackage('${p.id}')">✏️ Editar / pôr preço</button>
+      ${p.active===false?`<button class="btn btn-green btn-sm" onclick="A.toggleBuscadorPackage('${p.id}',true)">▶️ Voltar p/ vitrine</button>`:`<button class="btn btn-ghost btn-sm" onclick="A.toggleBuscadorPackage('${p.id}',false)">⏸️ Pausar</button>`}
+      <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteBuscadorPackage('${p.id}')">🗑️ Excluir</button>
+    </div></div>`).join('')
+    :'<div class="empty">Nenhum pacote ainda. Crie o primeiro aqui embaixo.</div>';
+  h+=`<div class="card" id="buscador-pkg-form"><h3 style="margin-top:0">${editPkg?'✏️ Editar pacote: '+esc(editPkg.name):'➕ Novo pacote'}</h3>
+    <form onsubmit="return A.saveBuscadorPackage(event)">
+      <label>Nome do pacote</label><input name="name" required value="${esc(editPkg?editPkg.name:'')}" placeholder="Ex.: Essencial">
+      <div class="row"><div><label>Preço (R$)</label><input name="price" inputmode="decimal" value="${editPkg&&typeof editPkg.price==='number'?String(editPkg.price).replace('.',','):''}" placeholder="Ex.: 49,90"></div>
+      <div><label>Período</label><input name="period" value="${esc(editPkg?editPkg.period||'mês':'mês')}" placeholder="mês"></div></div>
+      <label>Descrição curta</label><input name="description" value="${esc(editPkg?editPkg.description||'':'')}" placeholder="Para quem é este pacote">
+      <label>O que inclui</label><textarea name="features" placeholder="Ex.: 1 nicho · 1 cidade · mensagem pronta">${esc(editPkg?editPkg.features||'':'')}</textarea>
+      <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="active" ${!editPkg||editPkg.active!==false?'checked':''} style="width:auto;margin:0"> Mostrar na vitrine (ativo)</label>
+      <button class="btn btn-green" type="submit">${editPkg?'Salvar pacote':'Criar pacote'}</button>
+      ${editPkg?'<button class="btn btn-ghost" type="button" onclick="A.cancelBuscadorEdit()">Cancelar edição</button>':''}
+    </form></div>`;
+
+  const editSub=subs.find(x=>x.id===A.buscadorEditSubId);
+  const pkgOptions=`<option value="">Sem pacote ainda</option>`+packages.map(p=>`<option value="${p.id}" ${editSub&&editSub.packageId===p.id?'selected':''}>${esc(p.name)}${typeof p.price==='number'?' — '+BRL(p.price)+'/'+esc(p.period||'mês'):''}</option>`).join('');
+  const stOptions=['interessado','ativo','pausado','cancelado'].map(st=>`<option value="${st}" ${(editSub?editSub.status:'interessado')===st?'selected':''}>${statusLabel[st]}</option>`).join('');
+  h+=`<h2>👥 Assinantes e interessados</h2>
+  <div class="card" id="buscador-sub-form"><h3 style="margin-top:0">${editSub?'✏️ Editar: '+esc(editSub.name):'➕ Cadastrar assinante / interessado'}</h3>
+    <form onsubmit="return A.saveBuscadorSubscriber(event)">
+      <label>Nome</label><input name="name" required value="${esc(editSub?editSub.name:'')}" placeholder="Nome da pessoa ou do negócio">
+      <div class="row"><div><label>WhatsApp/telefone</label><input name="phone" value="${esc(editSub?editSub.phone||'':'')}" placeholder="31 9...."></div>
+      <div><label>E-mail</label><input name="email" type="email" value="${esc(editSub?editSub.email||'':'')}" placeholder="email@..."></div></div>
+      <div class="row"><div><label>Nicho (o que a pessoa vende)</label><input name="niche" value="${esc(editSub?editSub.niche||'':'')}" placeholder="Ex.: cabeleireira, cuidador, faxina"></div>
+      <div><label>Cidade</label><input name="city" value="${esc(editSub?editSub.city||'':'')}" placeholder="Ex.: Contagem"></div></div>
+      <div class="row"><div><label>Pacote</label><select name="packageId">${pkgOptions}</select></div>
+      <div><label>Situação</label><select name="status">${stOptions}</select></div></div>
+      <div class="row"><div><label>Começou em</label><input name="startsAt" type="date" value="${esc(editSub?editSub.startsAt||'':'')}"></div>
+      <div><label>Vence em</label><input name="expiresAt" type="date" value="${esc(editSub?editSub.expiresAt||'':'')}"></div></div>
+      <label>Observação</label><input name="notes" value="${esc(editSub?editSub.notes||'':'')}" placeholder="Ex.: pagou no Pix, quer cliente urgente">
+      <button class="btn btn-green" type="submit">${editSub?'Salvar alterações':'Cadastrar'}</button>
+      ${editSub?'<button class="btn btn-ghost" type="button" onclick="A.cancelBuscadorEdit()">Cancelar edição</button>':''}
+    </form></div>`;
+
+  const filters=[['all','Todos'],['ativo','✅ Ativos'],['interessado','💬 Interessados'],['pausado','⏸️ Pausados'],['vencido','🔴 Vencidos']];
+  h+=`<div class="radar-chips">${filters.map(([id,label])=>`<button type="button" class="radar-chip ${A.buscadorFilter===id?'sel':''}" onclick="A.setBuscadorFilter('${id}')">${label}</button>`).join('')}</div>
+  <input id="buscador-search" value="${esc(A.buscadorSearch||'')}" oninput="A.setBuscadorSearch(this.value)" placeholder="🔎 Buscar por nome, nicho ou cidade" autocomplete="off">`;
+  const q=String(A.buscadorSearch||'').toLowerCase();
+  const visible=subs.filter(x=>{
+    if (A.buscadorFilter!=='all' && statusOf(x)!==A.buscadorFilter) return false;
+    if (q && ![x.name,x.niche,x.city,x.phone].join(' ').toLowerCase().includes(q)) return false;
+    return true;
+  });
+  h+=visible.length?visible.map(x=>{
+    const st=statusOf(x);
+    const digits=String(x.phone||'').replace(/\D/g,'');
+    const wa=digits.length>=10?(digits.startsWith('55')?digits:'55'+digits):'';
+    return `<div class="card" style="${st==='vencido'?'border:2px solid #dc2626':st==='ativo'?'border:2px solid #1a9e54':''}">
+    <h3 style="margin:0">${esc(x.name)}</h3>
+    <div class="meta">${esc([x.niche,x.city].filter(Boolean).join(' · ')||'nicho/cidade não informados')}</div>
+    <span class="pill ${statusPill[st]||'grey'}">${statusLabel[st]||st}</span>
+    ${x.packageName?`<span class="pill blue">📦 ${esc(x.packageName)}</span>`:''}
+    <p class="small" style="margin-top:8px">
+      ${x.phone?`<b>WhatsApp:</b> ${esc(x.phone)}<br>`:''}
+      ${x.email?`<b>E-mail:</b> ${esc(x.email)}<br>`:''}
+      <b>Começou:</b> ${buscadorDateLabel(x.startsAt)} · <b>Vence:</b> ${buscadorDateLabel(x.expiresAt)}${st==='vencido'?' <b style="color:#b00020">(vencido — renove ou pause)</b>':''}
+      ${x.notes?`<br><b>Obs.:</b> ${esc(x.notes)}`:''}
+    </p>
+    <div class="row" style="flex-wrap:wrap;margin-top:6px">
+      ${st!=='ativo'?`<button class="btn btn-green btn-sm" onclick="A.setBuscadorStatus('${x.id}','ativo')">✅ Ativar</button>`:''}
+      ${st==='ativo'?`<button class="btn btn-ghost btn-sm" onclick="A.setBuscadorStatus('${x.id}','pausado')">⏸️ Pausar</button>`:''}
+      ${(st==='ativo'||st==='vencido')?`<button class="btn btn-blue btn-sm" onclick="A.renewBuscadorSubscriber('${x.id}')">🔁 Renovar +30 dias</button>`:''}
+      ${wa?`<a class="btn btn-green btn-sm" target="_blank" rel="noopener" href="https://wa.me/${wa}">Abrir WhatsApp</a>`:''}
+      <button class="btn btn-ghost btn-sm" onclick="A.editBuscadorSubscriber('${x.id}')">✏️ Editar</button>
+      <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteBuscadorSubscriber('${x.id}')">🗑️ Excluir</button>
+    </div></div>`;
+  }).join('')
+  :`<div class="empty">${subs.length?'Ninguém neste filtro/busca. Troque o filtro acima.':'Ninguém cadastrado ainda. Cadastre o primeiro interessado no formulário acima — quando ele pagar, toque em ✅ Ativar.'}</div>`;
   return h;
 }
 
