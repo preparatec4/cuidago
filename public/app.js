@@ -845,7 +845,7 @@ function visitOriginLabel(k){
   if (t.includes('panfleto') || t.includes('qr')) return '📄 Panfleto / QR code';
   if (t.includes('google')) return '🔎 Google (pesquisa)';
   if (t.includes('facebook')) return '👍 Facebook';
-  if (t === 'direto' || !t) return '🔗 Direto (link digitado ou ícone na tela inicial)';
+  if (t === 'direto' || !t) return '🔗 Direto (abriu o CuidaGo sem vir de rede social)';
   if (t.includes('outro site') || t.startsWith('site:')) return '🌐 Outro site';
   return '🌐 Outro link compartilhado';
 }
@@ -5453,15 +5453,15 @@ function viewManagerDashboard(){
     .map(([k,label])=>`<div class="kv"><span>${label}</span><b>${(visRole[k]||0).toLocaleString('pt-BR')}</b></div>`).join('');
   h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
     <div class="kv"><span><b>Total de visitas (todas as páginas)</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
-    <div class="kv"><span>Hoje</span><b>${vis.today||0}</b></div>
-    <div class="kv"><span>Últimos 7 dias</span><b>${vis.week||0}</b></div>
     <h4 style="margin:12px 0 4px">Quantas entraram em cada página</h4>
     ${visRoleRows}
     <p class="small muted">A quebra por página conta desde ${vis.rolePageStartedAt?dt(vis.rolePageStartedAt):'agora'} (antes não era separada). A mesma pessoa pode abrir mais de uma página, então a soma das páginas pode passar do total de visitas.</p>
     <h4 style="margin:12px 0 4px">De onde as visitas vieram</h4>
     ${visOrigin.length?visOrigin.map(([k,v])=>`<div class="kv"><span>${esc(visitOriginLabel(k))}</span><b>${Number(v).toLocaleString('pt-BR')}</b></div>`).join(''):'<p class="small muted">Ainda sem visita registrada.</p>'}
-    <div class="kv"><span>Aberturas da página inicial do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
-    <div class="kv"><span>Aberturas da página /baixar</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
+    <div class="kv"><span>Visitas hoje</span><b>${vis.today||0}</b></div>
+    <div class="kv"><span>Visitas nos últimos 7 dias</span><b>${vis.week||0}</b></div>
+    <div class="kv"><span>Aberturas da primeira página do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
+    <div class="kv"><span>Aberturas da página de baixar o app</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
     <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias']].map(([role,label])=>`<div onclick="A.managerQuickPeople('${role}','all')" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
