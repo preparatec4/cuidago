@@ -5981,7 +5981,10 @@ function rentalOwnerApproved(u) {
 // higiene, manutenção) é do locador. Contrato próprio do locador entra só
 // como complemento pendente de aprovação na Gestora. A família dá aceite
 // na versão final a CADA locação, antes de pagar, com registro no pedido.
-const RENTAL_CONTRACT_BASE_VERSION = 'padrao-cuidago-v2-pagamento-so-no-app';
+// v3 (revisao diaria 2026-12-24): clausula 3 corrigida — a comissao e %
+// sobre o valor FINAL pago pela familia (300 do locador -> familia 352,94,
+// casa 52,94 = 15% do final), nao % sobre a parte do locador.
+const RENTAL_CONTRACT_BASE_VERSION = 'padrao-cuidago-v3-pagamento-so-no-app';
 function rentalContractFields(owner, f) {
   f = f || {};
   const clean = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
@@ -6024,7 +6027,7 @@ function rentalLatestContract(ownerId) {
 }
 function rentalContractVersion(ownerId) {
   const c = rentalApprovedContract(ownerId);
-  return c ? ('contrato-' + c.id + '-v' + (c.version || 1) + '-fixas-v2-pagamento-so-no-app') : RENTAL_CONTRACT_BASE_VERSION;
+  return c ? ('contrato-' + c.id + '-v' + (c.version || 1) + '-fixas-v3-pagamento-so-no-app') : RENTAL_CONTRACT_BASE_VERSION;
 }
 // Termo final que a família lê e aceita. ctx: {itemName, monthlyTotal,
 // months, total, date, addressText} quando já é um pedido concreto.
@@ -6046,7 +6049,7 @@ function rentalContractText(owner, fields, ctx) {
     'PARTE FIXA DO CUIDAGO/PREPARA TÉC (não pode ser alterada pelo locador):',
     '1. Intermediação: o CuidaGo, juntamente com a Prepara Téc (CNPJ 64.998.640/0001-15), é somente a empresa intermediadora tecnológica desta locação. O CuidaGo/Prepara Téc não é dono do item, não é o locador, não entrega, não busca, não leva, não monta e não retira cama ou utensílio algum.',
     '2. Responsabilidade total do locador: a responsabilidade do aluguel é toda do locador ' + company + ' — entregar, buscar, levar, montar/instalar, orientar o uso básico, manter, higienizar, consertar ou trocar item com defeito e retirar ao fim do prazo, tudo por conta dele, no endereço informado pela família. Atraso, defeito, mau estado, falta de higiene e dano causado pelo item ou pela entrega/montagem são responsabilidade do locador, sem excluir direitos previstos em lei.',
-    '3. PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo: quando a locação for pelo CuidaGo, não existe pagamento por fora — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação. Tudo é pago somente aqui no aplicativo, por Pix ou cartão, antes do contato; só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. O valor mensal mostrado no app é o total que a família paga e já inclui a intermediação do CuidaGo (comissão de ' + cfg.commissionPct + '% sobre a parte do locador). Não existe pagar na entrega, depois, em dinheiro, por Pix direto ao locador ou por fora do app. Se alguém pedir qualquer valor por fora, não pague e avise a Gestora pelo app.',
+    '3. PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo: quando a locação for pelo CuidaGo, não existe pagamento por fora — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação. Tudo é pago somente aqui no aplicativo, por Pix ou cartão, antes do contato; só depois do pagamento confirmado o locador recebe o pedido e o contato/chat abre. O valor mensal mostrado no app é o total que a família paga e já inclui a intermediação do CuidaGo (comissão de ' + cfg.commissionPct + '% sobre o valor final mensal pago pela família). Não existe pagar na entrega, depois, em dinheiro, por Pix direto ao locador ou por fora do app. Se alguém pedir qualquer valor por fora, não pague e avise a Gestora pelo app.',
     '4. Proibido fechar por fora: família e locador não podem combinar esta locação, renovação ou outra locação vinda do app por fora para fugir da intermediação/comissão. Quem fizer isso pode ter a conta bloqueada.',
     '5. Prazo, renovação e devolução: o período pago é o escolhido no pedido (1 a 12 meses). Renovação é um novo pedido no app, com novo aceite deste termo. Sem renovação, o locador retira o item ao fim do prazo pago, combinando pelo chat; a família deve liberar o acesso para a retirada.',
     '6. Cancelamento e reembolso: antes da entrega, a família pode cancelar no app ou o locador pode recusar — o valor pago volta para a família como crédito no app, sem repasse ao locador. Depois da entrega, o encerramento antecipado e a retirada são combinados pelo chat do app e registrados com a Gestora; não há devolução automática de período já usado.',
