@@ -34,27 +34,36 @@ h1,h2,h3{line-height:1.08;margin:0}
 .hero-bg{position:absolute;inset:0}
 .hero-bg img{width:100%;height:100%;object-fit:cover;object-position:center 30%;animation:kenburns 22s ease-in-out infinite alternate}
 .hero-bg::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,10,24,.72) 0%,rgba(3,10,24,.18) 34%,rgba(3,10,24,.55) 62%,var(--ink) 97%)}
-.hero-in{position:relative;padding:22px 18px 30px;max-width:760px;margin:0 auto;width:100%}
+.hero-in{position:relative;padding:18px 18px 108px;max-width:760px;margin:0 auto;width:100%}
 .brand{display:flex;align-items:center;gap:10px;font-weight:900;letter-spacing:.14em;font-size:15px}
 .brand .cap{font-size:24px}
 .brand b{color:#fff}.brand span{color:var(--red2)}
 .brand small{display:block;letter-spacing:.3em;font-size:9px;color:var(--mut);font-weight:700}
-.hero-mid{margin-top:7vh}
-.badge{display:inline-flex;align-items:center;gap:8px;background:var(--red);border-radius:999px;padding:8px 16px;font-weight:900;font-size:13px;letter-spacing:.12em;box-shadow:0 8px 26px rgba(227,6,19,.55)}
-.hero h1{font-size:clamp(42px,11.5vw,72px);font-weight:1000;text-transform:uppercase;margin:16px 0 6px;text-shadow:0 4px 30px rgba(0,0,0,.7)}
+.hero-mid{margin-top:2.5vh}
+.badge{display:inline-flex;align-items:center;gap:7px;background:var(--red);border-radius:999px;padding:8px 13px;font-weight:900;font-size:11.5px;letter-spacing:.07em;white-space:nowrap;box-shadow:0 8px 26px rgba(227,6,19,.55)}
+.hero h1{font-size:clamp(38px,10.5vw,64px);font-weight:1000;text-transform:uppercase;margin:12px 0 4px;text-shadow:0 4px 30px rgba(0,0,0,.7)}
 .hero h1 .free{display:block;color:var(--red2);-webkit-text-stroke:1px rgba(255,255,255,.25)}
 .hero h2{font-size:clamp(20px,5.6vw,30px);font-weight:900;text-transform:uppercase;letter-spacing:.04em}
-.hero p.sub{font-size:17px;color:#e8f1fc;max-width:560px;margin:14px 0 0;text-shadow:0 2px 14px rgba(0,0,0,.8)}
+.hero p.sub{font-size:15.5px;color:#e8f1fc;max-width:560px;margin:12px 0 0;text-align:center;text-shadow:0 2px 14px rgba(0,0,0,.8)}
 .pills{display:flex;flex-wrap:wrap;gap:9px;margin:18px 0 20px}
 .pill{background:rgba(0,20,46,.78);border:1px solid rgba(120,190,255,.45);backdrop-filter:blur(6px);border-radius:999px;padding:9px 15px;font-weight:800;font-size:14px}
 .pill.hot{border-color:rgba(255,90,100,.7);background:rgba(80,4,10,.78)}
-.count{display:flex;gap:8px;margin:0 0 18px}
-.count div{flex:1;background:rgba(0,20,46,.8);border:1px solid var(--line);border-radius:14px;padding:10px 4px;text-align:center;backdrop-filter:blur(6px)}
-.count b{display:block;font-size:26px;font-weight:1000}
+.count{display:flex;gap:8px;margin:12px 0 12px}
+.count div{flex:1;background:rgba(0,20,46,.8);border:1px solid var(--line);border-radius:14px;padding:7px 4px;text-align:center;backdrop-filter:blur(6px)}
+.count b{display:block;font-size:21px;font-weight:1000}
 .count span{font-size:10px;letter-spacing:.18em;color:var(--mut);font-weight:800}
+
+/* DATA DESTACADA - faixa impossivel de nao ver na primeira tela */
+.date-banner{margin:16px 0 0;text-align:center;background:linear-gradient(135deg,var(--red2),#8f000a 58%,var(--blue) 135%);border:2px solid rgba(255,255,255,.85);border-radius:22px;padding:14px 14px 13px;box-shadow:0 18px 48px rgba(227,6,19,.55),0 0 0 4px rgba(227,6,19,.22),inset 0 1px 0 rgba(255,255,255,.4);animation:dateGlow 2.6s ease-in-out infinite}
+@keyframes dateGlow{0%,100%{box-shadow:0 18px 48px rgba(227,6,19,.5),0 0 0 4px rgba(227,6,19,.2),inset 0 1px 0 rgba(255,255,255,.4)}50%{box-shadow:0 18px 56px rgba(227,6,19,.75),0 0 0 9px rgba(227,6,19,.08),inset 0 1px 0 rgba(255,255,255,.4)}}
+.date-banner .db-top{font-size:12px;font-weight:1000;letter-spacing:.3em;color:#ffd166;text-transform:uppercase}
+.date-banner .db-main{font-size:clamp(26px,7.4vw,40px);font-weight:1000;line-height:1.12;text-transform:uppercase;color:#fff;text-shadow:0 3px 18px rgba(0,0,0,.45);margin:5px 0 4px}
+.date-banner .db-times{font-size:17px;font-weight:900;color:#ffe9a8;letter-spacing:.04em}
+.date-strip{margin:0 0 18px;text-align:center;background:linear-gradient(135deg,var(--red2),#8f000a 58%,var(--blue) 135%);border:2px solid rgba(255,255,255,.8);border-radius:18px;padding:13px 14px;font-size:clamp(17px,4.8vw,21px);font-weight:1000;text-transform:uppercase;line-height:1.3;box-shadow:0 14px 38px rgba(227,6,19,.45)}
+@media (max-height:780px){.hero-mid{margin-top:.6vh}.hero h1{font-size:clamp(32px,9.2vw,64px);margin:9px 0 3px}.hero h2{font-size:clamp(18px,5vw,30px)}.date-banner{padding:11px 12px 10px;margin-top:12px}.date-banner .db-main{font-size:clamp(23px,6.8vw,40px)}.date-banner .db-times{font-size:15.5px}.count{margin:10px 0}.count b{font-size:18px}.vagas-hero{padding:10px 14px;margin-bottom:12px}.vagas-hero .num{font-size:42px}.hero .btn{padding:16px 14px}.brand small{display:none}}
 /* CONTADOR DE VAGAS EVIDENTE (real, do banco) */
-.vagas-hero{display:flex;align-items:center;gap:16px;background:rgba(0,16,38,.86);border:2px solid rgba(255,90,100,.75);border-radius:22px;padding:14px 18px;margin:0 0 16px;backdrop-filter:blur(8px);box-shadow:0 18px 44px rgba(0,0,0,.5)}
-.vagas-hero .num{font-size:58px;font-weight:1000;line-height:.95;color:#fff;text-shadow:0 4px 24px rgba(227,6,19,.65)}
+.vagas-hero{display:flex;align-items:center;gap:16px;background:rgba(0,16,38,.86);border:2px solid rgba(255,90,100,.75);border-radius:22px;padding:12px 16px;margin:0 0 14px;backdrop-filter:blur(8px);box-shadow:0 18px 44px rgba(0,0,0,.5)}
+.vagas-hero .num{font-size:50px;font-weight:1000;line-height:.95;color:#fff;text-shadow:0 4px 24px rgba(227,6,19,.65)}
 .vagas-hero .txt b{display:block;font-size:17px;letter-spacing:.1em;text-transform:uppercase}
 .vagas-hero .txt span{color:#dbeafe;font-size:14px;font-weight:700}
 .vagas-hero.low{border-color:#ffb020}.vagas-hero.low .num{color:#ffd166}
@@ -191,10 +200,10 @@ footer b{color:#fff}
       <span class="badge">🎓 GRATUITO E PRESENCIAL · CONTAGEM/MG</span>
       <h1>Mega Aulão <span class="free">Gratuito<br>e Presencial</span></h1>
       <h2>Ciências Mortuárias</h2>
-      <p class="sub">Você tem coragem de conhecer a profissão da necropsia de perto? Dentro da <b>sala de aula e do laboratório da escola</b>, descubra como é esse trabalho de verdade — <b>antes de pagar qualquer curso</b> — e se você tem perfil para as Ciências Mortuárias.</p>
-      <div class="pills">
-        <span class="pill" id="datePill">📅 Próxima turma — inscrições abertas</span>
-        <span class="pill">🕕 Turmas 18h · 19h · 20h</span>
+      <div class="date-banner" id="dateBanner" role="status" aria-live="polite">
+        <div class="db-top">📅 Data do aulão</div>
+        <div class="db-main" id="dateMain">Inscrições abertas</div>
+        <div class="db-times" id="dateTimes">Turmas às 18h · 19h · 20h</div>
       </div>
       <div class="count" id="countdown" style="display:none">
         <div><b id="cdD">--</b><span>DIAS</span></div>
@@ -207,7 +216,7 @@ footer b{color:#fff}
         <div class="txt"><b id="vagasTitle">Conferindo vagas reais…</b><span id="vagasDetail">Contador ao vivo, direto do sistema da escola.</span></div>
       </div>
       <a class="btn" href="#horario">QUERO MINHA VAGA GRATUITA →</a>
-      <div class="scroll-hint">▼ veja por dentro, área por área ▼</div>
+      <p class="sub">Você tem coragem de conhecer a profissão da necropsia de perto? Dentro da <b>sala de aula e do laboratório da escola</b>, descubra como é esse trabalho de verdade — <b>antes de pagar qualquer curso</b>.</p>
     </div>
   </div>
 </header>
@@ -218,6 +227,7 @@ footer b{color:#fff}
     <div class="kicker reveal">Passo 1 de 2</div>
     <h2 class="sec-title reveal">Escolha seu horário</h2>
     <p class="sec-sub reveal">Um toque no horário que cabe na sua vida. As vagas abaixo são <b>reais, contadas do sistema</b> — quando um horário lota, ele fecha aqui na hora.</p>
+    <div class="date-strip reveal" id="dateStrip">📅 Inscrições abertas · turmas 18h · 19h · 20h</div>
     <div class="choice" id="timeChoice"><p class="sec-sub">Carregando horários e vagas…</p></div>
     <p class="step-note">👆 Tocou, escolheu. Depois é só deixar nome e WhatsApp — leva menos de 1 minuto.</p>
   </section>
@@ -466,11 +476,16 @@ function renderTimes(){
   b.addEventListener('click',function(){selectTime(b.dataset.time,b.dataset.full==='1',true)});
  });
  renderCounter(cfg);
+ var horarios=(cfg.times||[]).map(function(t){return t.label}).join(' · ');
+ if(horarios)$('dateTimes').textContent='Turmas às '+horarios;
  if(cfg.date){
    var future=new Date(cfg.date+'T18:00:00-03:00')>new Date();
-   $('datePill').textContent='📅 '+fmtDate(cfg.date);
-   $('datePill').classList.add('hot');
+   $('dateMain').textContent=fmtDate(cfg.date).replace(', ',' · ');
+   $('dateStrip').textContent='📅 '+fmtDate(cfg.date)+(horarios?' · turmas '+horarios:'');
    if(future){$('countdown').style.display='flex';tickCount();}
+ }else{
+   $('dateMain').textContent='Próxima turma';
+   $('dateStrip').textContent='📅 Próxima turma — inscrições abertas'+(horarios?' · turmas '+horarios:'');
  }
  updateChosen();
 }
