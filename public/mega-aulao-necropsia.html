@@ -467,8 +467,9 @@ function renderTimes(){
  });
  renderCounter(cfg);
  if(cfg.date){
-   var future=new Date(cfg.date+'T18:00:00')>new Date();
+   var future=new Date(cfg.date+'T18:00:00-03:00')>new Date();
    $('datePill').textContent='📅 '+fmtDate(cfg.date);
+   $('datePill').classList.add('hot');
    if(future){$('countdown').style.display='flex';tickCount();}
  }
  updateChosen();
@@ -515,7 +516,7 @@ function updateChosen(){
 $('changeTime').addEventListener('click',function(){$('horario').scrollIntoView({behavior:'smooth'})});
 function tickCount(){
  if(!state.cfg||!state.cfg.date)return;
- var diff=new Date(state.cfg.date+'T18:00:00')-new Date();
+ var diff=new Date(state.cfg.date+'T18:00:00-03:00')-new Date();
  if(diff<=0){$('countdown').style.display='none';return;}
  var s=Math.floor(diff/1000);
  $('cdD').textContent=Math.floor(s/86400);$('cdH').textContent=Math.floor(s%86400/3600);

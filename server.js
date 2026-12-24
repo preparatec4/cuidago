@@ -2461,7 +2461,7 @@ function seedData() {
     buscadorSubscribers: [], // {id,name,phone,email,niche,city,packageId,packageName,status,startsAt,expiresAt,notes,createdAt,updatedAt}
     // Mega Aulao Gratuito Auxiliar de Necropsia (Bruno 2026-12-23): pagina
     // publica separada /mega-aulao-necropsia, cadastros SO na Gestora.
-    megaAulao: { config: { open: true, date: '', note: '',
+    megaAulao: { config: { open: true, date: '2027-01-19', note: '',
         groupLink: 'https://chat.whatsapp.com/H9j68DocMnUBmpekWtzWIy',
         times: [ { id: '18h', label: '18h', capacity: 24 }, { id: '19h', label: '19h', capacity: 23 }, { id: '20h', label: '20h', capacity: 23 } ] },
       registrations: [] },
@@ -2664,6 +2664,13 @@ function normalizeDb(parsed) {
   out.megaAulao.config = { ...seed.megaAulao.config, ...(out.megaAulao.config || {}) };
   if (!Array.isArray(out.megaAulao.config.times) || !out.megaAulao.config.times.length) out.megaAulao.config.times = seed.megaAulao.config.times;
   if (!Array.isArray(out.megaAulao.registrations)) out.megaAulao.registrations = [];
+  // Data decidida pelo Bruno (2026-12-23): terca-feira 19/01/2027 (folga do
+  // plantao de dias pares; 21/01 ele tem aula). Grava UMA vez na config real
+  // que a Gestora edita; depois vale o que Bruno trocar na Gestora.
+  if (out.megaAulao.dateSet20270119 !== true) {
+    if (!out.megaAulao.config.date) out.megaAulao.config.date = '2027-01-19';
+    out.megaAulao.dateSet20270119 = true;
+  }
   // Limpeza unica do cadastro de teste de producao (2026-12-23): remove so
   // o registro de teste identificado, para nao segurar vaga nem poluir a lista.
   if (out.megaAulao.testCleanup20261223 !== true) {
