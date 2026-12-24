@@ -3849,15 +3849,15 @@ function priceFor(place, level, dur, shift, dateStr){
   const q = dynamicQuote(dateStr || effectiveOrderDate(dur), dur, shift);
   return Math.round(base * (1 + q.pct/100) * 100) / 100;
 }
-// Faxina de Natal (Bruno 2026-12-23): +30% em 24 e 25/12.
+// Faxina Natal/Ano Novo (Bruno 2026-12-24): +30% em 24/25/12 e 31/12 e 01/01.
 function cleaningQuote(dateStr){
   const cfg=A.settings&&A.settings.holidayPricing;
   if(!cfg||!cfg.enabled) return {pct:0,applied:[]};
-  const dates=Array.isArray(cfg.cleaningSpecialDates)?cfg.cleaningSpecialDates:['12-24','12-25'];
+  const dates=Array.isArray(cfg.cleaningSpecialDates)?cfg.cleaningSpecialDates:['12-24','12-25','12-31','01-01'];
   const md=String(dateStr||'').slice(5);
   if(!dates.some(x=>String(x).trim()===dateStr||String(x).trim()===md)) return {pct:0,applied:[]};
   const pct=Math.max(0,Number(cfg.cleaningSpecialPct!=null?cfg.cleaningSpecialPct:30)||0);
-  return pct>0?{pct,applied:[{label:'Natal (faxina)',pct}]}:{pct:0,applied:[]};
+  return pct>0?{pct,applied:[{label:'Natal/Ano Novo (faxina)',pct}]}:{pct:0,applied:[]};
 }
 // Data que o servidor cobra: 24h entrando agora/proporcional = hoje;
 // 12h e 24h agendado = data escolhida (antes das 7h, o plantao vigente
@@ -6333,8 +6333,8 @@ function viewManagerPrices(){
   <div class="row"><div><label>Feriado comum (%)</label><input name="holidayPct" type="number" step="0.01" min="0" max="200" value="${hp.holidayPct!=null?hp.holidayPct:30}"></div>
   <div><label>Natal/Ano Novo (%)</label><input name="specialPct" type="number" step="0.01" min="0" max="200" value="${hp.specialPct!=null?hp.specialPct:50}"></div></div>
   <label>Datas Natal/Ano Novo (mês-dia, separadas por vírgula)</label><input name="specialDates" value="${esc((hp.specialDates||[]).join(', '))}" placeholder="12-24, 12-25, 12-31, 01-01">
-  <div class="row"><div><label>Faxina no Natal (%)</label><input name="cleaningSpecialPct" type="number" step="0.01" min="0" max="200" value="${hp.cleaningSpecialPct!=null?hp.cleaningSpecialPct:30}"></div>
-  <div><label>Datas da faxina de Natal (mês-dia)</label><input name="cleaningSpecialDates" value="${esc((hp.cleaningSpecialDates||['12-24','12-25']).join(', '))}" placeholder="12-24, 12-25"></div></div>
+  <div class="row"><div><label>Faxina Natal/Ano Novo (%)</label><input name="cleaningSpecialPct" type="number" step="0.01" min="0" max="200" value="${hp.cleaningSpecialPct!=null?hp.cleaningSpecialPct:30}"></div>
+  <div><label>Datas da faxina Natal/Ano Novo (mês-dia)</label><input name="cleaningSpecialDates" value="${esc((hp.cleaningSpecialDates||['12-24','12-25','12-31','01-01']).join(', '))}" placeholder="12-24, 12-25, 12-31, 01-01"></div></div>
   <label>Feriados locais extras (mês-dia ou ano-mês-dia)</label><input name="extraHolidayDates" value="${esc((hp.extraHolidayDates||[]).join(', '))}" placeholder="Ex.: 08-15, 12-08">
   <label>Datas para NÃO cobrar como feriado</label><input name="excludedHolidayDates" value="${esc((hp.excludedHolidayDates||[]).join(', '))}" placeholder="Ex.: 06-19">
   <p class="small muted">Feriados nacionais, Sexta-feira Santa e Corpus Christi já entram sozinhos. Use os campos acima para feriado local ou exceção.</p></div>
