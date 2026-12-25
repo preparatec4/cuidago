@@ -3520,7 +3520,113 @@ function parseLocation(body) {
     lat, lng,
     accuracy: isFinite(accuracy) && accuracy >= 0 ? Math.round(accuracy) : null,
     at: Date.now(),
+    source: 'gps',
   };
+}
+// Presença no mapa da Gestora (Bruno 2026-12-25): funcionário e cliente,
+// online ou offline. Online = app visto nos últimos 3 minutos OU
+// profissional com o botão online ligado. lastSeenAt e a última localização
+// autorizada ficam guardados no cadastro (durável) e continuam visíveis na
+// Gestora mesmo offline, com data/hora, até a próxima abertura atualizar.
+const PRESENCE_ONLINE_MS = 3 * 60 * 1000;
+const PRESENCE_SAVE_THROTTLE_MS = 60 * 1000;
+function validStoredLocation(loc) {
+  if (!loc) return null;
+  const lat = Number(loc.lat), lng = Number(loc.lng);
+  if (!isFinite(lat) || !isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  const accuracy = Number(loc.accuracy);
+  return { lat, lng, accuracy: isFinite(accuracy) && accuracy >= 0 ? Math.round(accuracy) : null,
+    at: loc.at || null, source: 'gps' };
+}
+function presenceOnline(u, now) {
+  if (!u) return false;
+  if (u.online) return true;
+  return !!(u.lastSeenAt && now - u.lastSeenAt <= PRESENCE_ONLINE_MS);
+}
+function addressTextOf(addr) {
+  if (!addr || typeof addr !== 'object') return '';
+  return [addr.street, addr.number, addr.neighborhood, addr.city].filter(Boolean).join(', ');
+}
+// Sem GPS do aparelho: pino aproximado do endereço do pedido mais recente
+// já geocodificado, sempre rotulado como endereço (nunca como onde a
+// pessoa está). Sem endereço geocodificado, nenhum marcador é inventado.
+function addressApproxForUser(u) {
+  if (!u) return null;
+  const candidates = [];
+  if (u.role === 'family') {
+    for (const o of (db.orders || [])) {
+      if (o.familyId === u.id && o.lat != null && o.lng != null) {
+        candidates.push({ lat: o.lat, lng: o.lng, at: o.createdAt || null,
+          label: o.place === 'hospital'
+            ? [o.hospital && o.hospital.name, o.hospital && o.hospital.sector].filter(Boolean).join(' · ')
+            : addressTextOf(o.address),
+          neighborhood: o.address && o.address.neighborhood || null,
+          city: o.address && o.address.city || null });
+      }
+    }
+    for (const o of (db.deliveryOrders || [])) {
+      const d = o.dropoffAddress;
+      if (o.familyId === u.id && d && d.lat != null && d.lng != null) {
+        candidates.push({ lat: d.lat, lng: d.lng, at: o.createdAt || null, label: addressTextOf(d),
+          neighborhood: d.neighborhood || null, city: d.city || null });
+      }
+    }
+    for (const o of (db.rentalOrders || [])) {
+      const d = o.deliveryAddress || o.address;
+      if (o.familyId === u.id && d && d.lat != null && d.lng != null) {
+        candidates.push({ lat: d.lat, lng: d.lng, at: o.createdAt || null, label: addressTextOf(d),
+          neighborhood: d.neighborhood || null, city: d.city || null });
+      }
+    }
+  }
+  if (u.role === 'pharmacy') {
+    const ph = (db.pharmacies || []).find(x => x.ownerUserId === u.id && !x.deletedAt);
+    const d = ph && ph.address;
+    if (d && d.lat != null && d.lng != null) {
+      candidates.push({ lat: d.lat, lng: d.lng, at: ph.createdAt || null, label: addressTextOf(d),
+        neighborhood: d.neighborhood || null, city: d.city || null });
+    }
+  }
+  const valid = candidates.filter(c => isFinite(Number(c.lat)) && isFinite(Number(c.lng))
+    && Math.abs(Number(c.lat)) <= 90 && Math.abs(Number(c.lng)) <= 180);
+  if (!valid.length) return null;
+  valid.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const c = valid[0];
+  return { lat: Number(c.lat), lng: Number(c.lng), at: c.at || null, source: 'order_address',
+    label: c.label || 'Endereço do pedido', neighborhood: c.neighborhood || null, city: c.city || null };
+}
+function monitoringRoleLabel(u) {
+  if (u.role === 'family') return 'Cliente/família';
+  if (u.role === 'caregiver' && u.professionalType === 'cleaner') return 'Faxineiro(a)';
+  if (u.role === 'caregiver') return 'Cuidador(a)';
+  if (u.role === 'pharmacy') return 'Loja/farmácia';
+  if (u.role === 'rental') return 'Locador de camas/utensílios';
+  const vt = u.vehicleTypes || [];
+  if (vt.includes('moto') && vt.includes('car')) return 'Motorista/motoqueiro';
+  if (vt.includes('car') || u.role === 'driver') return 'Motorista';
+  return 'Motoqueiro';
+}
+// Cartão de pessoa no mapa da Gestora: sem senha, documento ou CPF.
+function monitoringPerson(u, kind, now, extra) {
+  const gps = validStoredLocation(u.lastLocation);
+  const approx = gps ? null : addressApproxForUser(u);
+  const online = presenceOnline(u, now);
+  return {
+    id: u.id, kind, name: u.name || 'Sem nome', role: u.role,
+    professionalType: u.professionalType || null, roleLabel: monitoringRoleLabel(u),
+    photo: u.photo || null, phone: u.phone || '', city: u.city || (approx && approx.city) || null,
+    neighborhood: (approx && approx.neighborhood) || null,
+    online, professionalOnline: !!u.online, lastSeenAt: u.lastSeenAt || null,
+    location: gps, addressApprox: approx,
+    locationSource: gps ? 'gps' : (approx ? 'order_address' : null),
+    hasLocation: !!(gps || approx),
+    ...(extra || {}),
+  };
+}
+function sortMonitoringPeople(list) {
+  return list.sort((a, b) => (b.online - a.online)
+    || ((b.lastSeenAt || 0) - (a.lastSeenAt || 0))
+    || String(a.name || '').localeCompare(String(b.name || '')));
 }
 function activeOrderForCaregiver(userId) {
   return db.orders.find(o => o.caregiverId === userId && ['accepted','arrived','in_progress'].includes(o.status)) || null;
@@ -3581,7 +3687,14 @@ function authUser(req) {
   if (!s) return null;
   if (s.createdAt && Date.now() - s.createdAt > 30 * 86400000) return null;
   const u = findUserById(s.userId);
-  return u && !u.deletedAt && !u.disabledAt ? u : null;
+  if (!u || u.deletedAt || u.disabledAt) return null;
+  // Presença: qualquer atividade autenticada conta como "visto agora".
+  // Atualiza no máximo 1x/minuto e sem gravar o banco aqui — o heartbeat
+  // do app (POST /api/presence/heartbeat) é quem persiste com throttle.
+  if (u.role !== 'manager' && (!u.lastSeenAt || Date.now() - u.lastSeenAt > PRESENCE_SAVE_THROTTLE_MS)) {
+    u.lastSeenAt = Date.now();
+  }
+  return u;
 }
 
 // Senha provisória / recuperação automática (Bruno 2026-12-22): a pessoa
@@ -6503,7 +6616,7 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits','/api/visits/role'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits','/api/visits/role','/api/presence/heartbeat'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
@@ -6673,7 +6786,7 @@ async function handleApi(req, res, pathname, body) {
       // De onde veio o cadastro (Bruno 2026-12-22): link com ?ref=/?utm_source=
       // ou site de origem, capturado no app. Sem isso, fica null (direto).
       origin: rawOrigin ? String(rawOrigin).replace(/[<>"']/g,'').trim().slice(0, 120) || null : null,
-      createdAt: Date.now(),
+      createdAt: Date.now(), lastSeenAt: Date.now(),
       // Cuidador/motorista/motoqueiro: liberação imediata após cadastro e
       // documentos obrigatórios completos, sem OK da Gestora (Bruno 2026-12-15).
       // Só loja/farmácia e locador continuam aguardando a Gestora.
@@ -6791,6 +6904,7 @@ async function handleApi(req, res, pathname, body) {
         // Conta já existe: liga o Google a ela pelo e-mail e entra direto.
         existing.googleSub = String(info.sub || existing.googleSub || '');
         existing.emailVerifiedAt = existing.emailVerifiedAt || Date.now();
+        existing.lastSeenAt = Date.now();
         const token = newToken();
         db.sessions.push({ token, userId: existing.id, createdAt: Date.now() });
         await saveDb();
@@ -6840,6 +6954,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (!String(u.passwordHash || '').startsWith('scrypt$')) u.passwordHash = hashPassword(password, u.salt);
     refreshCertStatus(u);
+    u.lastSeenAt = Date.now();
     const token = newToken();
     db.sessions.push({ token, userId: u.id, createdAt: Date.now() });
     await saveDb();
@@ -8215,8 +8330,10 @@ async function handleApi(req, res, pathname, body) {
       return sendErr(res, 403, caregiverDocumentError(u));
     }
     u.online = online;
-    // Fora de plantão e offline, a posição atual sai do monitoramento.
-    if (!online && !activeOrderForCaregiver(u.id)) u.lastLocation = null;
+    u.lastSeenAt = Date.now();
+    // Offline mantém a última localização conhecida guardada: o mapa da
+    // Gestora mostra onde esteve por último, com horário e selo OFFLINE
+    // (Bruno 2026-12-25). Online/em plantão atualiza a cada ~12s.
     await saveDb();
     // Ficou online depois do pagamento: recebe o push dos chamados aguardando.
     if (online) {
@@ -10134,9 +10251,9 @@ async function handleApi(req, res, pathname, body) {
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Seu cadastro está bloqueado pela Gestora. Fale com a Prepara Téc.');
     if (body && body.online) { const bgErr = transportBackgroundCheckError(u); if (bgErr) return sendErr(res, 403, bgErr); }
     u.online = !!(body && body.online);
-    if (!u.online && !(db.deliveryOrders || []).some(o => o.courierId === u.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status))) {
-      u.lastLocation = null;
-    }
+    u.lastSeenAt = Date.now();
+    // Offline mantém a última localização conhecida (mapa da Gestora,
+    // selo OFFLINE com horário) — não apaga mais ao sair do online.
     await saveDb();
     return sendJson(res, 200, { online: u.online });
   }
@@ -11485,6 +11602,39 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, out);
   }
 
+  // Presença leve p/ o mapa da Gestora (Bruno 2026-12-25): o app aberto
+  // avisa "estou aqui" no máximo 1x/minuto. Localização só vem se o
+  // aparelho já tiver permissão de GPS concedida (o app não pede permissão
+  // só por abrir) e fica guardada como última localização conhecida —
+  // visível só na Gestora, mesmo offline, até a próxima abertura atualizar.
+  // Nunca aceita localização de outro usuário: vale só o dono do token.
+  if (method === 'POST' && pathname === '/api/presence/heartbeat') {
+    const u = needAuth(); if (!u) return;
+    if (authRateLimited(req, 'presence:' + u.id, 30, 15 * 60000, true)) {
+      return sendJson(res, 200, { ok: true, throttled: true, lastSeenAt: u.lastSeenAt || null });
+    }
+    const now = Date.now();
+    let loc = null;
+    if (body && (body.lat != null || body.lng != null)) {
+      loc = parseLocation(body);
+      if (!loc) return sendErr(res, 400, 'Localização inválida (lat/lng fora do mapa).');
+    }
+    let changed = false;
+    if (!u.lastSeenAt || now - u.lastSeenAt >= PRESENCE_SAVE_THROTTLE_MS) {
+      u.lastSeenAt = now; changed = true;
+    }
+    if (loc) {
+      const prev = validStoredLocation(u.lastLocation);
+      const moved = !prev || haversineKm(prev.lat, prev.lng, loc.lat, loc.lng) > 0.03;
+      if (!prev || moved || !prev.at || now - prev.at >= PRESENCE_SAVE_THROTTLE_MS) {
+        u.lastLocation = loc; changed = true;
+      }
+    }
+    if (changed) await saveDb();
+    return sendJson(res, 200, { ok: true, lastSeenAt: u.lastSeenAt || now,
+      hasLocation: !!validStoredLocation(u.lastLocation) });
+  }
+
   // Mensagem nova da Gestora piscando no app da pessoa (Bruno 2026-12-22):
   // conta as não lidas; abrir a aba Mensagens marca como lidas.
   if (method === 'GET' && pathname === '/api/messages/unread') {
@@ -11510,10 +11660,11 @@ async function handleApi(req, res, pathname, body) {
     const caregivers = db.users.filter(x => x.role === 'caregiver' && !x.deletedAt).map(cg => {
       refreshCertStatus(cg);
       const active = activeOrderForCaregiver(cg.id);
-      const visibleLocation = (cg.online || active) && cg.lastLocation && cg.lastLocation.lat != null
-        ? cg.lastLocation
-        : (active && active.caregiverLat != null
-          ? { lat: active.caregiverLat, lng: active.caregiverLng, accuracy: null, at: active.caregiverLocAt || null }
+      // Última localização conhecida aparece mesmo offline (com horário);
+      // locationFresh diz se é atual ou antiga — nunca fingir tempo real.
+      const visibleLocation = validStoredLocation(cg.lastLocation)
+        || (active && active.caregiverLat != null
+          ? { lat: active.caregiverLat, lng: active.caregiverLng, accuracy: null, at: active.caregiverLocAt || null, source: 'gps' }
           : null);
       const locAgeMs = visibleLocation && visibleLocation.at ? now - visibleLocation.at : null;
       const addressText = active
@@ -11593,7 +11744,7 @@ async function handleApi(req, res, pathname, body) {
     const couriers = db.users.filter(x => ['courier','driver'].includes(x.role) && !x.deletedAt).map(co => {
       refreshCertStatus(co);
       const active = (db.deliveryOrders || []).find(o => o.courierId === co.id && ['courier_accepted','collected','waiting_destination','returning'].includes(o.status));
-      const visibleLocation = (co.online || active) && co.lastLocation && co.lastLocation.lat != null ? co.lastLocation : null;
+      const visibleLocation = validStoredLocation(co.lastLocation);
       const locAgeMs = visibleLocation && visibleLocation.at ? now - visibleLocation.at : null;
       return { id: co.id, name: co.name, photo: co.photo || null, phone: co.phone || '',
         plate: co.plate || '', city: co.city || '', approvalStatus: co.approvalStatus || 'pending',
@@ -11623,8 +11774,44 @@ async function handleApi(req, res, pathname, body) {
           cancelPreview: managerCancelPreview(o, false),
           cancelPreviewWithFee: managerCancelPreview(o, true) };
       });
+    // Mapa único funcionários + clientes, online ou offline (Bruno
+    // 2026-12-25). Funcionário = cuidador/faxineiro, motoqueiro/motorista,
+    // loja/farmácia e locador. Cliente = família. Só a Gestora vê isto.
+    const cgById = new Map(caregivers.map(x => [x.id, x]));
+    const coById = new Map(couriers.map(x => [x.id, x]));
+    const employees = sortMonitoringPeople(db.users
+      .filter(x => ['caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(x.role) && !x.deletedAt)
+      .map(x => {
+        refreshCertStatus(x);
+        const cg = cgById.get(x.id), co = coById.get(x.id);
+        const person = monitoringPerson(x, 'employee', now, {
+          certReview: cg ? cg.certReview : null,
+          hasBackgroundCheck: cg ? cg.hasBackgroundCheck : null,
+          experienceYears: cg ? cg.experienceYears : null,
+          plate: co ? co.plate : (x.plate || ''),
+          approvalStatus: x.approvalStatus || null,
+          activeOrder: cg ? cg.activeOrder : null,
+          activeDelivery: co ? co.activeDelivery : null,
+        });
+        if (!person.location && cg && cg.location) {
+          person.location = cg.location; person.addressApprox = null;
+          person.locationSource = 'gps'; person.hasLocation = true;
+        }
+        person.locationFresh = !!(person.location && person.location.at
+          && now - person.location.at <= 2 * 60 * 1000);
+        return person;
+      }));
+    const clients = sortMonitoringPeople(db.users
+      .filter(x => x.role === 'family' && !x.deletedAt)
+      .map(x => {
+        const person = monitoringPerson(x, 'client', now);
+        person.locationFresh = !!(person.location && person.location.at
+          && now - person.location.at <= 2 * 60 * 1000);
+        return person;
+      }));
     return sendJson(res, 200, {
       generatedAt: now,
+      presenceOnlineMs: PRESENCE_ONLINE_MS,
       counts: {
         caregivers: caregivers.length,
         online: caregivers.filter(x => x.online).length,
@@ -11638,7 +11825,16 @@ async function handleApi(req, res, pathname, body) {
         couriersPending: couriers.filter(x => x.approvalStatus === 'pending').length,
         pharmaciesPending: (db.pharmacies || []).filter(ph => ph.status === 'pending').length,
         waitingDeliveries: waitingDeliveries.length,
+        employees: employees.length,
+        employeesOnline: employees.filter(x => x.online).length,
+        employeesOffline: employees.filter(x => !x.online).length,
+        clients: clients.length,
+        clientsOnline: clients.filter(x => x.online).length,
+        clientsOffline: clients.filter(x => !x.online).length,
+        withoutLocation: [...employees, ...clients].filter(x => !x.hasLocation).length,
       },
+      employees,
+      clients,
       caregivers,
       couriers,
       shifts,

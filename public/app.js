@@ -25,7 +25,8 @@ const A = {
   messageTarget: 'person', messagePersonSearch: '', messagePersonId: '', messagePersonName: '', messageTitle: '', messageBody: '', messageImage: '', unreadMessages: 0, orderMsgDraft: '',
   extras: null, demand: null, shop: null, delivery: null, rentals: null, rentalSelectItem: '', rentalChats: {}, pharmCart: {}, pharmId: '', pharmFulfillment: 'moto', deliveryMethod: 'pix', rideQuote: {}, nearby: null, nearbyBusy: false, tipAmount: 20, tipMethod: 'pix',
   shopCart: {}, shopFulfillment: 'pickup', shopMethod: 'pix', shopFields: {}, shopDeliveryVehicle: 'loja', shopQuoteFee: null, errandVehicle: 'moto', errandPackage: 'pequeno',
-  monitorFilter: 'all', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
+  monitorFilter: 'all', monitorSearch: '', monitorSelectedId: null, monitorMap: null, monitorMarkers: {}, monitorMapView: null, monitorSignature: '',
+  lastPresenceAt: 0, geoPermission: 'unknown', geoPermissionChecked: false,
   cancelShiftId: null, cancelShiftFields: {},
   locationWarning: '', lastLocationSentAt: 0,
   orderForm: { service: 'caregiver', cleaningSize: 'small', cleaningArrival: '08:00', place: 'home', duration: 12, shift: 'day', h24Mode: 'proportional', date: '', level: null, paymentMethod: 'pix', arrival: '', preferredCaregiverId: '', caregiverSexPreference: 'any', voucherId: '', recurrence: false, weekdays: [], saveAddress: true },
@@ -1469,8 +1470,72 @@ async function loadCommon(){
   await Promise.all(jobs);
   cachePublicData();
 }
+/* Presença p/ o mapa da Gestora (Bruno 2026-12-25): com o app aberto,
+   avisa "estou aqui" no máximo 1x/minuto. GPS só vai junto se a permissão
+   JÁ estiver concedida no aparelho — abrir o app nunca dispara o pedido
+   de permissão. Família sem permissão vê um convite suave e opcional;
+   só o toque em "Ativar" pede a permissão. A última localização
+   autorizada fica guardada e visível só na Gestora, mesmo offline. */
+async function refreshGeoPermission(){
+  if (!navigator.geolocation) { A.geoPermission = 'denied'; A.geoPermissionChecked = true; return; }
+  if (!navigator.permissions || !navigator.permissions.query) { A.geoPermissionChecked = true; return; }
+  try {
+    const st = await navigator.permissions.query({ name: 'geolocation' });
+    const before = A.geoPermission;
+    A.geoPermission = st.state; A.geoPermissionChecked = true;
+    st.onchange = () => { A.geoPermission = st.state; if (st.state === 'granted') sendPresence(true); if (A.screen==='app' && !isEditing()) render(true); };
+    if (before !== st.state && A.screen==='app' && A.tab==='home' && !isEditing()) render(true);
+  } catch(e){ A.geoPermissionChecked = true; }
+}
+async function sendPresence(force){
+  if (!A.user || !A.token || A.user.role === 'manager') return;
+  const now = Date.now();
+  if (!force && now - (A.lastPresenceAt || 0) < 60000) return;
+  A.lastPresenceAt = now;
+  if (!A.geoPermissionChecked) refreshGeoPermission();
+  const payload = {};
+  if (A.geoPermission === 'granted' && navigator.geolocation) {
+    try {
+      const pos = await new Promise((resolve, reject) =>
+        navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy:false, timeout:6000, maximumAge:60000 }));
+      payload.lat = pos.coords.latitude; payload.lng = pos.coords.longitude; payload.accuracy = pos.coords.accuracy;
+    } catch(e){ /* sem GPS agora: presença vai sem localização */ }
+  }
+  try { await api('POST','/presence/heartbeat', payload); } catch(e){}
+}
+function locationInviteDismissed(){
+  try { return Number(localStorage.getItem('cuidago_loc_invite_dismissed_until') || 0) > Date.now(); } catch(e){ return false; }
+}
+function locationInviteHtml(){
+  if (!A.user || A.user.role !== 'family' || A.user.mustChangePassword) return '';
+  if (A.geoPermission === 'granted' || A.geoPermission === 'denied') return '';
+  if (locationInviteDismissed()) return '';
+  return `<div class="cert-banner renewal">📍 <b>Ative sua localização</b> para o cuidador te encontrar mais rápido e a equipe te ajudar em caso de urgência. É opcional e só a Gestora vê. <button type="button" class="btn btn-blue btn-sm" onclick="A.activateLocation()">Ativar</button> <button type="button" class="btn btn-ghost btn-sm" onclick="A.dismissLocationInvite()">Agora não</button></div>`;
+}
+A.activateLocation = function(){
+  if (!navigator.geolocation) { A.err = 'Este aparelho não liberou GPS. Você pode pedir normalmente pelo endereço.'; render(); return; }
+  navigator.geolocation.getCurrentPosition(async pos => {
+    A.geoPermission = 'granted';
+    try {
+      await api('POST','/presence/heartbeat', { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy });
+      A.lastPresenceAt = Date.now();
+    } catch(e){}
+    A.msg = 'Localização ativada. Obrigado! Ela ajuda o cuidador a te encontrar mais rápido.';
+    render();
+  }, () => {
+    A.geoPermission = 'denied';
+    try { localStorage.setItem('cuidago_loc_invite_dismissed_until', String(Date.now() + 30*86400000)); } catch(e){}
+    A.msg = 'Sem problema: você pode pedir normalmente informando o endereço.';
+    render();
+  }, { enableHighAccuracy:false, timeout:10000, maximumAge:60000 });
+};
+A.dismissLocationInvite = function(){
+  try { localStorage.setItem('cuidago_loc_invite_dismissed_until', String(Date.now() + 30*86400000)); } catch(e){}
+  render();
+};
 function startPolling(){
   stopPolling();
+  refreshGeoPermission().then(()=>sendPresence(true));
   A.pollTimer = setInterval(pollOnce, 4000);
   A.tickTimer = setInterval(()=>{ document.querySelectorAll('[data-countdown]').forEach(el=>{ const end = Number(el.dataset.countdown); el.textContent = fmtLeft(end - Date.now()); }); }, 1000);
 }
@@ -1496,6 +1561,7 @@ function orderPollSignature(o){
 }
 async function pollOnce(){
   if (!A.user || !A.token) return;
+  sendPresence(false);
   if (A.user.role !== 'manager') {
     try { const v = await api('GET','/messages/unread'); const n = (v && v.unread) || 0;
       if (n !== A.unreadMessages) { A.unreadMessages = n; setTabbar(); if (!isEditing() && A.screen==='app') render(true); }
@@ -1614,7 +1680,7 @@ function unlockAudio(silent){
    toque apos o login dispara o pedido de permissao de notificacao. */
 ['pointerdown','touchstart','keydown'].forEach(ev =>
   document.addEventListener(ev, () => { unlockAudio(true); autoEnableAlerts(); }, { passive:true }));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) unlockAudio(true); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { unlockAudio(true); sendPresence(false); } });
 function playBeep(){
   if (!A.audioCtx) return;
   try {
@@ -3709,7 +3775,7 @@ function viewFamilyHome(){
     <button class="svc-tile svc-purple btn-glow btn-glow-purple" onclick="A.openStores()"><img class="svc-photo" src="svc-lojas.jpg" alt="Loja com sacola de entrega"><span class="svc-name">Farmácia, mercado e padaria</span><span class="svc-sub">Peça aqui e receba em casa — pediu, chegou</span></button>
     <button class="svc-tile svc-orange" onclick="A.openRentals()"><img class="svc-photo" src="svc-cama-v2.jpg" alt="Cama hospitalar, cadeira de rodas e cadeira de banho em casa"><span class="svc-name">Camas hospitalares e insumos</span><span class="svc-sub">Alugue cama, cadeira de rodas e de banho — entrega em casa</span></button>
   </div>
-  ${banner()}${pushBannerHtml()}${adsStrip()}`;
+  ${banner()}${locationInviteHtml()}${pushBannerHtml()}${adsStrip()}`;
   const cred = A.wallet && A.wallet.creditBalance;
   if (cred > 0) h += `<div class="cert-banner ok">💰 Você tem <b>${BRL(cred)} de crédito no app</b> — ele abate automaticamente do próximo pagamento (plantão, entrega, lojinha, corrida ou gorjeta).</div>`;
   h += `<h2>Pedidos ativos</h2>`;
@@ -6039,8 +6105,10 @@ function viewManagerDashboard(){
 
 function monitoringSignature(data){
   if (!data) return '';
+  const people = [...(data.employees||[]), ...(data.clients||[])];
   return JSON.stringify({
-    c: (data.caregivers||[]).map(x=>[x.id,x.online,x.certReview,x.hasBackgroundCheck,x.location&&x.location.lat,x.location&&x.location.lng,x.location&&x.location.at,x.activeOrder&&x.activeOrder.id,x.activeOrder&&x.activeOrder.status]),
+    minute: Math.floor(Date.now()/60000),
+    p: people.map(x=>[x.id,x.online,x.lastSeenAt,x.location&&x.location.lat,x.location&&x.location.lng,x.location&&x.location.at,x.addressApprox&&x.addressApprox.lat,x.activeOrder&&x.activeOrder.id,x.activeOrder&&x.activeOrder.status,x.activeDelivery&&x.activeDelivery.id]),
     w: (data.waitingOrders||[]).map(x=>[x.id,x.status]),
     s: (data.openSos||[]).map(x=>x.id),
   });
@@ -6053,7 +6121,8 @@ function ageText(at){
   const min = Math.round(sec / 60);
   if (min < 60) return 'há ' + min + ' min';
   const h = Math.round(min / 60);
-  return 'há ' + h + 'h';
+  if (h < 48) return 'há ' + h + 'h';
+  return 'há ' + Math.round(h/24) + ' dias';
 }
 function monitorStatus(cg){
   if (cg.activeOrder && cg.activeOrder.status === 'in_progress') return ['green','Em plantão'];
@@ -6062,14 +6131,95 @@ function monitorStatus(cg){
   if (cg.online) return ['green','Online'];
   return ['grey','Offline'];
 }
-function filteredMonitorCaregivers(){
-  const list = (A.manager.monitoring && A.manager.monitoring.caregivers) || [];
-  if (A.monitorFilter === 'online') return list.filter(x=>x.online);
-  if (A.monitorFilter === 'shift') return list.filter(x=>x.activeOrder);
-  if (A.monitorFilter === 'nogps') return list.filter(x=>(x.online || x.activeOrder) && !x.locationFresh);
+function monitorPeople(){
+  const d = A.manager.monitoring || {};
+  return [...(d.employees||[]), ...(d.clients||[])];
+}
+function monitorPoint(p){ return p.location || p.addressApprox || null; }
+function filteredMonitorPeople(){
+  let list = monitorPeople();
+  if (A.monitorFilter === 'employees') list = list.filter(x=>x.kind==='employee');
+  else if (A.monitorFilter === 'clients') list = list.filter(x=>x.kind==='client');
+  else if (A.monitorFilter === 'online') list = list.filter(x=>x.online);
+  else if (A.monitorFilter === 'offline') list = list.filter(x=>!x.online);
+  else if (A.monitorFilter === 'shift') list = list.filter(x=>x.activeOrder || x.activeDelivery);
+  else if (A.monitorFilter === 'nogps') list = list.filter(x=>!x.hasLocation);
+  const q = String(A.monitorSearch||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  if (q) list = list.filter(x=>String(x.name||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').includes(q));
   return list;
 }
+function filteredMonitorCaregivers(){ return filteredMonitorPeople().filter(x=>x.role==='caregiver'); }
 A.setMonitorFilter = function(filter){ A.monitorFilter = filter; render(); };
+A.setMonitorSearch = function(v){
+  A.monitorSearch = v;
+  const el = document.getElementById('monitor-people');
+  if (el) el.innerHTML = monitorPeopleHtml();
+  initManagerMap();
+};
+function monitorSeenText(p){
+  if (p.online) return 'Online agora' + (p.professionalOnline && !p.lastSeenAt ? ' (botão online ligado)' : '');
+  if (p.lastSeenAt) return 'Offline · visto ' + ageText(p.lastSeenAt) + ' (' + dt(p.lastSeenAt) + ')';
+  return 'Offline · última vez desconhecida (ainda não abriu o app com o novo registro)';
+}
+function monitorLocationText(p){
+  if (p.location) {
+    const when = p.location.at ? ageText(p.location.at) + ' (' + dt(p.location.at) + ')' : 'sem horário';
+    return (p.online && p.locationFresh ? 'GPS do aparelho · atualizado ' : 'Última localização conhecida (GPS do aparelho) · ') + when;
+  }
+  if (p.addressApprox) return 'Endereço do pedido (não é GPS): ' + (p.addressApprox.label || 'endereço geocodificado');
+  return 'Sem localização' + (p.kind==='client' ? ' — cliente ainda não ativou o GPS e não tem endereço de pedido no mapa' : '');
+}
+function monitorPersonCard(p){
+  const point = monitorPoint(p);
+  const order = p.activeOrder;
+  const dist = order && order.distanceKm != null ? (order.distanceKm < 1 ? Math.round(order.distanceKm*1000)+' m do destino' : order.distanceKm.toFixed(1).replace('.',',')+' km do destino') : '';
+  const initials = esc((p.name||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());
+  let h = `<div class="card monitor-card ${A.monitorSelectedId===p.id?'selected':''}">
+    <div class="monitor-person">
+      ${p.photo ? `<img class="thumb monitor-photo" src="${esc(p.photo)}" alt="Foto de ${esc(p.name||'')}">` : `<div class="monitor-avatar ${p.kind==='client'?'client':''} ${p.online?'':'offline'}">${initials}</div>`}
+      <div style="flex:1;min-width:0">
+        <h3 style="margin:0">${esc(p.name||'Sem nome')}</h3>
+        <div class="meta">${esc(p.roleLabel||p.role||'')}${p.city?' · '+esc(p.city):''}${p.neighborhood?' · '+esc(p.neighborhood):''} · ${esc(p.phone||'sem telefone')}</div>
+        <span class="pill ${p.online?'green':'grey'}">${p.online?'🟢 ONLINE':'⚪ OFFLINE'}</span>
+        <span class="pill ${p.kind==='client'?'blue':'amber'}">${p.kind==='client'?'Cliente':'Funcionário'}</span>
+        ${p.role==='caregiver' && p.certReview ? `<span class="pill ${p.certReview==='approved'?'green':p.certReview==='blocked'?'red':'amber'}">certificado: ${esc(p.certReview)}</span>` : ''}
+        ${p.role==='caregiver' && p.hasBackgroundCheck!=null ? `<span class="pill ${p.hasBackgroundCheck?'green':'red'}">${p.hasBackgroundCheck?'atestado enviado':'sem atestado'}</span>` : ''}
+        ${p.plate ? `<span class="pill grey">placa ${esc(p.plate)}</span>` : ''}
+        ${p.approvalStatus==='pending' ? '<span class="pill amber">aguardando aprovação</span>' : ''}
+      </div>
+    </div>
+    <div class="kv"><span>Presença</span><b>${esc(monitorSeenText(p))}</b></div>
+    <div class="kv"><span>Localização</span><b>${esc(monitorLocationText(p))}</b></div>
+    ${p.location && p.location.accuracy ? `<div class="kv"><span>Precisão do GPS</span><b>± ${Math.round(p.location.accuracy)} m</b></div>` : ''}
+    ${p.experienceYears!=null ? `<div class="kv"><span>Experiência</span><b>${p.experienceYears} ano(s)</b></div>` : ''}`;
+  if (order) {
+    h += `<div class="kv"><span>Plantão</span><b>${placeLabel(order.place)} · ${order.duration}h · ${esc(order.elderName||'Idoso(a)')}</b></div>
+    <div class="kv"><span>Destino</span><b>${esc(order.addressText||'—')}</b></div>
+    ${dist ? `<div class="kv"><span>Distância</span><b>${dist}</b></div>` : ''}
+    ${order.endsAt ? `<div class="kv"><span>Termina</span><b>${dt(order.endsAt)}</b></div>` : ''}`;
+  }
+  if (p.activeDelivery) {
+    h += `<div class="kv"><span>Corrida</span><b>${esc(p.activeDelivery.status)} · ${esc(p.activeDelivery.pickupText||'')} → ${esc(p.activeDelivery.dropoffText||'')}</b></div>`;
+  }
+  h += `<div class="monitor-actions">
+      ${point ? `<button class="btn btn-blue btn-sm" onclick="A.selectMonitorPerson('${p.id}')">Ver no mapa</button>
+      <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${point.lat}&mlon=${point.lng}#map=16/${point.lat}/${point.lng}">Abrir mapa maior</a>` : ''}
+      <button type="button" class="btn btn-green btn-sm" onclick="A.talkToPerson('${p.id}','${esc(String(p.name||'').replace(/'/g,''))}')">💬 Falar no app</button>
+      ${p.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(String(p.phone).replace(/[^0-9+]/g,''))}">Ligar</a>` : ''}
+      ${order ? `<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(order.id)}')">🧾 Ver o pedido</button>` : ''}
+      ${p.activeDelivery ? `<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(p.activeDelivery.id)}')">🧾 Ver a corrida</button>` : ''}
+      <button class="btn btn-ghost btn-sm" onclick="A.openManagerPerson('${p.id}')">Ver cadastro</button>
+    </div>
+  </div>`;
+  return h;
+}
+function monitorPeopleHtml(){
+  const list = filteredMonitorPeople();
+  let h = `<h2>Funcionários e clientes (${list.length})</h2>`;
+  if (!list.length) h += `<div class="empty">Ninguém neste filtro/busca.<br>Online aparece primeiro; offline mostra a última vez visto e a última localização conhecida, quando houver.</div>`;
+  h += list.map(monitorPersonCard).join('');
+  return h;
+}
 A.refreshMonitoring = async function(renderAfter){
   try {
     A.manager.monitoring = await api('GET','/manager/monitoring');
@@ -6100,7 +6250,7 @@ A.managerCancelShift = async function(id){
     render();
   } catch(e){ A.err=e.message; render(); }
 };
-A.selectMonitorCaregiver = function(id){
+A.selectMonitorPerson = function(id){
   A.monitorSelectedId = id;
   render();
   setTimeout(()=>{
@@ -6108,6 +6258,7 @@ A.selectMonitorCaregiver = function(id){
     if (el) el.scrollIntoView({behavior:'smooth', block:'center'});
   }, 80);
 };
+A.selectMonitorCaregiver = A.selectMonitorPerson;
 function viewManagerMonitoring(){
   const data = A.manager.monitoring;
   let h = `<h1>◎ Monitoramento</h1>${banner()}`;
@@ -6115,7 +6266,7 @@ function viewManagerMonitoring(){
     return h + `<div class="empty">Carregando cuidadores, plantões e mapa…</div><button class="btn btn-blue" onclick="A.refreshMonitoring(true)">Atualizar agora</button>`;
   }
   const c = data.counts || {};
-  h += `<p class="muted small">Atualizado ${ageText(data.generatedAt)} · posição enviada pelo celular do cuidador enquanto ele está online ou em plantão, com o app aberto.</p>`;
+  h += `<p class="muted small">Atualizado ${ageText(data.generatedAt)} · funcionários e clientes, online ou offline. Online = app aberto nos últimos 3 minutos ou profissional com o botão online ligado. Offline mostra a última vez visto e a última localização conhecida guardada — não é tempo real.</p>`;
   if ((data.openSos||[]).length) {
     h += `<h2 style="color:var(--red-dark)">🚨 SOS abertos (${data.openSos.length})</h2>`;
     data.openSos.forEach(a=>{
@@ -6125,66 +6276,28 @@ function viewManagerMonitoring(){
     });
   }
   h += `<div class="monitor-stats">
-    <div><b>${c.online||0}</b><span>online</span></div>
-    <div><b>${c.onWay||0}</b><span>a caminho</span></div>
-    <div><b>${c.inShift||0}</b><span>em plantão</span></div>
-    <div onclick="A.managerOrdersTab('all','aguardando')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${c.waitingOrders||0}</b><span>aguardando · toque para ver</span></div>
-    <div class="${c.withoutGps?'warn':''}"><b>${c.withoutGps||0}</b><span>sem GPS atual</span></div>
+    <div><b>${c.employeesOnline||0}</b><span>funcionários online</span></div>
+    <div><b>${c.clientsOnline||0}</b><span>clientes online</span></div>
     <div class="${c.openSos?'danger':''}"><b>${c.openSos||0}</b><span>SOS</span></div>
+    <div><b>${c.employeesOffline||0}</b><span>funcionários offline</span></div>
+    <div><b>${c.clientsOffline||0}</b><span>clientes offline</span></div>
+    <div class="${c.withoutLocation?'warn':''}"><b>${c.withoutLocation||0}</b><span>sem localização</span></div>
+  </div>
+  <div class="monitor-stats" style="margin-top:-2px">
+    <div><b>${c.inShift||0}</b><span>em plantão</span></div>
+    <div><b>${c.onWay||0}</b><span>a caminho</span></div>
+    <div onclick="A.managerOrdersTab('all','aguardando')" style="cursor:pointer" title="Toque para ver os pedidos"><b>${c.waitingOrders||0}</b><span>aguardando · toque para ver</span></div>
   </div>`;
   h += `<div class="monitor-filters">
-    ${[['all','Todos'],['online','Online'],['shift','Em plantão'],['nogps','Sem GPS']].map(([id,label])=>`<button class="${A.monitorFilter===id?'on':''}" onclick="A.setMonitorFilter('${id}')">${label}</button>`).join('')}
-  </div>`;
+    ${[['all','Todos'],['employees','Funcionários'],['clients','Clientes'],['online','Só online'],['offline','Só offline']].map(([id,label])=>`<button class="${A.monitorFilter===id?'on':''}" onclick="A.setMonitorFilter('${id}')">${label}</button>`).join('')}
+  </div>
+  <input id="monitor-search" type="search" placeholder="Buscar por nome…" value="${esc(A.monitorSearch||'')}" oninput="A.setMonitorSearch(this.value)" style="width:100%;box-sizing:border-box;margin:0 0 10px">`;
   h += `<div class="card monitor-map-card"><div id="manager-map" class="manager-map"><div class="empty">Carregando mapa…</div></div>
-  <p class="small muted">🟢 online/em plantão · 🔵 a caminho · 🟠 GPS atrasado · 📍 destino do plantão. Toque no marcador para ver quem é.</p>
+  <p class="small muted">🟢 pulsante = online · ⚪ cinza = offline (última localização conhecida) · círculo = funcionário · quadrado arredondado = cliente · 📍 destino do plantão. Pino de cliente sem GPS é o <b>endereço do pedido</b>, não onde ela está. Toque no marcador para ver quem é.</p>
   <button class="btn btn-ghost btn-sm" onclick="A.refreshMonitoring(true)">↻ Atualizar monitoramento</button></div>`;
-  const list = filteredMonitorCaregivers();
-  h += `<h2>Cuidadores (${list.length})</h2>`;
-  if (!list.length) h += `<div class="empty">Nenhum cuidador neste filtro.<br>Quando um cuidador ficar online com o GPS permitido, ele aparece aqui e no mapa.</div>`;
-  list.forEach(cg=>{
-    const [pillClass, pillText] = monitorStatus(cg);
-    const loc = cg.location;
-    const order = cg.activeOrder;
-    const dist = order && order.distanceKm != null ? (order.distanceKm < 1 ? Math.round(order.distanceKm*1000)+' m do destino' : order.distanceKm.toFixed(1).replace('.',',')+' km do destino') : '';
-    h += `<div class="card monitor-card ${A.monitorSelectedId===cg.id?'selected':''}">
-      <div class="monitor-person">
-        ${cg.photo ? `<img class="thumb monitor-photo" src="${esc(cg.photo)}" alt="Foto de ${esc(cg.name||'')}">` : `<div class="monitor-avatar">${esc((cg.name||'C').trim().slice(0,1).toUpperCase())}</div>`}
-        <div style="flex:1;min-width:0">
-          <h3 style="margin:0">${esc(cg.name||'Cuidador(a)')}</h3>
-          <div class="meta">${cg.experienceYears!=null?cg.experienceYears+' ano(s) de experiência · ':''}${esc(cg.phone||'sem telefone')}</div>
-          <span class="pill ${pillClass}">${pillText}</span>
-          <span class="pill ${cg.certReview==='approved'?'green':cg.certReview==='blocked'?'red':'amber'}">certificado: ${esc(cg.certReview||'—')}</span>
-          <span class="pill ${cg.hasBackgroundCheck?'green':'red'}">${cg.hasBackgroundCheck?'atestado enviado':'sem atestado'}</span>
-        </div>
-      </div>
-      <div class="kv"><span>Localização</span><b>${loc ? (cg.locationFresh ? 'Atualizada '+ageText(loc.at) : 'Atrasada · '+ageText(loc.at)) : ((cg.online||order) ? 'Sem GPS atual' : 'Offline')}</b></div>
-      ${loc && loc.accuracy ? `<div class="kv"><span>Precisão do GPS</span><b>± ${Math.round(loc.accuracy)} m</b></div>` : ''}
-      ${order ? `<div class="kv"><span>Plantão</span><b>${placeLabel(order.place)} · ${order.duration}h · ${esc(order.elderName||'Idoso(a)')}</b></div>
-      <div class="kv"><span>Destino</span><b>${esc(order.addressText||'—')}</b></div>
-      ${dist ? `<div class="kv"><span>Distância</span><b>${dist}</b></div>` : ''}
-      ${order.endsAt ? `<div class="kv"><span>Termina</span><b>${dt(order.endsAt)}</b></div>` : ''}` : `<div class="kv"><span>Plantão</span><b>${cg.online?'Aguardando pedido':'—'}</b></div>`}
-      <div class="monitor-actions">
-        ${loc ? `<button class="btn btn-blue btn-sm" onclick="A.selectMonitorCaregiver('${cg.id}')">Ver no mapa</button>
-        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lng}#map=16/${loc.lat}/${loc.lng}">Abrir mapa maior</a>` : ''}
-        ${cg.phone ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(String(cg.phone).replace(/[^0-9+]/g,''))}">Ligar</a>` : ''}
-        ${order?`<button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(order.id)}')">🧾 Ver o pedido</button>`:''}
-        <button class="btn btn-ghost btn-sm" onclick="A.goTab('people')">Ver documentos</button>
-      </div>
-    </div>`;
-  });
-  if ((data.couriers||[]).length || (data.waitingDeliveries||[]).length) {
-    h += `<h2>🛵 Motoqueiros (${(data.couriers||[]).length})</h2>`;
-    (data.couriers||[]).forEach(co=>{
-      h += `<div class="card"><h3>${esc(co.name||'Motoqueiro')}</h3>
-      <div class="meta">Placa ${esc(co.plate||'—')} · ${esc(co.city||'')} · ${esc(co.phone||'')}</div>
-      <span class="pill ${co.approvalStatus==='approved'?'green':'amber'}">${co.approvalStatus==='approved'?'aprovado':'aguardando aprovação'}</span>
-      <span class="pill ${co.online?'green':'grey'}">${co.online?'online':'offline'}</span>
-      <div class="kv"><span>Localização</span><b>${co.location?(co.locationFresh?'Atualizada '+ageText(co.location.at):'Atrasada · '+ageText(co.location.at)):(co.online?'Sem GPS atual':'Offline')}</b></div>
-      ${co.activeDelivery?`<div class="kv"><span>Corrida</span><b>${esc(co.activeDelivery.status)} · ${esc(co.activeDelivery.pickupText||'')} → ${esc(co.activeDelivery.dropoffText||'')}</b></div><button class="btn btn-blue btn-sm" onclick="A.openManagerOrderFrom('${esc(co.activeDelivery.id)}')">🧾 Ver o pedido</button>`:''}
-      ${co.location?`<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${co.location.lat}&mlon=${co.location.lng}#map=16/${co.location.lat}/${co.location.lng}">Ver no mapa</a>`:''}
-      </div>`;
-    });
-    if ((data.waitingDeliveries||[]).length) h += `<h2>Entregas aguardando (${data.waitingDeliveries.length})</h2>`
+  h += `<div id="monitor-people">${monitorPeopleHtml()}</div>`;
+  if ((data.waitingDeliveries||[]).length) {
+    h += `<h2>Entregas aguardando (${data.waitingDeliveries.length})</h2>`
       + data.waitingDeliveries.map(o=>deliveryOrderHtml(o,'manager')).join('');
   }
   if ((data.shifts||[]).length) {
@@ -6231,7 +6344,7 @@ function viewManagerMonitoring(){
       <div class="meta small">Diagnóstico cobrança: ${esc(o.paymentMethod==='pix'?'Pix':'Cartão')}${o.asaasBillingType?' · '+esc(o.asaasBillingType):''} · status Asaas <b>${esc(o.asaasStatus||'—')}</b>${o.chargeIdTail?' · cobrança …'+esc(o.chargeIdTail):' · sem cobrança'}${o.lastCheckedAt?' · última conferência '+hm(o.lastCheckedAt):''}${o.lastWebhookEvent?' · webhook '+esc(o.lastWebhookEvent)+(o.lastWebhookAt?' '+hm(o.lastWebhookAt):''):' · sem webhook registrado'}${o.checkError?' · <span class="err">erro consulta: '+esc(o.checkError)+'</span>':''}</div></div>`;
     });
   }
-  h += `<p class="small muted">Limite do link: se o cuidador fechar o app, desligar o GPS ou ficar sem internet, a posição para de atualizar e aparece como atrasada/sem GPS. No app instalado da Play Store dá para reforçar esse rastreio em segundo plano.</p>`;
+  h += `<p class="small muted">Limites honestos: cliente só aparece no mapa com GPS autorizado no aparelho ou com endereço de pedido já localizado no mapa (rotulado como endereço). Se fechar o app, negar o GPS ou ficar sem internet, a posição para de atualizar e o mapa mostra a última conhecida com horário, selo OFFLINE. Cadastro antigo, que ainda não abriu o app com o novo registro, aparece sem localização e com última vez desconhecida até abrir de novo. Não há rastreio contínuo em segundo plano pelo link.</p>`;
   return h;
 }
 let leafletPromise = null;
@@ -6240,10 +6353,10 @@ function loadLeaflet(){
   if (leafletPromise) return leafletPromise;
   leafletPromise = new Promise((resolve, reject)=>{
     const css = document.createElement('link');
-    css.rel='stylesheet'; css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    css.rel='stylesheet'; css.href='vendor/leaflet.css?v=1.9.4';
     document.head.appendChild(css);
     const js = document.createElement('script');
-    js.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    js.src='vendor/leaflet.js?v=1.9.4';
     js.onload=()=>resolve(window.L);
     js.onerror=()=>reject(new Error('mapa indisponível'));
     document.head.appendChild(js);
@@ -6264,14 +6377,17 @@ async function initManagerMap(){
       } catch(e){}
       A.monitorMap = null;
     }
-    const list = filteredMonitorCaregivers();
+    const list = filteredMonitorPeople();
     const points = [];
-    list.forEach(cg=>{ if (cg.location) points.push([cg.location.lat, cg.location.lng]); if (cg.activeOrder && cg.activeOrder.lat != null) points.push([cg.activeOrder.lat, cg.activeOrder.lng]); });
-    const selected = list.find(x=>x.id===A.monitorSelectedId && x.location);
-    const initial = selected ? [selected.location.lat, selected.location.lng]
+    list.forEach(p=>{ const pt = monitorPoint(p); if (pt) points.push([pt.lat, pt.lng]);
+      if (p.activeOrder && p.activeOrder.lat != null) points.push([p.activeOrder.lat, p.activeOrder.lng]); });
+    const selected = list.find(x=>x.id===A.monitorSelectedId && monitorPoint(x));
+    const selectedPoint = selected ? monitorPoint(selected) : null;
+    const initial = selectedPoint ? [selectedPoint.lat, selectedPoint.lng]
       : A.monitorMapView ? [A.monitorMapView.lat, A.monitorMapView.lng]
       : points[0] || [-19.9317, -44.0539];
-    const zoom = selected ? 16 : (A.monitorMapView ? A.monitorMapView.zoom : (points.length ? 13 : 12));
+    const zoom = selectedPoint ? 16 : (A.monitorMapView ? A.monitorMapView.zoom : (points.length ? 13 : 12));
+    el.innerHTML = '';
     const map = L.map(el, { scrollWheelZoom:true }).setView(initial, zoom);
     A.monitorMap = map;
     A.monitorMarkers = {};
@@ -6279,31 +6395,32 @@ async function initManagerMap(){
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap'
     }).addTo(map);
-    list.forEach(cg=>{
-      const order = cg.activeOrder;
+    list.forEach(p=>{
+      const order = p.activeOrder;
       if (order && order.lat != null && order.lng != null) {
         const destIcon = L.divIcon({ className:'monitor-dest-icon', html:'📍', iconSize:[30,30], iconAnchor:[15,28] });
         L.marker([order.lat, order.lng], { icon:destIcon }).addTo(map)
           .bindPopup(`<b>Destino do plantão</b><br>${esc(order.elderName||'Idoso(a)')}<br>${esc(order.addressText||'')}`);
       }
-      if (!cg.location) return;
-      const cls = !cg.locationFresh ? 'stale' : (order && order.status!=='in_progress' ? 'way' : 'online');
-      const initials = esc((cg.name||'C').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());
+      const pt = monitorPoint(p);
+      if (!pt) return;
+      const cls = (p.online ? 'online' : 'offline') + (p.kind==='client' ? ' client' : ' employee')
+        + (p.locationSource==='order_address' ? ' approx' : '');
+      const initials = esc((p.name||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase());
       const icon = L.divIcon({ className:'monitor-marker-wrap', html:`<div class="monitor-marker ${cls}">${initials}</div>`, iconSize:[38,38], iconAnchor:[19,19] });
-      const marker = L.marker([cg.location.lat, cg.location.lng], { icon }).addTo(map);
-      const [, statusText] = monitorStatus(cg);
-      marker.bindPopup(`<b>${esc(cg.name||'Cuidador(a)')}</b><br>${statusText}<br>GPS ${ageText(cg.location.at)}${order?'<br>'+esc(order.elderName||'Idoso(a)')+' · '+esc(order.addressText||''):''}`);
-      A.monitorMarkers[cg.id] = marker;
-      if (order && order.lat != null && order.lng != null) {
-        L.polyline([[cg.location.lat,cg.location.lng],[order.lat,order.lng]], { color:'#1e50c8', weight:3, dashArray:'6 6', opacity:.75 }).addTo(map);
+      const marker = L.marker([pt.lat, pt.lng], { icon }).addTo(map);
+      marker.bindPopup(`<b>${esc(p.name||'Sem nome')}</b><br>${esc(p.roleLabel||'')}<br>${esc(monitorSeenText(p))}<br>${esc(monitorLocationText(p))}${order?'<br>'+esc(order.elderName||'Idoso(a)')+' · '+esc(order.addressText||''):''}`);
+      A.monitorMarkers[p.id] = marker;
+      if (p.location && order && order.lat != null && order.lng != null) {
+        L.polyline([[p.location.lat,p.location.lng],[order.lat,order.lng]], { color:'#1e50c8', weight:3, dashArray:'6 6', opacity:.75 }).addTo(map);
       }
     });
-    if (!selected && !A.monitorMapView && points.length > 1) map.fitBounds(points, { padding:[28,28], maxZoom:15 });
+    if (!selectedPoint && !A.monitorMapView && points.length > 1) map.fitBounds(points, { padding:[28,28], maxZoom:15 });
     if (selected && A.monitorMarkers[selected.id]) A.monitorMarkers[selected.id].openPopup();
     setTimeout(()=>{ try { map.invalidateSize(); } catch(e){} }, 80);
   } catch(e) {
     const box = document.getElementById('manager-map');
-    if (box) box.innerHTML = '<div class="empty">Não foi possível carregar o mapa agora.<br>A lista abaixo continua atualizada; use “Abrir mapa maior” em cada cuidador.</div>';
+    if (box) box.innerHTML = '<div class="empty">Não foi possível carregar o mapa agora.<br>A lista abaixo continua atualizada; use “Abrir mapa maior” em cada pessoa com localização.</div>';
   }
 }
 

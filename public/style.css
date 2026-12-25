@@ -224,7 +224,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .monitor-stats span{font-size:12px;color:var(--muted);font-weight:700}
 .monitor-stats>div.warn{background:#fff8e6;border-color:#f0dfa8}.monitor-stats>div.warn b{color:var(--amber)}
 .monitor-stats>div.danger{background:var(--red-soft);border-color:#f3c2c2}.monitor-stats>div.danger b{color:var(--red-dark)}
-.monitor-filters{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0}
+.monitor-filters{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:10px 0}
 .monitor-filters button{border:1.5px solid var(--line);background:#fff;border-radius:10px;padding:9px 4px;font-weight:700;color:var(--muted);font-family:inherit;cursor:pointer}
 .monitor-filters button.on{background:var(--blue-soft);border-color:var(--blue);color:var(--blue-dark)}
 .monitor-map-card{padding:10px}.manager-map{height:380px;border-radius:12px;overflow:hidden;background:#dbe7fb;border:1px solid var(--line);z-index:1}
@@ -234,8 +234,20 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:14px 0}
 .monitor-actions{display:flex;flex-wrap:wrap;gap:2px;margin-top:8px}.monitor-actions .btn{text-decoration:none}
 .monitor-marker-wrap{background:transparent;border:0}.monitor-marker{width:38px;height:38px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:13px;background:var(--green)}
 .monitor-marker.way{background:var(--blue)}.monitor-marker.stale{background:var(--amber)}
+/* Mapa funcionarios+clientes (Bruno 2026-12-25): circulo=funcionario,
+   quadrado arredondado=cliente; verde pulsante=online; cinza=offline
+   (ultima localizacao conhecida); borda tracejada=endereco do pedido. */
+.monitor-marker.client{border-radius:11px}
+.monitor-marker.online{background:var(--green);animation:monitor-pulse 1.6s ease-out infinite}
+.monitor-marker.offline{background:#8a94a6;opacity:.92}
+.monitor-marker.approx{border-style:dashed;border-color:#fff}
+@keyframes monitor-pulse{0%{box-shadow:0 0 0 0 rgba(22,163,74,.55),0 2px 8px rgba(0,0,0,.35)}70%{box-shadow:0 0 0 14px rgba(22,163,74,0),0 2px 8px rgba(0,0,0,.35)}100%{box-shadow:0 0 0 0 rgba(22,163,74,0),0 2px 8px rgba(0,0,0,.35)}}
+.monitor-avatar.client{border-radius:16px;background:#7c3aed}
+.monitor-avatar.offline{background:#8a94a6}
+.pill.blue{background:var(--blue-soft);color:var(--blue-dark)}
 .monitor-dest-icon{background:transparent;border:0;font-size:28px;text-shadow:0 2px 4px rgba(0,0,0,.35)}
-@media(max-width:380px){.monitor-filters{grid-template-columns:repeat(2,1fr)}.manager-map{height:330px}}
+@media(max-width:520px){.monitor-filters{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:380px){.monitor-filters{grid-template-columns:repeat(2,1fr)}.manager-map{height:330px}.monitor-stats b{font-size:19px}}
 
 /* Favorito/remedio/voz/lojinha/anuncios proprios (Bruno 2026-12-15) */
 .ads-rotator{display:flex;gap:12px;align-items:center;background:linear-gradient(135deg,#eef6ff,#fff);border:2px solid #93c5fd;border-radius:16px;padding:14px;margin:8px 0 4px;cursor:pointer;box-shadow:0 4px 16px rgba(11,94,215,.12)}
