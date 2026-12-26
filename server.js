@@ -200,6 +200,33 @@ function notifyManagerRegistration(user, source) {
     return note;
   } catch (e) { return null; }
 }
+// Bruno 2026-12-26: cada NOVO cadastro no site do Mega Aulão vibra no
+// celular dele, tipo mensagem de texto, pra ver que está chegando gente.
+// Push para a Gestora + aviso na central do Painel. Só cadastro novo:
+// atualização do mesmo telefone não notifica de novo (sem spam).
+function notifyManagerMegaRegistration(reg, totalRemaining) {
+  try {
+    if (!db || !reg) return null;
+    if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
+    const wait = reg.status === 'lista_espera';
+    const title = wait ? '🎓 Mega Aulão: entrou na lista de espera!' : '🎓 Novo cadastro no Mega Aulão!';
+    const vagas = totalRemaining === 1 ? 'Resta 1 vaga.' : 'Restam ' + totalRemaining + ' vagas.';
+    const body = (reg.name || 'Nova pessoa') + (wait
+      ? ' entrou na lista de espera da turma das ' + (reg.timeLabel || reg.timeId || '') + '. ' + vagas
+      : ' entrou na turma das ' + (reg.timeLabel || reg.timeId || '') + '. ' + vagas);
+    const note = { id: nextId('mn'), type: 'mega_registration', kind: 'mega_registration',
+      registrationId: reg.id, title, body, source: 'mega-aulao', createdAt: Date.now(), readAt: null };
+    db.managerNotifications.unshift(note);
+    db.managerNotifications = db.managerNotifications.slice(0, 300);
+    const managers = db.users.filter(x => x.role === 'manager' && !x.deletedAt).map(x => x.id);
+    if (managers.length) sendPushToUsers(managers, {
+      title, body, tag: 'mega-cadastro-' + reg.id, url: '/?abrir=mega',
+      kind: 'mega_registration', registrationId: reg.id, requireInteraction: true,
+      vibrate: [500,150,500,150,900],
+    }, { urgency: 'high', ttl: 86400 });
+    return note;
+  } catch (e) { return null; }
+}
 
 // Aba Pedidos da Gestora (Bruno 2026-12-22): todos os pedidos num lugar só —
 // cuidador, faxina, moto, carro, farmácia e lojinha — para bater o olho e
@@ -8217,6 +8244,10 @@ async function handleApi(req, res, pathname, body) {
         createdAt: now, updatedAt: now };
       st.registrations.push(reg);
     }
+    // Notifica o Bruno só em cadastro NOVO (atualização do mesmo telefone
+    // não vibra de novo). O aviso entra no banco antes do saveDb para
+    // persistir junto; o push sai em paralelo e nunca trava o cadastro.
+    if (!existing) notifyManagerMegaRegistration(reg, megaPublicView().totalRemaining);
     await saveDb();
     return sendJson(res, existing ? 200 : 201, { ok: true, updated: !!existing,
       registration: { id: reg.id, name: reg.name, timeId: reg.timeId, timeLabel: reg.timeLabel, status: reg.status },

@@ -6087,11 +6087,11 @@ function viewManagerDashboard(){
   const notes=d.notifications||[];
   h+=`<h2 id="manager-notifications">🔔 Avisos da Gestora (${notes.length})</h2><p class="small muted">Toque num aviso para abrir e ver o conteúdo completo.</p>`;
   if(notes.some(n=>!n.readAt))h+=`<button class="btn btn-ghost btn-sm" onclick="A.markManagerNotificationsRead()">Marcar todos como lidos</button>`;
-  h+=notes.length?notes.slice(0,50).map(n=>`<div class="card" onclick="${n.kind==='password_reset'&&n.userId?`A.openPasswordPendencies('${esc(n.userId)}')`:`A.openManagerNotification('${esc(n.id)}')`}" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>${n.kind==='password_reset'?'Toque para enviar a senha ›':'Toque para abrir ›'}</b></div></div>`).join('')
+  h+=notes.length?notes.slice(0,50).map(n=>`<div class="card" onclick="${n.kind==='password_reset'&&n.userId?`A.openPasswordPendencies('${esc(n.userId)}')`:n.kind==='mega_registration'?`A.openManagerNotification('${esc(n.id)}');A.goTab('mega')`:`A.openManagerNotification('${esc(n.id)}')`}" style="cursor:pointer;${n.readAt?'':'border:2px solid var(--blue)'}"><h3 style="margin:0">${esc(n.title)}</h3><p class="small">${esc(n.body)}</p><div class="meta">${dt(n.createdAt)}${n.readAt?'':' · <b>NOVO</b>'} · <b>${n.kind==='password_reset'?'Toque para enviar a senha ›':'Toque para abrir ›'}</b></div></div>`).join('')
     :'<div class="empty">Nenhum aviso registrado ainda. Quando alguém se cadastrar ou pedir recuperação de senha, aparece aqui e vibra no seu celular.</div>';
   const openNote=notes.find(n=>n.id===A.openManagerNotificationId);
   if(openNote){
-    const kindLabel=openNote.kind==='password_reset'?'Recuperação de senha':openNote.type==='registration'?'Novo cadastro':'Aviso';
+    const kindLabel=openNote.kind==='password_reset'?'Recuperação de senha':openNote.type==='registration'?'Novo cadastro':openNote.type==='mega_registration'?'Cadastro no Mega Aulão':'Aviso';
     h+=`<div class="install-backdrop" role="dialog" aria-modal="true" aria-label="Aviso da Gestora" onclick="if(event.target===this)A.closeManagerNotification()"><div class="install-panel"><h2 style="margin-top:0">${esc(openNote.title)}</h2><p>${esc(openNote.body)}</p><div class="kv"><span>Tipo</span><b>${esc(kindLabel)}</b></div><div class="kv"><span>Quando</span><b>${dt(openNote.createdAt)}</b></div><div class="kv"><span>Situação</span><b>${openNote.readAt?'Lido':'Novo'}</b></div>${openNote.userId?`<button class="btn btn-blue" onclick="A.closeManagerNotification();A.openManagerPerson('${esc(openNote.userId)}','${esc(openNote.id)}')">Ver cadastro da pessoa</button>`:''}<button class="btn btn-ghost" onclick="A.closeManagerNotification()">Fechar</button></div></div>`;
   }
 
@@ -8340,6 +8340,7 @@ async function applyDeepLink(){
     else if (abrir==='senhas' && A.user.role==='manager') { await A.openPasswordPendencies(''); }
     else if (abrir.startsWith('pessoa:') && A.user.role==='manager') { await A.openManagerPerson(abrir.slice(7)); }
     else if (abrir==='painel' && A.user.role==='manager') { A.screen='app'; A.tab='dashboard'; await A.refreshManagerDashboard(false); render(); }
+    else if (abrir==='mega' && A.user.role==='manager') { A.screen='app'; A.tab='mega'; render(); if(A.refreshMega) A.refreshMega(); }
     else if (abrir.startsWith('compra-lojinha:') && A.user.role==='manager') {
       A.highlightShopOrderId = abrir.slice(15);
       A.screen='app'; A.tab='finances'; A.currentOrder=null; A.currentChat=null;
