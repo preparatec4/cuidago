@@ -2700,6 +2700,14 @@ function normalizeDb(parsed) {
     out.megaAulao.registrations = out.megaAulao.registrations.filter(r => !(r && r.id === 'mega_415_1a66dfdc' && r.name === 'TESTE MUSE APAGAR'));
     out.megaAulao.testCleanup4_20261223 = true;
   }
+  // Bruno 2026-12-26: "reinicia as vagas, eu fiz uma pra testar". Remove
+  // UMA vez os cadastros existentes ate o corte (o teste dele, 1 vaga nas
+  // 18h, 69/70 restantes) para voltar a 70 vagas. Cadastro criado depois
+  // do corte nunca e tocado por esta migracao.
+  if (out.megaAulao.resetVagas20261226 !== true) {
+    out.megaAulao.registrations = out.megaAulao.registrations.filter(r => r && (r.createdAt || 0) > 1798313659716);
+    out.megaAulao.resetVagas20261226 = true;
+  }
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
@@ -8179,9 +8187,10 @@ async function handleApi(req, res, pathname, body) {
     let phone = String(b.phone || '').replace(/\D/g, '');
     if (phone.startsWith('55') && phone.length >= 12) phone = phone.slice(2);
     if (!/^[1-9][0-9](9[0-9]{8}|[2-9][0-9]{7})$/.test(phone)) return sendErr(res, 400, 'WhatsApp inválido. Confira o DDD e o número (ex.: 31 99999-9999).');
+    // Bruno 2026-12-26: formulario simples, so nome + telefone + horario.
+    // Cidade e checkbox "autorizo" sairam; enviar o cadastro e o ato de
+    // inscricao (avisinho discreto sob o botao na pagina).
     const city = String(b.city || '').trim().slice(0, 100);
-    if (city.length < 2) return sendErr(res, 400, 'Informe sua cidade/bairro.');
-    if (b.lgpd !== true) return sendErr(res, 400, 'Marque a autorização para a escola falar com você sobre o aulão.');
     const times = megaTimesView();
     const time = times.find(t => t.id === String(b.timeId || ''));
     if (!time) return sendErr(res, 400, 'Escolha um horário do aulão.');
@@ -8195,7 +8204,7 @@ async function handleApi(req, res, pathname, body) {
     const ref = String(b.ref || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40);
     let reg = existing;
     if (reg) {
-      reg.name = name; reg.city = city; reg.timeId = time.id; reg.timeLabel = time.label;
+      reg.name = name; reg.city = city || reg.city || ''; reg.timeId = time.id; reg.timeLabel = time.label;
       if (typeof b.area === 'boolean') reg.area = b.area; reg.ref = ref || reg.ref || ''; reg.updatedAt = now;
       if (reg.status === 'cancelado') reg.status = wantWaitlist ? 'lista_espera' : 'novo';
       else if (wantWaitlist && !MEGA_ACTIVE.includes(reg.status)) reg.status = 'lista_espera';

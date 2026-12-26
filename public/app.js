@@ -7391,7 +7391,7 @@ A.exportMegaCsv = function(){
 function viewManagerMega(){
   const data=A.manager.mega;
   let h=`<h1>🎓 Mega Aulão</h1>${banner()}
-  <p class="muted small"><b>Só você, Gestora, vê esta aba.</b> A página pública separada é <b>cuidagoapp.com.br/mega-aulao-necropsia</b> (100% Prepara Téc, sem cara de CuidaGo). Quem se cadastra lá cai aqui: nome, WhatsApp, cidade, horário e se entrou no grupo. Sem planilha.</p>
+  <p class="muted small"><b>Só você, Gestora, vê esta aba.</b> A página pública separada é <b>cuidagoapp.com.br/mega-aulao-necropsia</b> (100% Prepara Téc, sem cara de CuidaGo). Quem se cadastra lá cai aqui: nome, WhatsApp, horário e se entrou no grupo. Sem planilha.</p>
   <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
     <a class="btn btn-blue btn-sm" href="/mega-aulao-necropsia" target="_blank" rel="noopener">👀 Abrir a página do aulão</a>
     <button class="btn btn-ghost btn-sm" onclick="A.refreshMega()">↻ Atualizar inscritos</button>
@@ -7451,7 +7451,7 @@ function viewManagerMega(){
     <h3 style="margin:0">${esc(r.name)} <span class="pill ${stPill[r.status]||'grey'}">${stLabel[r.status]||esc(r.status)}</span>
     ${r.groupClickedAt?'<span class="pill green">💬 clicou no grupo</span>':'<span class="pill grey">ainda não clicou no grupo</span>'}</h3>
     <p class="small" style="margin:7px 0">
-      🕕 <b>${esc(r.timeLabel||r.timeId)}</b> · 📍 ${esc(r.city||'—')}${typeof r.area==='boolean'?' · '+(r.area?'já trabalha na área':'começando do zero'):''}<br>
+      🕕 <b>${esc(r.timeLabel||r.timeId)}</b>${r.city?' · 📍 '+esc(r.city):''}${typeof r.area==='boolean'?' · '+(r.area?'já trabalha na área':'começando do zero'):''}<br>
       📱 ${esc(r.phone||'—')} · cadastrado em ${dt(r.createdAt)}${r.ref?' · veio de: '+esc(r.ref):''}
     </p>
     <div class="row" style="flex-wrap:wrap;align-items:center">
