@@ -359,7 +359,7 @@ footer b{color:#fff}
     <h2 id="sucTitle">Vaga reservada!</h2>
     <p id="sucText"></p>
     <div class="box" id="sucBox"></div>
-    <p style="font-weight:900;font-size:18px">Falta só um toque 👇<br><span style="font-weight:600;color:var(--mut);font-size:15px">Entre no grupo do WhatsApp do aulão — é lá que chegam os avisos da sua turma.</span></p>
+    <p style="font-weight:900;font-size:18px" id="sucGroupText">Abrindo o grupo do WhatsApp do aulão… 💬<br><span style="font-weight:600;color:var(--mut);font-size:15px">Você já está caindo no grupo da sua turma — é lá que chegam os avisos. Se não abrir sozinho, toque no botão abaixo.</span></p>
     <a class="btn btn-group" id="groupBtn" href="#" target="_blank" rel="noopener">💬 ENTRAR NO GRUPO DO MEGA AULÃO</a>
     <div style="height:12px"></div>
     <a class="btn btn-ghost" href="https://www.google.com/maps/dir/?api=1&destination=Av.+Jos%C3%A9+Faria+da+Rocha%2C+6202%2C+Eldorado%2C+Contagem%2C+MG" target="_blank" rel="noopener">🧭 Como chegar na escola</a>
@@ -597,14 +597,35 @@ function showSuccess(j){
    +'📍 Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG<br>'
    +'⏰ Chegue 15 minutos antes para confirmar na entrada.';
  var g=$('groupBtn');
- if(j.groupLink){g.href=j.groupLink;g.style.display='flex';}else{g.style.display='none';}
- g.onclick=function(){
+ function registraGrupo(){
    try{fetch('/api/mega-aulao/grupo-clique',{method:'POST',headers:{'Content-Type':'application/json'},keepalive:true,
      body:JSON.stringify({id:r.id,token:j.clickToken})});}catch(e){}
- };
+ }
+ if(j.groupLink){g.href=j.groupLink;g.style.display='flex';}else{g.style.display='none';
+   $('sucGroupText').innerHTML='Cadastro confirmado! ✅<br><span style="font-weight:600;color:var(--mut);font-size:15px">A escola te chama no WhatsApp com os avisos da sua turma.</span>';}
+ g.onclick=registraGrupo;
  $('confirmBtn').href='https://wa.me/5531982603167?text='+encodeURIComponent('Olá! Sou '+(r.name||'')+', acabei de me cadastrar no Mega Aulão Gratuito de Auxiliar de Necropsia (turma das '+(r.timeLabel||timeLabel())+'). Quero confirmar minha vaga.');
  $('successOverlay').classList.add('on');$('successOverlay').scrollTop=0;
  document.body.style.overflow='hidden';$('sticky').classList.add('hide');
+ /* Grupo AUTOMATICO (Bruno 26/12): cadastrou, ja cai no grupo — sem dar a
+    opcao de entrar, porque se der opcao a pessoa nao entra. O WhatsApp nao
+    deixa nenhum site adicionar a pessoa direto: ele sempre mostra a tela
+    dele de "Entrar no grupo" pra confirmar. O mais perto do automatico e
+    redirecionar SOZINHO pra essa tela logo apos o cadastro (location.href,
+    nao popup, pra nao ser bloqueado). O botao gigante fica de reserva se
+    nao abrir ou se a pessoa voltar. Trava por cadastro pra nao prender a
+    pessoa num loop se ela voltar pra pagina. Vale tambem pra lista de espera. */
+ if(j.groupLink){
+   var chave='aulaoGrupoAuto:'+(r.id||'');
+   var jaFoi=false; try{jaFoi=sessionStorage.getItem(chave)==='1';}catch(e){}
+   if(!jaFoi){
+     setTimeout(function(){
+       try{sessionStorage.setItem(chave,'1');}catch(e){}
+       registraGrupo();
+       window.location.href=j.groupLink;
+     },1500);
+   }
+ }
 }
 /* indicadores dos carrosséis laterais */
 function railDots(rail,dots){
