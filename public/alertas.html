@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alertas Prepara Téc e CuidaGo — receba só o que você escolher</title>
+<meta name="description" content="Escolha o tema e a região e receba alertas no celular. Ninguém é obrigado: entra quem quiser, sai quando quiser.">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#0b2a6b">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#eef2fb;color:#10204a}
+header{background:linear-gradient(135deg,#0b2a6b,#1e50c8);color:#fff;padding:28px 20px 22px;text-align:center}
+header .tag{display:inline-block;background:#d92323;color:#fff;font-weight:800;border-radius:999px;padding:6px 14px;font-size:15px;letter-spacing:.04em}
+h1{font-size:34px;line-height:1.12;margin:14px 0 8px}header p{font-size:19px;margin:0;opacity:.95}
+main{max-width:640px;margin:0 auto;padding:18px 16px 48px}
+.card{background:#fff;border-radius:18px;padding:20px;margin:16px 0;box-shadow:0 4px 18px rgba(11,42,107,.12)}
+h2{font-size:23px;margin:0 0 12px}.hint{font-size:17px;color:#3c4c78}
+.opt{display:flex;align-items:center;gap:14px;border:3px solid #c9d6f5;border-radius:14px;padding:16px;margin:10px 0;font-size:21px;font-weight:700;cursor:pointer}
+.opt input{width:28px;height:28px;accent-color:#d92323;flex:none}
+.opt:has(input:checked){border-color:#d92323;background:#fff2f2}
+button{width:100%;border:0;border-radius:16px;padding:20px;font-size:23px;font-weight:900;cursor:pointer}
+#permitir{background:#d92323;color:#fff;box-shadow:0 6px 16px rgba(217,35,35,.35)}
+#permitir:disabled{background:#9aa7c7;box-shadow:none}
+#sair{background:#fff;color:#0b2a6b;border:3px solid #0b2a6b;margin-top:12px;font-size:19px;padding:16px}
+#status{font-size:19px;font-weight:800;text-align:center;margin:16px 0 0;min-height:28px}
+.ok{color:#0a7a33}.err{color:#c00}
+#campanha{display:none;border:4px solid #d92323}
+#campanha h2{font-size:28px}#campanha p{font-size:20px}
+.row{display:flex;gap:12px}.row button{flex:1}
+#entrar{background:#0a7a33;color:#fff}#ignorar{background:#e7ecf9;color:#10204a}
+.iphone{background:#fff7e6;border:3px solid #f0b429}
+footer{text-align:center;font-size:15px;color:#5a6a94;padding:0 20px 36px}
+</style>
+</head>
+<body>
+<header>
+  <span class="tag">📣 ALERTAS NO CELULAR</span>
+  <h1>Receba só o que<br>você escolher</h1>
+  <p>Ninguém é obrigado. Entra quem quiser.<br>Sai quando quiser.</p>
+</header>
+<main>
+  <section class="card" id="campanha">
+    <h2 id="camp-titulo">Você recebeu um alerta</h2>
+    <p id="camp-texto">Toque em Entrar para ver, ou Ignorar para dispensar.</p>
+    <div class="row">
+      <button id="entrar" type="button">✅ Entrar</button>
+      <button id="ignorar" type="button">Ignorar</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>1. O que você quer receber?</h2>
+    <label class="opt"><input type="checkbox" name="tema" value="cuidador"> 🧑‍⚕️ Cuidador de idosos</label>
+    <label class="opt"><input type="checkbox" name="tema" value="faxina"> 🧹 Faxina</label>
+    <label class="opt"><input type="checkbox" name="tema" value="curso-presencial"> 🎓 Curso presencial</label>
+    <label class="opt"><input type="checkbox" name="tema" value="curso-online"> 💻 Curso online</label>
+    <label class="opt"><input type="checkbox" name="tema" value="mega-aulao"> 💀 Mega Aulão gratuito</label>
+  </section>
+
+  <section class="card">
+    <h2>2. Qual é a sua região?</h2>
+    <label class="opt"><input type="radio" name="regiao" value="contagem"> Contagem</label>
+    <label class="opt"><input type="radio" name="regiao" value="bh"> Belo Horizonte</label>
+    <label class="opt"><input type="radio" name="regiao" value="betim"> Betim</label>
+    <label class="opt"><input type="radio" name="regiao" value="nova-lima"> Nova Lima</label>
+    <label class="opt"><input type="radio" name="regiao" value="ibirite"> Ibirité</label>
+    <label class="opt"><input type="radio" name="regiao" value="brasil"> Brasil inteiro</label>
+  </section>
+
+  <section class="card iphone" id="iphone" hidden>
+    <h2>📱 No iPhone, faça antes:</h2>
+    <p class="hint">1. Toque no botão <b>Compartilhar</b> do Safari.<br>
+    2. Toque em <b>Adicionar à Tela de Início</b>.<br>
+    3. Abra o ícone que apareceu e volte aqui para permitir.</p>
+  </section>
+
+  <button id="permitir" type="button">🔔 Permitir notificações</button>
+  <p id="status" role="status"></p>
+  <button id="sair" type="button" hidden>Parar de receber alertas neste aparelho</button>
+
+  <section class="card">
+    <h2>Como funciona</h2>
+    <p class="hint">Você escolhe tema e região e permite a notificação. Quando houver uma oferta daquilo na sua região, o alerta aparece na tela do seu celular. <b>Você entra só se quiser.</b> No máximo um alerta por dia neste aparelho, sem spam e sem lista comprada.</p>
+  </section>
+</main>
+<footer>Prepara Téc · CuidaGo — cuidagoapp.com.br<br>Seu aceite fica registrado com data, tema e região. Você pode sair a qualquer momento nesta página.</footer>
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const params=new URLSearchParams(location.search);
+const campanha=params.get('campanha');
+const statusEl=$('#status');
+function setStatus(t,cls){statusEl.textContent=t;statusEl.className=cls||'';}
+function b64ToBytes(b64){const pad='='.repeat((4-b64.length%4)%4);const raw=atob((b64+pad).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(raw,c=>c.charCodeAt(0));}
+const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);
+const standalone=window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+if(isIOS&&!standalone)$('#iphone').hidden=false;
+async function registro(){return navigator.serviceWorker.register('/sw.js',{scope:'/'});}
+async function inscricaoAtual(){if(!('serviceWorker' in navigator))return null;const r=await registro();return r.pushManager.getSubscription();}
+async function atualizarEstado(){
+  try{
+    const sub=await inscricaoAtual(); if(!sub)return;
+    const r=await fetch('/api/distribui/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:sub.endpoint})});
+    const d=await r.json();
+    if(d.subscribed){
+      $$('input[name=tema]').forEach(i=>i.checked=d.themes.includes(i.value));
+      const reg=document.querySelector('input[name=regiao][value="'+d.region+'"]'); if(reg)reg.checked=true;
+      $('#permitir').textContent='✅ Alertas ativados — toque para atualizar escolhas';
+      $('#sair').hidden=false;
+      setStatus('Este aparelho já recebe alertas.','ok');
+    }
+  }catch(e){}
+}
+$('#permitir').addEventListener('click',async()=>{
+  const temas=$$('input[name=tema]:checked').map(i=>i.value);
+  const regiao=(document.querySelector('input[name=regiao]:checked')||{}).value;
+  if(!temas.length)return setStatus('Escolha pelo menos um tema.','err');
+  if(!regiao)return setStatus('Escolha sua região.','err');
+  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window)){
+    return setStatus(isIOS?'No iPhone: adicione à Tela de Início e abra pelo ícone.':'Este navegador não aceita notificações. Tente o Chrome.','err');
+  }
+  $('#permitir').disabled=true; setStatus('Pedindo permissão…');
+  try{
+    const perm=await Notification.requestPermission();
+    if(perm!=='granted'){setStatus('Permissão não concedida. Sem ela, o alerta não chega.','err');return;}
+    const keyRes=await fetch('/api/distribui/key'); const key=await keyRes.json();
+    if(!key.publicKey)throw new Error('sem chave');
+    const reg=await registro(); await navigator.serviceWorker.ready;
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64ToBytes(key.publicKey)});
+    const origin=params.get('ref')||params.get('origem')||'alertas';
+    const r=await fetch('/api/distribui/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({subscription:sub.toJSON(),themes:temas,region:regiao,origin,test:params.get('teste')==='1'})});
+    if(!r.ok)throw new Error('salvar');
+    $('#permitir').textContent='✅ Alertas ativados — toque para atualizar escolhas';
+    $('#sair').hidden=false;
+    setStatus('Pronto! Você só recebe o tema e a região que escolheu.','ok');
+  }catch(e){setStatus('Não consegui ativar agora. Confira a permissão e tente de novo.','err');}
+  finally{$('#permitir').disabled=false;}
+});
+$('#sair').addEventListener('click',async()=>{
+  try{
+    const sub=await inscricaoAtual();
+    if(sub){
+      await fetch('/api/distribui/unsubscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:sub.endpoint})});
+      await sub.unsubscribe();
+    }
+    $('#sair').hidden=true;$('#permitir').textContent='🔔 Permitir notificações';
+    setStatus('Você saiu. Não recebe mais alertas neste aparelho.','ok');
+  }catch(e){setStatus('Não consegui sair agora. Tente de novo.','err');}
+});
+if(campanha){
+  $('#campanha').style.display='block';
+  async function evento(ev){
+    const sub=await inscricaoAtual().catch(()=>null);
+    const r=await fetch('/api/distribui/event',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({campaignId:campanha,event:ev,endpoint:sub?sub.endpoint:''})});
+    return r.json().catch(()=>({}));
+  }
+  $('#entrar').addEventListener('click',async()=>{const d=await evento('click');location.href=d.url||'/baixar';});
+  $('#ignorar').addEventListener('click',async()=>{await evento('ignore');$('#campanha').style.display='none';setStatus('Alerta ignorado. Sem problema.','ok');});
+}
+atualizarEstado();
+</script>
+</body>
+</html>

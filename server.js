@@ -163,6 +163,77 @@ async function sendPushToUsers(userIds, payload, opts) {
     return { sent, failed };
   } catch (e) { return { sent: 0, failed: 0 }; }
 }
+// DISTRIBUI (Bruno 2026-12-27): rede de display push propria, tipo alerta:
+// dispara e quem quiser entra, ninguem obrigado. Criterio: permitiu
+// notificacao + tema bate + regiao bate + nao saiu + limite de frequencia.
+const DISTRIBUI_THEMES = {
+  cuidador: 'Cuidador de idosos', faxina: 'Faxina',
+  'curso-presencial': 'Curso presencial', 'curso-online': 'Curso online',
+  'mega-aulao': 'Mega Aulão gratuito',
+};
+const DISTRIBUI_REGIONS = {
+  contagem: 'Contagem', bh: 'Belo Horizonte', betim: 'Betim',
+  'nova-lima': 'Nova Lima', ibirite: 'Ibirité', brasil: 'Brasil inteiro',
+};
+const DISTRIBUI_MIN_INTERVAL_MS = 20 * 3600 * 1000; // max 1 alerta/dia por aparelho
+function distribuiHashEndpoint(endpoint) {
+  return crypto.createHash('sha256').update(String(endpoint || '')).digest('hex').slice(0, 32);
+}
+function distribuiValidSubscription(sub) {
+  if (!sub || typeof sub.endpoint !== 'string' || sub.endpoint.length > 2000) return false;
+  let u; try { u = new URL(sub.endpoint); } catch (e) { return false; }
+  if (u.protocol !== 'https:') return false;
+  const k = sub.keys || {};
+  return typeof k.p256dh === 'string' && k.p256dh.length >= 20 && k.p256dh.length <= 300
+    && typeof k.auth === 'string' && k.auth.length >= 8 && k.auth.length <= 100;
+}
+function distribuiRegionMatches(subRegion, campaignRegion) {
+  if (campaignRegion === 'brasil') return true;
+  return subRegion === campaignRegion || subRegion === 'brasil';
+}
+function distribuiSummary() {
+  const subs = (db.distribuiPushSubs || []).filter(x => x.active !== false);
+  const byTheme = {}, byRegion = {};
+  for (const t of Object.keys(DISTRIBUI_THEMES)) byTheme[t] = subs.filter(x => (x.themes || []).includes(t)).length;
+  for (const r of Object.keys(DISTRIBUI_REGIONS)) byRegion[r] = subs.filter(x => x.region === r).length;
+  return {
+    total: subs.length, byTheme, byRegion,
+    themes: DISTRIBUI_THEMES, regions: DISTRIBUI_REGIONS,
+    minIntervalHours: DISTRIBUI_MIN_INTERVAL_MS / 3600000,
+    campaigns: [...(db.distribuiCampaigns || [])].sort((a, b) => b.createdAt - a.createdAt).slice(0, 50)
+      .map(c => ({ id: c.id, theme: c.theme, region: c.region, title: c.title, body: c.body, url: c.url,
+        sent: c.sent || 0, failed: c.failed || 0, skipped: c.skipped || 0,
+        received: (c.receivedHashes || []).length, clicks: (c.clickHashes || []).length,
+        ignores: (c.ignoreHashes || []).length, testOnly: !!c.testOnly, createdAt: c.createdAt })),
+  };
+}
+async function distribuiSendCampaign(campaign, opts) {
+  const now = Date.now();
+  const subs = (db.distribuiPushSubs || []).filter(x => x.active !== false
+    && (x.themes || []).includes(campaign.theme)
+    && distribuiRegionMatches(x.region, campaign.region)
+    && (campaign.testOnly ? x.test === true : x.test !== true));
+  let sent = 0, failed = 0, skipped = 0;
+  if (!ensureVapid()) { campaign.sent = 0; campaign.failed = subs.length; campaign.skipped = 0; return campaign; }
+  const payload = JSON.stringify({
+    title: campaign.title, body: campaign.body, kind: 'distribui',
+    tag: 'distribui-' + campaign.id, campaignId: campaign.id,
+    url: '/alertas?campanha=' + encodeURIComponent(campaign.id),
+    requireInteraction: true, vibrate: [500, 150, 500, 150, 900],
+  });
+  await Promise.all(subs.map(async (rec) => {
+    if (!campaign.testOnly && rec.lastSentAt && now - rec.lastSentAt < DISTRIBUI_MIN_INTERVAL_MS) { skipped++; return; }
+    try {
+      await webpush.sendNotification(rec.subscription, payload, { TTL: 86400, urgency: 'high' });
+      sent++; rec.lastSentAt = now;
+    } catch (e) {
+      failed++;
+      if (e && (e.statusCode === 404 || e.statusCode === 410)) rec.active = false;
+    }
+  }));
+  campaign.sent = sent; campaign.failed = failed; campaign.skipped = skipped;
+  return campaign;
+}
 // Bruno 2026-12-15: TODA pessoa/empresa que se cadastra avisa a Gestora.
 // Push fora do app (vibra e fica na tela) + registro interno no Painel,
 // para ele saber mesmo se a notificacao do celular nao chegar.
@@ -2463,6 +2534,11 @@ function seedData() {
     primeEntries: [], // {id,userId,category,data,createdAt}
     sosAlerts: [], // {id,orderId,familyId,caregiverId,type,description,elderName,createdAt,seenAt}
     pushSubs: [], // {id,userId,subscription:{endpoint,keys},createdAt,ua}
+    // DISTRIBUI rede de display push propria (Bruno 2026-12-27): base
+    // opt-in publica /alertas. So recebe quem permitiu notificacao e
+    // cujo tema+regiao batem. Sem lista comprada, sem estranho.
+    distribuiPushSubs: [], // {id,subscription,themes,region,origin,consentedAt,ua,active,lastSentAt,test}
+    distribuiCampaigns: [], // {id,theme,region,title,body,url,sent,failed,skipped,receivedHashes,clickHashes,ignoreHashes,createdAt,createdBy,testOnly}
     coupons: [], vouchers: [], bonusRules: [], recurrences: [], orderShares: [], supportTickets: [], withdrawRequests: [],
     tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
@@ -6570,7 +6646,7 @@ function serveStatic(req, res, pathname, search) {
   const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
   let decodedPath = cleanPath;
   try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
-  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -6582,7 +6658,7 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'alertas.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
@@ -6651,7 +6727,7 @@ async function handleApi(req, res, pathname, body) {
   // Troca obrigatória: com senha provisória, a sessão só serve para trocar
   // a senha (e ler o básico). Nada de pedir/aceitar serviço antes.
   {
-    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits','/api/visits/role','/api/presence/heartbeat'];
+    const openPaths = ['/api/auth/login','/api/auth/forgot','/api/auth/reset','/api/auth/forgot-question','/api/auth/reset-by-question','/api/auth/change-password','/api/me/security-question','/api/auth/google/status','/api/auth/google/start','/api/auth/google/callback','/api/auth/google/exchange','/api/auth/logout','/api/auth/accept-terms','/api/me','/api/settings','/api/terms','/api/ads','/api/manager/login','/api/manager/setup','/api/manager/recover-password','/api/identity/capture-session','/api/shares/claim','/api/visits','/api/visits/role','/api/presence/heartbeat','/api/distribui/key','/api/distribui/subscribe','/api/distribui/unsubscribe','/api/distribui/status','/api/distribui/event'];
     if (!openPaths.includes(pathname) && !pathname.startsWith('/api/webhooks/')) {
       const gateUser = authUser(req);
       if (gateUser && gateUser.role !== 'manager' && gateUser.mustChangePassword) {
@@ -7519,6 +7595,89 @@ async function handleApi(req, res, pathname, body) {
     if (adoptSavedCardFromSameEmail(u)) await saveDb();
     const light = /[?&]light=1\b/.test(String(req.url || ''));
     return sendJson(res, 200, { user: light ? sanitizeUserLight(u) : sanitizeUser(u, true) });
+  }
+  // ---- DISTRIBUI: rede de display push publica opt-in (/alertas) ----------
+  if (method === 'GET' && pathname === '/api/distribui/key') {
+    const v = ensureVapid();
+    return sendJson(res, 200, { publicKey: v ? v.publicKey : null, ativo: !!v,
+      themes: DISTRIBUI_THEMES, regions: DISTRIBUI_REGIONS });
+  }
+  if (method === 'POST' && pathname === '/api/distribui/subscribe') {
+    if (authRateLimited(req, 'distribui-sub', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos.');
+    const sub = body && body.subscription;
+    if (!distribuiValidSubscription(sub)) return sendErr(res, 400, 'inscrição de notificação inválida');
+    const themes = [...new Set((Array.isArray(body.themes) ? body.themes : []).filter(t => DISTRIBUI_THEMES[t]))];
+    const region = DISTRIBUI_REGIONS[body.region] ? body.region : null;
+    if (!themes.length) return sendErr(res, 400, 'escolha pelo menos um tema');
+    if (!region) return sendErr(res, 400, 'escolha sua região');
+    const origin = String(body.origin || 'alertas').slice(0, 80).replace(/[^\w\-./?=&%]/g, '');
+    db.distribuiPushSubs = db.distribuiPushSubs || [];
+    const now = Date.now();
+    let rec = db.distribuiPushSubs.find(x => x.subscription && x.subscription.endpoint === sub.endpoint);
+    if (rec) {
+      rec.subscription = sub; rec.themes = themes; rec.region = region; rec.origin = origin;
+      rec.active = true; rec.consentedAt = now; rec.test = body.test === true;
+      rec.ua = String(req.headers['user-agent'] || '').slice(0, 200);
+    } else {
+      rec = { id: nextId('dsub'), subscription: sub, themes, region, origin,
+        consentedAt: now, active: true, lastSentAt: null, test: body.test === true,
+        ua: String(req.headers['user-agent'] || '').slice(0, 200) };
+      db.distribuiPushSubs.push(rec);
+    }
+    await saveDb();
+    return sendJson(res, 201, { ok: true, themes, region });
+  }
+  if (method === 'POST' && pathname === '/api/distribui/unsubscribe') {
+    if (authRateLimited(req, 'distribui-unsub', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos.');
+    const endpoint = String((body && body.endpoint) || '');
+    const before = (db.distribuiPushSubs || []).length;
+    db.distribuiPushSubs = (db.distribuiPushSubs || []).filter(x => !(x.subscription && x.subscription.endpoint === endpoint));
+    if (db.distribuiPushSubs.length !== before) await saveDb();
+    return sendJson(res, 200, { ok: true, removed: before - db.distribuiPushSubs.length });
+  }
+  if (method === 'POST' && pathname === '/api/distribui/status') {
+    const endpoint = String((body && body.endpoint) || '');
+    const rec = (db.distribuiPushSubs || []).find(x => x.subscription && x.subscription.endpoint === endpoint && x.active !== false);
+    return sendJson(res, 200, rec ? { subscribed: true, themes: rec.themes, region: rec.region } : { subscribed: false });
+  }
+  if (method === 'POST' && pathname === '/api/distribui/event') {
+    if (authRateLimited(req, 'distribui-event', 120, 15 * 60000, true)) return sendJson(res, 200, { ok: false });
+    const campaign = (db.distribuiCampaigns || []).find(c => c.id === String((body && body.campaignId) || ''));
+    if (!campaign) return sendJson(res, 200, { ok: false });
+    const endpoint = String((body && body.endpoint) || '');
+    const hash = endpoint ? distribuiHashEndpoint(endpoint)
+      : 'anon-' + distribuiHashEndpoint(String(req.headers['x-forwarded-for'] || '') + '|' + String(req.headers['user-agent'] || ''));
+    const field = body.event === 'received' ? 'receivedHashes' : body.event === 'ignore' ? 'ignoreHashes' : 'clickHashes';
+    campaign[field] = campaign[field] || [];
+    if (!campaign[field].includes(hash)) { campaign[field].push(hash); await saveDb(); }
+    return sendJson(res, 200, { ok: true, url: campaign.url });
+  }
+  if (method === 'GET' && pathname === '/api/manager/distribui') {
+    const u = needRole(['manager']); if (!u) return;
+    return sendJson(res, 200, distribuiSummary());
+  }
+  if (method === 'POST' && pathname === '/api/manager/distribui/send') {
+    const u = needRole(['manager']); if (!u) return;
+    const theme = DISTRIBUI_THEMES[body && body.theme] ? body.theme : null;
+    const region = DISTRIBUI_REGIONS[body && body.region] ? body.region : null;
+    const title = String((body && body.title) || '').trim().slice(0, 90);
+    const text = String((body && body.body) || '').trim().slice(0, 220);
+    let url = String((body && body.url) || '').trim();
+    if (!theme || !region) return sendErr(res, 400, 'escolha tema e região');
+    if (!title || !text) return sendErr(res, 400, 'escreva o título e o texto do alerta');
+    try {
+      const parsed = new URL(url, 'https://cuidagoapp.com.br');
+      if (parsed.protocol !== 'https:') throw new Error('proto');
+      url = parsed.toString();
+    } catch (e) { return sendErr(res, 400, 'link inválido: use um endereço https:// completo'); }
+    const campaign = { id: nextId('dcamp'), theme, region, title, body: text, url,
+      sent: 0, failed: 0, skipped: 0, receivedHashes: [], clickHashes: [], ignoreHashes: [],
+      testOnly: !!(body && body.testOnly), createdAt: Date.now(), createdBy: u.id };
+    db.distribuiCampaigns = db.distribuiCampaigns || [];
+    db.distribuiCampaigns.push(campaign);
+    await distribuiSendCampaign(campaign);
+    await saveDb();
+    return sendJson(res, 201, { ok: true, campaign: distribuiSummary().campaigns.find(c => c.id === campaign.id), summary: distribuiSummary() });
   }
   // ---- Web Push: inscricao do aparelho (por usuario logado) ----------------
   if (method === 'GET' && pathname === '/api/push/key') {

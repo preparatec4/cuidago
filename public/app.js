@@ -16,7 +16,7 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null, mega: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null, mega: null, distribui: null },
   buscadorFilter: 'all', buscadorEditSubId: '', buscadorEditPkgId: '', buscadorSearch: '',
   megaSearch: '', megaTimeFilter: 'all', megaStatusFilter: 'all',
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
@@ -388,7 +388,7 @@ function setTabbar(){
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'rental'
     ? [['home','Pedidos','🛏️'],['items','Meus itens','🧰'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['distribui','Alertas Push','📣'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}${id==='rentals'&&A.managerRentalPending>0?`<span class="msg-badge blink">${A.managerRentalPending}</span>`:''}</button>`).join('');
@@ -411,6 +411,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
   if (A.user && A.user.role==='manager' && tab==='buscador') A.refreshBuscador();
   if (A.user && A.user.role==='manager' && tab==='mega') A.refreshMega();
+  if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
@@ -5773,6 +5774,7 @@ function viewManager(){
   if (A.tab==='radar') return viewManagerRadar();
   if (A.tab==='buscador') return viewManagerBuscador();
   if (A.tab==='mega') return viewManagerMega();
+  if (A.tab==='distribui') return viewManagerDistribui();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='rentals') return viewManagerRentals();
   if (A.tab==='people') return viewManagerPeople();
@@ -7657,6 +7659,62 @@ function viewManagerBuscador(){
   return h;
 }
 
+
+/* ---------- 📣 DISTRIBUI rede de display push (Bruno 2026-12-27) ----------
+   Dispara alerta tipo Defesa Civil so para quem permitiu notificacao em
+   /alertas e cujo tema+regiao batem. Ninguem obrigado: Entrar/Ignorar. */
+A.refreshDistribui = async function(){
+  try { A.manager.distribui = await api('GET','/manager/distribui');
+    if (A.tab==='distribui' && !isEditing()) render();
+  } catch(e){ if (A.tab==='distribui'){ A.err=e.message; render(); } }
+};
+A.sendDistribui = async function(ev){
+  ev.preventDefault();
+  const f=ev.target;
+  const payload={ theme:f.theme.value, region:f.region.value, title:f.title.value.trim(),
+    body:f.body.value.trim(), url:f.url.value.trim(), testOnly:f.testOnly.checked };
+  if (!payload.testOnly && !confirm('Disparar este alerta para quem permitiu notificações neste tema e região?\n\nLimite: no máximo 1 alerta por dia por aparelho.')) return false;
+  try {
+    const r=await api('POST','/manager/distribui/send',payload);
+    A.manager.distribui=r.summary;
+    const c=r.campaign||{};
+    A.msg='📣 Alerta disparado: '+(c.sent||0)+' entregues ao serviço push, '+(c.failed||0)+' falhas, '+(c.skipped||0)+' segurados pelo limite de 1 por dia.';
+    A.err=''; render();
+  } catch(e){ A.err=e.message; render(); }
+  return false;
+};
+function viewManagerDistribui(){
+  const d=A.manager.distribui;
+  let h=`<h1>📣 Alertas Push — DISTRIBUI</h1>${banner()}
+  <p class="muted small"><b>Só você, Gestora, dispara.</b> Recebe só quem permitiu notificações na página pública <b>cuidagoapp.com.br/alertas</b> e escolheu o tema e a região que batem. Ninguém é obrigado: a pessoa toca em <b>Entrar</b> ou <b>Ignorar</b>. Sem custo por envio, sem lista comprada. Limite anti-spam: no máximo 1 alerta por dia por aparelho.</p>
+  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap">
+    <a class="btn btn-blue btn-sm" href="/alertas" target="_blank" rel="noopener">👀 Abrir página de aceite</a>
+    <button class="btn btn-ghost btn-sm" onclick="A.refreshDistribui()">↻ Atualizar números</button>
+  </div>`;
+  if (!d) return h+`<div class="empty">Carregando a rede de alertas…</div>`;
+  const themeOpts=Object.entries(d.themes).map(([k,v])=>`<option value="${k}">${esc(v)} (${d.byTheme[k]||0} inscritos)</option>`).join('');
+  const regionOpts=Object.entries(d.regions).map(([k,v])=>`<option value="${k}">${esc(v)} (${d.byRegion[k]||0})</option>`).join('');
+  h+=`<div class="card"><h3>Base que aceitou receber: ${d.total} aparelho(s)</h3>
+  <p class="small muted">Por tema: ${Object.entries(d.themes).map(([k,v])=>esc(v)+': <b>'+(d.byTheme[k]||0)+'</b>').join(' · ')}</p>
+  <p class="small muted">Por região: ${Object.entries(d.regions).map(([k,v])=>esc(v)+': <b>'+(d.byRegion[k]||0)+'</b>').join(' · ')}</p></div>
+  <form class="card" onsubmit="return A.sendDistribui(event)">
+    <h3>Disparar alerta</h3>
+    <label>Tema</label><select name="theme" required>${themeOpts}</select>
+    <label>Região</label><select name="region" required>${regionOpts}</select>
+    <label>Título do alerta</label><input name="title" maxlength="90" required placeholder="Ex.: Precisa de cuidador hoje em Contagem?">
+    <label>Texto</label><textarea name="body" maxlength="220" required rows="3" placeholder="Ex.: Plantão de 12h a partir de R$195, preço na tela. Toque em Entrar se quiser."></textarea>
+    <label>Link de quem tocar em Entrar</label><input name="url" required value="https://cuidagoapp.com.br/baixar">
+    <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" name="testOnly" style="width:22px;height:22px"> Só teste (só aparelhos marcados como teste, não vai para a base)</label>
+    <button class="btn btn-red" type="submit" style="width:100%">📣 Disparar alerta</button>
+  </form>
+  <h2>Disparos anteriores</h2>`;
+  if (!d.campaigns.length) h+=`<div class="empty">Nenhum disparo ainda. Encha a base divulgando <b>cuidagoapp.com.br/alertas</b> (QR na farmácia, link no Instagram, páginas do Google).</div>`;
+  else h+=d.campaigns.map(c=>`<div class="card"><h3 style="margin:0">${esc(c.title)}${c.testOnly?' <span class="small">(teste)</span>':''}</h3>
+    <p class="small">${esc(c.body)}</p>
+    <div class="meta">${esc(d.themes[c.theme]||c.theme)} · ${esc(d.regions[c.region]||c.region)} · ${dt(c.createdAt)}<br>
+    Entregues ao push: <b>${c.sent}</b> · Recebidos no aparelho: <b>${c.received}</b> · Entraram: <b>${c.clicks}</b> · Ignoraram: <b>${c.ignores}</b> · Falhas: ${c.failed} · Segurados pelo limite: ${c.skipped}</div></div>`).join('');
+  return h;
+}
 function viewManagerAlerts(){
   const counts=A.manager.broadcastCounts||{};
   const people=A.manager.messagePeople||[];
