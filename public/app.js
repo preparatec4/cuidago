@@ -5987,7 +5987,7 @@ function viewCompanyNew(){
       <p class="small muted" id="mission-workload-note">⏱️ <b>8h por dia:</b> começa 08:00, termina 16:00. O funcionário vê a carga horária e o valor que ele recebe.</p>
       <label>Valor total que sua empresa paga (R$) <span class="pill red">você define</span></label>
       <input name="amount" id="mission-amount" type="number" min="0" step="0.01" required placeholder="Digite o valor" oninput="A.missionPreview()">
-      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe. Existe um <b>valor mínimo por carga horária</b> — abaixo dele não publica.</div>
+      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe.</div>
       <label>Local — rua</label><input name="street" required value="${esc(addr.street||'')}" placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="number" value="${esc(addr.number||'')}"></div>
       <div><label>Bairro</label><input name="neighborhood" value="${esc(addr.neighborhood||'')}"></div></div>
@@ -6033,7 +6033,7 @@ A.missionPreview = function(){
   if (!el || !box) return;
   const amount = Number(String(el.value||'').replace(',','.')) || 0;
   const clearRed = () => { el.style.border=''; el.style.background=''; el.style.color=''; if(btn){btn.disabled=false;btn.textContent='Lançar missão e pagar';} };
-  if (!(amount>0)) { clearRed(); box.style.background='#eef6ff'; box.style.border='1px solid #93c5fd'; box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe. Existe um <b>valor mínimo por carga horária</b> — abaixo dele não publica.'; return; }
+  if (!(amount>0)) { clearRed(); box.style.background='#eef6ff'; box.style.border='1px solid #93c5fd'; box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe.'; return; }
   box.innerHTML = 'Sua empresa paga <b>'+BRL(amount)+'</b> · calculando quanto o trabalhador recebe…';
   clearTimeout(missionPreviewTimer);
   missionPreviewTimer=setTimeout(async()=>{
@@ -6045,12 +6045,12 @@ A.missionPreview = function(){
       if(r.belowFloor){
         if(el2){ el2.style.border='2px solid #dc2626'; el2.style.background='#fef2f2'; el2.style.color='#991b1b'; }
         b2.style.background='#fef2f2'; b2.style.border='1px solid #dc2626';
-        b2.innerHTML='⚠️ <b>Valor abaixo do piso mínimo.</b> Corrija para no mínimo <b>'+BRL(r.minAmount)+'</b> para <b>'+esc(r.hours)+'h</b> (trabalhador recebe no mínimo <b>'+BRL(r.minWorkerAmount)+'</b>). Abaixo disso <b>não publica nem paga</b>.';
+        b2.innerHTML='⚠️ <b>Valor abaixo do piso mínimo.</b> Corrija para no mínimo <b>'+BRL(r.minAmount)+'</b> para <b>'+esc(r.hours)+'h</b> Abaixo disso <b>não publica nem paga</b>.';
         if(btn2){ btn2.disabled=true; btn2.textContent='⚠️ Corrija o valor mínimo para publicar'; }
       } else {
         if(el2){ el2.style.border=''; el2.style.background=''; el2.style.color=''; }
         b2.style.background='#eef6ff'; b2.style.border='1px solid #93c5fd';
-        b2.innerHTML='Sua empresa paga <b>'+BRL(r.amount)+'</b> → trabalhador recebe <b>'+BRL(r.workerAmount)+'</b>'+(r.minAmount?' · mínimo p/ '+esc(r.hours)+'h: '+BRL(r.minAmount):'')+'.';
+        b2.innerHTML='Sua empresa paga <b>'+BRL(r.amount)+'</b> → trabalhador recebe <b>'+BRL(r.workerAmount)+'</b>'+'.';
         if(btn2){ btn2.disabled=false; btn2.textContent='Lançar missão e pagar'; }
       }
     }catch(e){}
@@ -6162,7 +6162,7 @@ A.setMgrMissionFilter = function(f){ A.mgrMissionFilter=f; render(); };
 A.saveMissionCommission = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
   const f = new FormData(ev.target);
-  try { const r = await api('PUT','/manager/missions/config',{commissionPct:Number(String(f.get('commissionPct')||'').replace(',','.')), minWorkerHourly:Number(String(f.get('minWorkerHourly')||'').replace(',','.'))});
+  try { const r = await api('PUT','/manager/missions/config',{commissionPct:Number(String(f.get('commissionPct')||'').replace(',','.')), minAmounts:{'6':Number(String(f.get('min6')||'').replace(',','.')), '8':Number(String(f.get('min8')||'').replace(',','.')), '10':Number(String(f.get('min10')||'').replace(',','.')), '12':Number(String(f.get('min12')||'').replace(',','.'))}});
     A.msg=r.message; await A.refreshManagerMissions(false);
     try { A.settings = await api('GET','/settings'); } catch(e){}
   } catch(e){ A.err=e.message; }
@@ -6236,9 +6236,11 @@ function viewManagerMissions(){
     <form onsubmit="return A.saveMissionCommission(event)">
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
-      <label>Piso mínimo do trabalhador (R$ por hora que ele recebe)</label>
-      <input name="minWorkerHourly" type="number" min="0" max="1000" step="0.25" required value="${esc(data.minWorkerHourly!=null?data.minWorkerHourly:7.37)}">
-      <p class="small muted">Padrão <b>R$ 7,37/h</b> = só legislação, hora do salário mínimo 2026 (R$ 1.621 ÷ 220). Trabalhador recebe no mínimo R$ 44,22/6h · R$ 58,96/8h · R$ 73,70/10h · R$ 88,44/12h; empresa paga no mínimo R$ 50,25 · R$ 67,00 · R$ 83,75 · R$ 100,50. Empresa que lançar abaixo: campo fica <b style="color:#dc2626">vermelho</b> e <b>não publica nem paga</b> até corrigir. O valor mínimo que a empresa paga já considera sua comissão escondida.</p>
+      <label>Piso mínimo que a empresa paga — 6h (R$)</label><input name="min6" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['6']!=null?(data.minAmounts||{})['6']:70)}">
+      <label>Piso mínimo que a empresa paga — 8h (R$)</label><input name="min8" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['8']!=null?(data.minAmounts||{})['8']:100)}">
+      <label>Piso mínimo que a empresa paga — 10h (R$)</label><input name="min10" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['10']!=null?(data.minAmounts||{})['10']:120)}">
+      <label>Piso mínimo que a empresa paga — 12h (R$)</label><input name="min12" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['12']!=null?(data.minAmounts||{})['12']:150)}">
+      <p class="small muted">Empresa não vê piso antes: campo valor vazio. Se lançar abaixo, fica <b style="color:#dc2626">vermelho</b>, mostra mínimo e <b>não publica nem paga</b> até corrigir.</p>
       <button class="btn btn-green" type="submit">Salvar comissão e piso</button>
     </form></div>
   <div class="card"><div class="kv"><span>Missões</span><b>${t.missions||0}</b></div>
