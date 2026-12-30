@@ -71,8 +71,18 @@ const pagamentoReal = () => !!ASAAS_API_KEY;
 const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
 const GOOGLE_CLIENT_SECRET = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
 const googleLoginEnabled = () => !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET);
-const googleStates = new Map(); // state -> {role, expiresAt}
-const googleExchangeCodes = new Map(); // code -> {kind:'login',token,userId,expiresAt} | {kind:'signup',email,name,sub,role,expiresAt}
+// Estados/codigos do Google PERSISTIDOS no banco (Bruno 2026-12-30 perdendo
+// cadastro): em memoria, cada deploy/reinicio do Render apagava quem estava
+// no meio do cadastro Google -> "sessao expirada". Agora sobrevivem restart.
+function googleAuthStore() {
+  if (!db.googleAuth || typeof db.googleAuth !== 'object') db.googleAuth = { states: {}, exchanges: {} };
+  if (!db.googleAuth.states) db.googleAuth.states = {};
+  if (!db.googleAuth.exchanges) db.googleAuth.exchanges = {};
+  const now = Date.now();
+  for (const k of Object.keys(db.googleAuth.states)) if (db.googleAuth.states[k].expiresAt < now) delete db.googleAuth.states[k];
+  for (const k of Object.keys(db.googleAuth.exchanges)) if (db.googleAuth.exchanges[k].expiresAt < now) delete db.googleAuth.exchanges[k];
+  return db.googleAuth;
+}
 function googleRedirectUri(req) {
   const base = String(process.env.PUBLIC_URL || '').replace(/\/$/, '');
   if (base) return base + '/api/auth/google/callback';
@@ -2552,6 +2562,7 @@ function seedData() {
     alerts: [],
     sessions: [], // {token, userId, createdAt}
     resetCodes: {}, // email -> {code, expiresAt} (nunca para a Gestora)
+    googleAuth: { states: {}, exchanges: {} }, // OAuth Google persistido (sobrevive deploy)
     managerRecoveryUsed: [], // impressões scrypt de códigos de recuperação já usados
     checklists: {}, // userId -> [{id, text, done}]
     primeEntries: [], // {id,userId,category,data,createdAt}
@@ -7149,7 +7160,7 @@ async function handleApi(req, res, pathname, body) {
     // fim, quando o cadastro conclui; aqui apenas confere se é válido.
     let googleSignupRec = null;
     if (googleSignupCode) {
-      googleSignupRec = googleExchangeCodes.get(String(googleSignupCode));
+      googleSignupRec = googleAuthStore().exchanges[String(googleSignupCode)];
       if (!googleSignupRec || googleSignupRec.kind !== 'signup' || googleSignupRec.expiresAt < Date.now()
           || googleSignupRec.email !== String(email || '').trim().toLowerCase()) {
         return sendErr(res, 400, 'O acesso pelo Google venceu ou o e-mail mudou. Toque em "Primeiro acesso? Cadastre-se com o Google" de novo para continuar o cadastro.');
@@ -7280,7 +7291,7 @@ async function handleApi(req, res, pathname, body) {
     if (googleSignupRec) {
       user.googleSub = googleSignupRec.sub || null;
       user.emailVerifiedAt = Date.now();
-      googleExchangeCodes.delete(String(googleSignupCode));
+      delete googleAuthStore().exchanges[String(googleSignupCode)];
     }
     ensureUserExtras(user);
     // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
@@ -7320,8 +7331,8 @@ async function handleApi(req, res, pathname, body) {
     const q = new URL(req.url, 'http://localhost').searchParams;
     const role = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'].includes(q.get('role')) ? q.get('role') : 'family';
     const state = crypto.randomBytes(24).toString('hex');
-    for (const [k, v] of googleStates) if (v.expiresAt < Date.now()) googleStates.delete(k);
-    googleStates.set(state, { role, expiresAt: Date.now() + 10 * 60 * 1000 });
+    googleAuthStore().states[state] = { role, expiresAt: Date.now() + 15 * 60 * 1000 };
+    await saveDb();
     const params = new URLSearchParams({
       client_id: GOOGLE_CLIENT_ID, redirect_uri: googleRedirectUri(req),
       response_type: 'code', scope: 'openid email profile', state,
@@ -7332,8 +7343,8 @@ async function handleApi(req, res, pathname, body) {
 
   if (method === 'GET' && pathname === '/api/auth/google/callback') {
     const q = new URL(req.url, 'http://localhost').searchParams;
-    const stateRec = googleStates.get(String(q.get('state') || ''));
-    googleStates.delete(String(q.get('state') || ''));
+    const stateRec = googleAuthStore().states[String(q.get('state') || '')];
+    delete googleAuthStore().states[String(q.get('state') || '')];
     if (q.get('error')) return redirectTo(res, '/?google_erro=' + encodeURIComponent(q.get('error')));
     if (!googleLoginEnabled() || !stateRec || stateRec.expiresAt < Date.now() || !q.get('code')) {
       return redirectTo(res, '/?google_erro=sessao_expirada');
@@ -7353,7 +7364,6 @@ async function handleApi(req, res, pathname, body) {
       const info = await infoRes.json().catch(() => ({}));
       const gEmail = String(info.email || '').trim().toLowerCase();
       if (!infoRes.ok || !gEmail || info.email_verified === false) return redirectTo(res, '/?google_erro=email_nao_verificado');
-      for (const [k, v] of googleExchangeCodes) if (v.expiresAt < Date.now()) googleExchangeCodes.delete(k);
       const exchangeCode = crypto.randomBytes(24).toString('hex');
       const existing = findUserByEmail(gEmail);
       if (existing && !existing.disabledAt) {
@@ -7364,25 +7374,27 @@ async function handleApi(req, res, pathname, body) {
         const token = newToken();
         db.sessions.push({ token, userId: existing.id, createdAt: Date.now() });
         await saveDb();
-        googleExchangeCodes.set(exchangeCode, { kind: 'login', token, userId: existing.id, expiresAt: Date.now() + 3 * 60 * 1000 });
+        googleAuthStore().exchanges[exchangeCode] = { kind: 'login', token, userId: existing.id, expiresAt: Date.now() + 10 * 60 * 1000 };
+        await saveDb();
         return redirectTo(res, '/?google_code=' + exchangeCode);
       }
       if (existing) return redirectTo(res, '/?google_erro=conta_desativada');
       // Ainda não tem conta: completa o cadastro do papel dela com os
       // documentos obrigatórios, nome/e-mail do Google já preenchidos.
-      googleExchangeCodes.set(exchangeCode, { kind: 'signup', email: gEmail,
+      googleAuthStore().exchanges[exchangeCode] = { kind: 'signup', email: gEmail,
         name: String(info.name || '').slice(0, 160), sub: String(info.sub || ''),
-        role: stateRec.role, expiresAt: Date.now() + 30 * 60 * 1000 });
+        role: stateRec.role, expiresAt: Date.now() + 2 * 60 * 60 * 1000 };
+      await saveDb();
       return redirectTo(res, '/?google_signup=' + exchangeCode);
     } catch (e) { return redirectTo(res, '/?google_erro=falhou'); }
   }
 
   if (method === 'POST' && pathname === '/api/auth/google/exchange') {
     const { code } = body || {};
-    const rec = googleExchangeCodes.get(String(code || ''));
+    const rec = googleAuthStore().exchanges[String(code || '')];
     if (!rec || rec.expiresAt < Date.now()) return sendErr(res, 400, 'O acesso pelo Google venceu. Toque em "Entrar com Google" de novo.');
     if (rec.kind === 'login') {
-      googleExchangeCodes.delete(String(code));
+      delete googleAuthStore().exchanges[String(code)]; await saveDb();
       const u = findUserById(rec.userId);
       if (!u) return sendErr(res, 400, 'Conta não encontrada. Entre com e-mail e senha.');
       return sendJson(res, 200, { kind: 'login', token: rec.token, user: sanitizeUser(u, true) });
