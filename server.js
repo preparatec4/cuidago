@@ -6725,6 +6725,22 @@ function missionView(m, viewer) {
     completedAt: m.completedAt || null, cancelledAt: m.cancelledAt || null,
     createdAt: m.createdAt, history: m.history || [],
     mine: !!(isCompany || isWorker),
+    // Acompanhamento de rota (2026-12-30): só existe com consentimento
+    // explícito do trabalhador ("Estou a caminho"). Sem consentimento,
+    // nenhum campo de localização é exposto — e só empresa dona, Gestora
+    // e o próprio trabalhador veem; outro profissional nunca.
+    tracking: (isCompany || isManager || isWorker) ? {
+      consentAt: m.trackingConsentAt || null,
+      onWayAt: m.onWayAt || null,
+      lastLat: m.workerLat != null ? m.workerLat : null,
+      lastLng: m.workerLng != null ? m.workerLng : null,
+      lastAccuracy: m.workerLocAccuracy != null ? m.workerLocAccuracy : null,
+      lastAt: m.workerLocAt || null,
+      arrivedAt: m.arrivedAt || null,
+      arrivedLat: m.arrivedLat != null ? m.arrivedLat : null,
+      arrivedLng: m.arrivedLng != null ? m.arrivedLng : null,
+      stoppedAt: m.trackingStoppedAt || null,
+    } : null,
   };
   // Divisão interna: empresa (que paga) e Gestora veem valor/comissão/
   // repasse; trabalhador vê só quanto ele recebe (padrão do app).
@@ -11440,6 +11456,9 @@ async function handleApi(req, res, pathname, body) {
       paymentError: null, pixUnavailable: false,
       paymentExpiresAt: Date.now() + 2 * 3600000,
       workerId: null, acceptedAt: null, workerDoneAt: null, completedAt: null,
+      trackingConsentAt: null, onWayAt: null, workerLat: null, workerLng: null,
+      workerLocAccuracy: null, workerLocAt: null, arrivedAt: null,
+      arrivedLat: null, arrivedLng: null, trackingStoppedAt: null,
       settledAt: null, payoutEntryId: null, refundedAt: null, refundNote: null,
       history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Missão lançada pela empresa; trabalhador só vê depois do pagamento confirmado.' }],
       createdAt: Date.now(),
@@ -11487,7 +11506,7 @@ async function handleApi(req, res, pathname, body) {
       professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
     });
   }
-  const mMission = pathname.match(/^\/api\/missions\/([^/]+)\/(payment-check|payment-retry|accept|decline|worker-done|confirm|cancel)$/);
+  const mMission = pathname.match(/^\/api\/missions\/([^/]+)\/(payment-check|payment-retry|accept|decline|on-way|location|arrived|stop-tracking|worker-done|confirm|cancel)$/);
   if (method === 'POST' && mMission) {
     const u = needAuth(); if (!u) return;
     const mission = (db.missions || []).find(m => m.id === mMission[1]);
@@ -11575,6 +11594,76 @@ async function handleApi(req, res, pathname, body) {
       mission.declinedBy = [...new Set([...(mission.declinedBy || []), u.id])];
       await saveDb();
       return sendJson(res, 200, { ok: true, message: 'Missão recusada. Ela sumiu da sua lista; os outros profissionais continuam podendo aceitar.' });
+    }
+    // ---- Acompanhamento de rota da missão (2026-12-30) -------------------
+    // Trabalhador que aceitou toca "Estou a caminho" consentindo: só então
+    // o GPS é guardado e a empresa vê última posição/hora + mapa. Sem
+    // consentimento nada é compartilhado (location sem consentimento = 403).
+    // Atualização periódica vem do app com a tela aberta; "Cheguei" é o
+    // check-in e encerra o compartilhamento; "Parar" revoga e apaga a posição.
+    if (['on-way', 'location', 'arrived', 'stop-tracking'].includes(action)) {
+      if (!MISSION_PRO_ROLES.includes(u.role) || mission.workerId !== u.id)
+        return sendErr(res, 403, 'Só o profissional que aceitou esta missão compartilha a rota dela.');
+      if (mission.status !== 'accepted')
+        return sendErr(res, 409, 'Esta missão não está aceita/em andamento para acompanhar a rota.');
+      const loc = parseLocation(body);
+      if (action === 'on-way') {
+        if (!body || body.consent !== true)
+          return sendErr(res, 400, 'Para avisar que está a caminho, confirme o consentimento de compartilhar sua localização com a empresa desta missão.');
+        if (!loc) return sendErr(res, 400, 'Ative o GPS do celular para avisar que está a caminho. Sem GPS, nada foi compartilhado.');
+        if (mission.arrivedAt) return sendErr(res, 409, 'Sua chegada já foi registrada nesta missão.');
+        const first = !mission.onWayAt;
+        mission.trackingConsentAt = mission.trackingConsentAt || Date.now();
+        mission.onWayAt = mission.onWayAt || Date.now();
+        mission.trackingStoppedAt = null;
+        mission.workerLat = loc.lat; mission.workerLng = loc.lng;
+        mission.workerLocAccuracy = loc.accuracy; mission.workerLocAt = loc.at;
+        if (first) {
+          mission.history = mission.history || [];
+          mission.history.push({ status: 'accepted', at: Date.now(), note: 'Trabalhador avisou "Estou a caminho" e consentiu compartilhar a localização com a empresa até a chegada.' });
+          missionNotify(mission, [mission.companyId],
+            '🚗 ' + u.name + ' está a caminho da sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+            + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + '). Abra "Minhas missões" no CuidaGo para ver a última posição dele no mapa.',
+            '🚗 Trabalhador a caminho da sua missão');
+        }
+        await saveDb();
+        return sendJson(res, 200, { mission: missionView(mission, u), message: '🚗 Empresa avisada: você está a caminho. Sua localização é compartilhada com ela enquanto esta tela estiver aberta, até você tocar "Cheguei" ou "Parar de compartilhar".' });
+      }
+      if (action === 'location') {
+        if (!mission.trackingConsentAt || !mission.onWayAt || mission.trackingStoppedAt)
+          return sendErr(res, 403, 'Localização não compartilhada: toque em "Estou a caminho" e consinta primeiro.');
+        if (mission.arrivedAt) return sendErr(res, 409, 'Chegada já registrada: o compartilhamento da rota terminou.');
+        if (!loc) return sendErr(res, 400, 'Envie sua localização (lat/lng).');
+        mission.workerLat = loc.lat; mission.workerLng = loc.lng;
+        mission.workerLocAccuracy = loc.accuracy; mission.workerLocAt = loc.at;
+        await saveDb();
+        return sendJson(res, 200, { ok: true, lastAt: mission.workerLocAt });
+      }
+      if (action === 'arrived') {
+        if (mission.arrivedAt) return sendJson(res, 200, { mission: missionView(mission, u), message: '✅ Sua chegada já estava registrada.' });
+        mission.arrivedAt = Date.now();
+        // Check-in com GPS quando houver; sem GPS registra só a hora —
+        // tocar "Cheguei" é o consentimento de avisar a chegada.
+        if (loc) { mission.arrivedLat = loc.lat; mission.arrivedLng = loc.lng;
+          mission.workerLat = loc.lat; mission.workerLng = loc.lng;
+          mission.workerLocAccuracy = loc.accuracy; mission.workerLocAt = loc.at; }
+        mission.history = mission.history || [];
+        mission.history.push({ status: 'accepted', at: Date.now(), note: 'Check-in de chegada do trabalhador' + (loc ? ' com GPS.' : ' (sem GPS).') });
+        missionNotify(mission, [mission.companyId],
+          '✅ ' + u.name + ' chegou para a sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+          + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + '). Confira em "Minhas missões" no CuidaGo.',
+          '✅ Trabalhador chegou à sua missão');
+        await saveDb();
+        return sendJson(res, 200, { mission: missionView(mission, u), message: '✅ Chegada registrada! A empresa foi avisada e o compartilhamento da sua localização terminou.' });
+      }
+      // stop-tracking: revoga o consentimento e apaga a última posição.
+      mission.trackingStoppedAt = Date.now();
+      mission.workerLat = null; mission.workerLng = null;
+      mission.workerLocAccuracy = null; mission.workerLocAt = null;
+      mission.history = mission.history || [];
+      mission.history.push({ status: 'accepted', at: Date.now(), note: 'Trabalhador parou de compartilhar a localização (posição apagada).' });
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u), message: '📍 Compartilhamento encerrado. A empresa não vê mais sua posição.' });
     }
     if (action === 'worker-done') {
       if (!MISSION_PRO_ROLES.includes(u.role) || mission.workerId !== u.id) return sendErr(res, 403, 'Só o profissional que aceitou marca a missão como concluída.');

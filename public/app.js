@@ -427,6 +427,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
 // Bruno 2026-12-22: trocar de conta no MESMO aparelho nao pode herdar
 // endereco/idoso/pedidos da conta anterior. Limpa todo estado do usuario.
 function clearUserState(){
+  if (typeof stopMissionTracking === 'function') stopMissionTracking();
   A.orderFields = {}; A.extras = null; A.mine = []; A.currentOrder = null; A.rentals = null; A.rentalSelectItem=''; A.rentalChats = {};
   A.messages = []; A.alerts = []; A.cardDrafts = {}; A.pharmCart = {}; A.pharmId=''; A.openStoreId='';
   A.addressConfirmed = ''; A.addressNote = ''; A.confirmedGeo = null;
@@ -1675,6 +1676,7 @@ async function pollOnce(){
       shareCaregiverLocation();
       if (!isEditing() && A.screen==='app' && A.tab==='home') render(true);
       if (!isEditing() && A.screen==='app' && A.tab==='agenda') render(true);
+      if (!isEditing() && A.screen==='app' && A.tab==='missions') { try { await reloadMissions(); render(true); } catch(e){} }
       if (A.screen==='order' && A.currentOrder) { const o = await api('GET','/orders/'+A.currentOrder.id); const changedOrder=orderPollSignature(o)!==orderPollSignature(A.currentOrder); A.currentOrder = o; if (changedOrder && !isEditing()) render(true); }
       maybeMedicationAlert();
       maybeAlert();
@@ -1697,7 +1699,7 @@ async function pollOnce(){
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
       if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(true); } catch(e){} }
     } else if (['company','worker'].includes(A.user.role)) {
-      if (!isEditing() && A.screen==='app' && ['home','wallet'].includes(A.tab)) { try { await reloadMissions(); render(true); } catch(e){} }
+      if (!isEditing() && A.screen==='app' && ['home','wallet','missions'].includes(A.tab)) { try { await reloadMissions(); render(true); } catch(e){} }
     } else if (A.user.role === 'manager') {
       try {
         const shopOrders = await api('GET','/shop/orders');
@@ -5859,7 +5861,57 @@ A.sendChat = async function(ev){
 async function reloadMissions(){
   A.missionsData = await api('GET','/missions');
   if (A.user && A.user.role==='worker') { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
+  syncMissionTracking();
   return A.missionsData;
+}
+/* Acompanhamento de rota da missão (2026-12-30): só depois que o
+   trabalhador toca "Estou a caminho" consentindo. Com a tela aberta, o
+   app reenvia o GPS a cada 30s; "Cheguei"/"Parar" encerram. Sem o toque,
+   nada é enviado. Se ele reabrir o app ainda a caminho (consentimento já
+   dado e não revogado), o envio retoma sozinho. */
+function stopMissionTracking(){
+  if (A.missionTrackingTimer) clearInterval(A.missionTrackingTimer);
+  A.missionTrackingTimer = null; A.missionTrackingId = null;
+}
+function sendMissionLocation(id){
+  if (!navigator.geolocation || !A.token) return;
+  navigator.geolocation.getCurrentPosition(async pos => {
+    try { await api('POST','/missions/'+id+'/location',{lat:pos.coords.latitude,lng:pos.coords.longitude,accuracy:pos.coords.accuracy}); }
+    catch(e){ if (e && (e.status===403 || e.status===409)) stopMissionTracking(); }
+  }, () => {}, { enableHighAccuracy:true, timeout:10000, maximumAge:15000 });
+}
+function syncMissionTracking(){
+  const list = (A.missionsData && A.missionsData.missions) || [];
+  const going = list.find(m => m.mine && m.status==='accepted' && m.tracking
+    && m.tracking.consentAt && m.tracking.onWayAt && !m.tracking.arrivedAt && !m.tracking.stoppedAt
+    && A.user && m.workerId===A.user.id);
+  if (!going) { if (A.missionTrackingTimer) stopMissionTracking(); return; }
+  if (A.missionTrackingId === going.id && A.missionTrackingTimer) return;
+  stopMissionTracking();
+  A.missionTrackingId = going.id;
+  A.missionTrackingTimer = setInterval(() => sendMissionLocation(going.id), 30000);
+}
+function missionTrackingHtml(m, viewerRole){
+  const t = m.tracking || {};
+  const mapLink = (lat,lng,label) => (lat!=null && lng!=null)
+    ? `<a class="btn btn-blue btn-sm" href="https://www.google.com/maps/search/?api=1&query=${lat},${lng}" target="_blank" rel="noopener">🗺️ ${label}</a>` : '';
+  if (viewerRole==='worker') {
+    if (m.status!=='accepted') return '';
+    if (t.arrivedAt) return `<p class="small">✅ <b>Chegada registrada às ${hm(t.arrivedAt)}.</b> A empresa foi avisada e sua localização não é mais compartilhada.</p>`;
+    if (t.onWayAt && !t.stoppedAt) return `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🚗 <b>Você está a caminho</b> desde ${hm(t.onWayAt)} — compartilhando sua localização com a empresa${t.lastAt?' · última atualização às '+hm(t.lastAt):''}.<br><span class="small">Mantenha esta tela aberta para a posição atualizar a cada 30 segundos. Ao chegar, toque em “Cheguei”.</span></div>
+      <button class="btn btn-green" onclick="A.missionArrived('${m.id}')">✅ Cheguei</button>
+      <button class="btn btn-ghost btn-sm" onclick="A.missionStopTracking('${m.id}')">📍 Parar de compartilhar minha localização</button>`;
+    return `<button class="btn btn-blue" onclick="A.missionOnWay('${m.id}')">🚗 Estou a caminho</button>
+      <p class="small muted">Ao tocar em “Estou a caminho”, você <b>consente compartilhar sua localização</b> com a empresa desta missão, atualizada enquanto esta tela estiver aberta, até você tocar “Cheguei” ou “Parar de compartilhar”. <b>Sem tocar, nada é compartilhado.</b></p>
+      <button class="btn btn-ghost btn-sm" onclick="A.missionArrived('${m.id}')">✅ Já cheguei (registrar chegada)</button>`;
+  }
+  // empresa / Gestora
+  if (!['accepted','awaiting_confirmation','completed'].includes(m.status)) return '';
+  if (t.arrivedAt) return `<p class="small">✅ <b>${esc(m.workerName||'Trabalhador')} chegou às ${hm(t.arrivedAt)}</b> (check-in no app).</p>${mapLink(t.arrivedLat,t.arrivedLng,'Ver local da chegada no mapa')}`;
+  if (m.status!=='accepted') return '';
+  if (t.onWayAt && !t.stoppedAt && t.lastLat!=null) return `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🚗 <b>${esc(m.workerName||'Trabalhador')} está a caminho</b> desde ${hm(t.onWayAt)}.<br><span class="small">Última posição às <b>${hm(t.lastAt)}</b>${t.lastAccuracy!=null?' (precisão ~'+esc(t.lastAccuracy)+' m)':''} · atualiza enquanto ele estiver com o app aberto.</span></div>${mapLink(t.lastLat,t.lastLng,'Ver última posição no mapa')}`;
+  if (t.onWayAt && t.stoppedAt) return `<p class="small muted">🚗 ${esc(m.workerName||'Trabalhador')} avisou que estava a caminho às ${hm(t.onWayAt)}, mas parou de compartilhar a localização às ${hm(t.stoppedAt)}.</p>`;
+  return `<p class="small muted">⏳ ${esc(m.workerName||'Trabalhador')} ainda não avisou que está a caminho. A posição no mapa só aparece se ele tocar “Estou a caminho” e consentir compartilhar a localização.</p>`;
 }
 function missionDateLabel(m){ return String(m.date||'').split('-').reverse().join('/') + ' · ' + esc(m.startTime||'') + '–' + esc(m.endTime||''); }
 function missionPayHtml(m){
@@ -5892,7 +5944,7 @@ function missionCardHtml(m, viewerRole){
       <button class="btn btn-green" onclick="A.acceptMission('${m.id}')">✅ Aceitar esta missão</button>
       <button class="btn btn-ghost" onclick="A.declineMission('${m.id}')">Recusar</button>
       <p class="small muted">Missão já paga pela empresa. É um profissional só — quem aceitar primeiro fica com ela. Recusar some só da sua lista.</p>`;
-    if (m.status==='accepted') h += `<button class="btn btn-blue" onclick="A.workerDoneMission('${m.id}')">🏁 Concluí a missão</button>
+    if (m.status==='accepted') h += missionTrackingHtml(m,'worker') + `<button class="btn btn-blue" onclick="A.workerDoneMission('${m.id}')">🏁 Concluí a missão</button>
       <p class="small muted">Compareça no dia/horário/local acima. Você recebe lembrete 1 dia antes e 2 horas antes. Ao terminar, toque em “Concluí” — a empresa confirma e o repasse cai na sua carteira.</p>`;
     if (m.status==='awaiting_confirmation') h += `<p class="small">🏁 Você marcou como concluída. Assim que a empresa confirmar, <b>${BRL(m.workerAmount)}</b> cai na sua carteira.</p>`;
     if (m.status==='completed') h += `<p class="small">✔️ Concluída e repassada: <b>${BRL(m.workerAmount)}</b> na sua carteira (aba Carteira).</p>`;
@@ -5903,6 +5955,7 @@ function missionCardHtml(m, viewerRole){
     ${isManager?`<div class="kv"><span>CuidaGo (${esc(m.commissionPct)}% travado na missão)</span><b>${BRL(m.commissionAmount)}</b></div>`:''}
     ${m.creditApplied>0?`<div class="kv"><span>Crédito no app abatido</span><b>− ${BRL(m.creditApplied)}</b></div><div class="kv"><span>A pagar Pix/cartão</span><b>${BRL(m.chargeAmount)}</b></div>`:''}
     ${m.workerName?`<div class="kv"><span>Trabalhador</span><b>${esc(m.workerName)}</b></div>`:''}
+    ${missionTrackingHtml(m, isManager?'manager':'company')}
     ${m.refundNote?`<p class="small muted">↩️ ${esc(m.refundNote)}</p>`:''}`;
   }
   if (isCompany) {
@@ -5941,6 +5994,40 @@ A.declineMission = async function(id){
   A.err=''; A.msg='';
   try { const r = await api('POST','/missions/'+id+'/decline',{}); A.msg=r.message||'Missão recusada.'; await reloadMissions(); }
   catch(e){ A.err=e.message; try{ await reloadMissions(); }catch(_){} }
+  render();
+};
+A.missionOnWay = function(id){
+  if (!navigator.geolocation) { A.err='Este aparelho não liberou GPS. Sem GPS, nada foi compartilhado com a empresa.'; render(); return; }
+  A.err=''; A.msg='📍 Pegando sua localização… permita o GPS para avisar a empresa que você está a caminho.';
+  render();
+  navigator.geolocation.getCurrentPosition(async pos => {
+    A.geoPermission='granted';
+    try { const r = await api('POST','/missions/'+id+'/on-way',{consent:true,lat:pos.coords.latitude,lng:pos.coords.longitude,accuracy:pos.coords.accuracy});
+      A.msg=r.message||'🚗 Empresa avisada: você está a caminho.'; await reloadMissions(); }
+    catch(e){ A.err=e.message; }
+    render();
+  }, () => { A.geoPermission='denied'; A.msg=''; A.err='GPS não permitido: nada foi compartilhado com a empresa. Para avisar que está a caminho, permita a localização do CuidaGo nas configurações do celular e toque de novo.'; render(); },
+  { enableHighAccuracy:true, timeout:15000, maximumAge:15000 });
+};
+A.missionArrived = function(id){
+  const send = async (coords) => {
+    try { const r = await api('POST','/missions/'+id+'/arrived',coords||{});
+      stopMissionTracking(); A.msg=r.message||'✅ Chegada registrada!'; await reloadMissions(); }
+    catch(e){ A.err=e.message; }
+    render(); window.scrollTo({top:0,behavior:'smooth'});
+  };
+  A.err=''; A.msg='';
+  if (!navigator.geolocation) { send(null); return; }
+  navigator.geolocation.getCurrentPosition(
+    pos => send({lat:pos.coords.latitude,lng:pos.coords.longitude,accuracy:pos.coords.accuracy}),
+    () => send(null), // sem GPS: registra só a hora da chegada
+    { enableHighAccuracy:true, timeout:10000, maximumAge:15000 });
+};
+A.missionStopTracking = async function(id){
+  if (!confirm('Parar de compartilhar sua localização com a empresa agora? Ela não verá mais sua posição no mapa.')) return;
+  stopMissionTracking();
+  try { const r = await api('POST','/missions/'+id+'/stop-tracking',{}); A.msg=r.message||'📍 Compartilhamento encerrado.'; await reloadMissions(); }
+  catch(e){ A.err=e.message; }
   render();
 };
 A.workerDoneMission = async function(id){
