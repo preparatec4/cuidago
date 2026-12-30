@@ -2554,7 +2554,7 @@ function seedData() {
       // publicam taxa; GetNinjas cobra moedas sem comissao), editavel na
       // Gestora (aba Missoes). Ex.: R$100 -> trabalhador R$85, CuidaGo
       // R$15 antes da taxa do Asaas. Snapshot travado na missao.
-      missions: { commissionPct: 12, commission12V1: true, minWorkerHourly: 15.75 },
+      missions: { commissionPct: 12, commission12V1: true, minWorkerHourly: 7.37, legalFloorV1: true },
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
@@ -2721,7 +2721,8 @@ function normalizeDb(parsed) {
   if (typeof out.settings.caregiverPct !== 'number' || !(out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)) out.settings.caregiverPct = 75;
   if (typeof out.settings.meiCeiling !== 'number' || !(out.settings.meiCeiling > 0)) out.settings.meiCeiling = 81000;
   out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
-  out.settings.missions = { commissionPct: 12, minWorkerHourly: 15.75, ...(out.settings.missions || {}) };
+  out.settings.missions = { commissionPct: 12, minWorkerHourly: 7.37, ...(out.settings.missions || {}) };
+  if (!out.settings.missions.legalFloorV1) { out.settings.missions.minWorkerHourly = 7.37; out.settings.missions.legalFloorV1 = true; }
   if (!out.settings.missions.commission12V1) { out.settings.missions.commissionPct = 12; out.settings.missions.commission12V1 = true; }
   if (typeof out.settings.missions.commissionPct !== 'number' || !(out.settings.missions.commissionPct >= 0 && out.settings.missions.commissionPct <= 90)) out.settings.missions.commissionPct = 12;
   if (!Array.isArray(out.missions)) out.missions = [];
@@ -6612,10 +6613,9 @@ const MISSION_STATUS_LABEL = {
 };
 // Piso mínimo do trabalhador (Bruno 2026-12-30): salário mínimo 2026
 // R$1.621/mês = R$7,37/h (Decreto 12.797/2025); mercado de missões reais
-// paga a partir de R$15,75/h ao trabalhador (R$94,50/6h, R$126/8h,
-// R$157,50/10h — Anthor/Marília dez/2026). Piso padrão = mercado,
+// Bruno baixou: piso padrão = só legislação R$7,37/h trabalhador recebe,
 // editável na Gestora. Empresa define valor acima do piso; abaixo bloqueia.
-const MISSION_MIN_WORKER_HOURLY_DEFAULT = 15.75;
+const MISSION_MIN_WORKER_HOURLY_DEFAULT = 7.37;
 function missionsConfig() {
   const c = (db.settings && db.settings.missions) || {};
   const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 12;
@@ -8231,7 +8231,7 @@ async function handleApi(req, res, pathname, body) {
       const floor = typeof s.missions.minWorkerHourly === 'number' ? s.missions.minWorkerHourly : cur.minWorkerHourly;
       if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
       if (!(floor >= 0 && floor <= 1000)) return sendErr(res, 400, 'Piso mínimo por hora do trabalhador inválido.');
-      db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor) };
+      db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor), legalFloorV1: true };
     }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
@@ -11614,7 +11614,7 @@ async function handleApi(req, res, pathname, body) {
     const floor = body && body.minWorkerHourly != null ? Number(body.minWorkerHourly) : cur.minWorkerHourly;
     if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
     if (!(floor >= 0 && floor <= 1000)) return sendErr(res, 400, 'Piso mínimo por hora do trabalhador inválido (0 a 1000).');
-    db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor) };
+    db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor), legalFloorV1: true };
     await saveDb();
     return sendJson(res, 200, { commissionPct: pct, minWorkerHourly: round2(floor), message: '✅ Missões Empresas: comissão ' + pct + '% e piso do trabalhador R$ ' + round2(floor).toFixed(2).replace('.', ',') + '/h para as PRÓXIMAS missões. Missão já lançada mantém a taxa travada dela.' });
   }

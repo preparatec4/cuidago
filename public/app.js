@@ -5986,7 +5986,7 @@ function viewCompanyNew(){
       <div><label>Fim <span class="small muted" id="mission-end-note">(calculado: 8h)</span></label><input name="endTime" id="mission-end" type="time" required value="16:00"></div></div>
       <p class="small muted" id="mission-workload-note">⏱️ <b>8h por dia:</b> começa 08:00, termina 16:00. O funcionário vê a carga horária e o valor que ele recebe.</p>
       <label>Valor total que sua empresa paga (R$) <span class="pill red">você define</span></label>
-      <input name="amount" id="mission-amount" type="number" min="10" step="0.01" required placeholder="Ex.: 150" oninput="A.missionPreview()">
+      <input name="amount" id="mission-amount" type="number" min="0" step="0.01" required placeholder="Digite o valor" oninput="A.missionPreview()">
       <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe. Existe um <b>valor mínimo por carga horária</b> — abaixo dele não publica.</div>
       <label>Local — rua</label><input name="street" required value="${esc(addr.street||'')}" placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="number" value="${esc(addr.number||'')}"></div>
@@ -6237,8 +6237,8 @@ function viewManagerMissions(){
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
       <label>Piso mínimo do trabalhador (R$ por hora que ele recebe)</label>
-      <input name="minWorkerHourly" type="number" min="0" max="1000" step="0.25" required value="${esc(data.minWorkerHourly!=null?data.minWorkerHourly:15.75)}">
-      <p class="small muted">Padrão <b>R$ 15,75/h</b> = piso do mercado de missões (R$ 94,50/6h · R$ 126/8h · R$ 157,50/10h · R$ 189/12h que o trabalhador recebe), bem acima da hora do salário mínimo 2026 (R$ 1.621 ÷ 220 = <b>R$ 7,37/h</b>). Empresa que lançar abaixo: campo fica <b style="color:#dc2626">vermelho</b> e <b>não publica nem paga</b> até corrigir. O valor mínimo que a empresa paga já considera sua comissão escondida.</p>
+      <input name="minWorkerHourly" type="number" min="0" max="1000" step="0.25" required value="${esc(data.minWorkerHourly!=null?data.minWorkerHourly:7.37)}">
+      <p class="small muted">Padrão <b>R$ 7,37/h</b> = só legislação, hora do salário mínimo 2026 (R$ 1.621 ÷ 220). Trabalhador recebe no mínimo R$ 44,22/6h · R$ 58,96/8h · R$ 73,70/10h · R$ 88,44/12h; empresa paga no mínimo R$ 50,25 · R$ 67,00 · R$ 83,75 · R$ 100,50. Empresa que lançar abaixo: campo fica <b style="color:#dc2626">vermelho</b> e <b>não publica nem paga</b> até corrigir. O valor mínimo que a empresa paga já considera sua comissão escondida.</p>
       <button class="btn btn-green" type="submit">Salvar comissão e piso</button>
     </form></div>
   <div class="card"><div class="kv"><span>Missões</span><b>${t.missions||0}</b></div>
