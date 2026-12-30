@@ -2544,7 +2544,7 @@ function seedData() {
       // publicam taxa; GetNinjas cobra moedas sem comissao), editavel na
       // Gestora (aba Missoes). Ex.: R$100 -> trabalhador R$85, CuidaGo
       // R$15 antes da taxa do Asaas. Snapshot travado na missao.
-      missions: { commissionPct: 15 },
+      missions: { commissionPct: 12, commission12V1: true },
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
@@ -2710,8 +2710,9 @@ function normalizeDb(parsed) {
   if (typeof out.settings.caregiverPct !== 'number' || !(out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)) out.settings.caregiverPct = 75;
   if (typeof out.settings.meiCeiling !== 'number' || !(out.settings.meiCeiling > 0)) out.settings.meiCeiling = 81000;
   out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
-  out.settings.missions = { commissionPct: 15, ...(out.settings.missions || {}) };
-  if (typeof out.settings.missions.commissionPct !== 'number' || !(out.settings.missions.commissionPct >= 0 && out.settings.missions.commissionPct <= 90)) out.settings.missions.commissionPct = 15;
+  out.settings.missions = { commissionPct: 12, ...(out.settings.missions || {}) };
+  if (!out.settings.missions.commission12V1) { out.settings.missions.commissionPct = 12; out.settings.missions.commission12V1 = true; }
+  if (typeof out.settings.missions.commissionPct !== 'number' || !(out.settings.missions.commissionPct >= 0 && out.settings.missions.commissionPct <= 90)) out.settings.missions.commissionPct = 12;
   if (!Array.isArray(out.missions)) out.missions = [];
   if (!Array.isArray(out.rentalItems)) out.rentalItems = [];
   if (!Array.isArray(out.rentalOrders)) out.rentalOrders = [];
@@ -6587,9 +6588,9 @@ function refundRentalAsCredit(order, note) {
 // ---------------------------------------------------------------------------
 const MISSION_PROFESSIONS = {
   empacotador: '📦 Empacotador(a)', caixa: '🧾 Caixa', repositor: '🛒 Repositor(a)',
-  faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', outra: '🧺 Outra função',
+  faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', cuidador: '💙 Cuidador(a) de idosos', outra: '🧺 Outra função',
 };
-const COMPANY_TYPES = { supermercado: '🛒 Supermercado / mercado', padaria: '🥖 Padaria', outra: '🏢 Outra empresa' };
+const COMPANY_TYPES = { supermercado: '🛒 Supermercado / mercado', padaria: '🥖 Padaria', casa_repouso: '🏡 Casa de repouso / ILPI', clinica: '🏥 Clínica / hospital', farmacia: '💊 Farmácia', restaurante: '🍽️ Restaurante / lanchonete', varejo: '🏪 Loja / varejo', outra: '🏢 Outra empresa' };
 const MISSION_STATUS_LABEL = {
   awaiting_payment: '💳 Aguardando pagamento da empresa', expired_unpaid: '⌛ Não paga (expirou)',
   open: '🟢 Aberta — paga, aguardando trabalhador', accepted: '✅ Aceita por um trabalhador',
@@ -6598,7 +6599,7 @@ const MISSION_STATUS_LABEL = {
 };
 function missionsConfig() {
   const c = (db.settings && db.settings.missions) || {};
-  const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 15;
+  const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 12;
   return { commissionPct: pct };
 }
 function missionEndsAtMs(m) {
@@ -6704,8 +6705,9 @@ function markMissionPaid(mission, via) {
     missionNotify(mission, [mission.companyId],
       '✅ Pagamento confirmado! Sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + ') já está visível para os trabalhadores. Você será avisado quando alguém aceitar.',
       '🛒 Missão paga e aberta');
-    const workerIds = db.users.filter(x => x.role === 'worker' && !x.deletedAt && !x.disabledAt
-      && x.approvalStatus === 'approved').map(x => x.id);
+    const workerIds = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
+      && ((x.role === 'worker' && (x.workerProfession === mission.profession || x.workerProfession === 'outra'))
+        || (mission.profession === 'cuidador' && x.role === 'caregiver' && x.professionalType !== 'cleaner'))).map(x => x.id);
     missionNotify(mission, workerIds,
       '🧺 MISSÃO PAGA nova: ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' em ' + ((company && (company.companyName || company.name)) || 'empresa')
       + ' · ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime
@@ -7126,7 +7128,7 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'caregiver' && !sex) return sendErr(res, 400, professionalType === 'cleaner' ? 'Informe se você é mulher ou homem.' : 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
     if (role === 'company' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da empresa e tente de novo.');
-    if (role === 'company' && !COMPANY_TYPES[companyType]) return sendErr(res, 400, 'Informe o tipo da empresa: supermercado, padaria ou outra.');
+    if (role === 'company' && !COMPANY_TYPES[companyType]) return sendErr(res, 400, 'Informe o tipo da empresa: supermercado, padaria, casa de repouso ou outra.');
     if (role === 'worker' && !MISSION_PROFESSIONS[workerProfession]) return sendErr(res, 400, 'Informe sua profissão: empacotador, caixa, repositor, faxina, estoquista ou outra.');
     // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
     const selfieCheck = ['pharmacy', 'company'].includes(role)
@@ -7284,8 +7286,9 @@ async function handleApi(req, res, pathname, body) {
     const q = new URL(req.url, 'http://localhost').searchParams;
     const stateRec = googleStates.get(String(q.get('state') || ''));
     googleStates.delete(String(q.get('state') || ''));
+    if (q.get('error')) return redirectTo(res, '/?google_erro=' + encodeURIComponent(q.get('error')));
     if (!googleLoginEnabled() || !stateRec || stateRec.expiresAt < Date.now() || !q.get('code')) {
-      return redirectTo(res, '/?google_erro=falhou');
+      return redirectTo(res, '/?google_erro=sessao_expirada');
     }
     try {
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -7295,17 +7298,17 @@ async function handleApi(req, res, pathname, body) {
           grant_type: 'authorization_code' }).toString(),
       });
       const tokenData = await tokenRes.json().catch(() => ({}));
-      if (!tokenRes.ok || !tokenData.access_token) return redirectTo(res, '/?google_erro=falhou');
+      if (!tokenRes.ok || !tokenData.access_token) { console.error('google token erro', tokenRes.status, tokenData.error || ''); return redirectTo(res, '/?google_erro=token'); }
       const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
         headers: { Authorization: 'Bearer ' + tokenData.access_token },
       });
       const info = await infoRes.json().catch(() => ({}));
       const gEmail = String(info.email || '').trim().toLowerCase();
-      if (!infoRes.ok || !gEmail || info.email_verified === false) return redirectTo(res, '/?google_erro=falhou');
+      if (!infoRes.ok || !gEmail || info.email_verified === false) return redirectTo(res, '/?google_erro=email_nao_verificado');
       for (const [k, v] of googleExchangeCodes) if (v.expiresAt < Date.now()) googleExchangeCodes.delete(k);
       const exchangeCode = crypto.randomBytes(24).toString('hex');
       const existing = findUserByEmail(gEmail);
-      if (existing && existing.role !== 'manager' && !existing.disabledAt) {
+      if (existing && !existing.disabledAt) {
         // Conta já existe: liga o Google a ela pelo e-mail e entra direto.
         existing.googleSub = String(info.sub || existing.googleSub || '');
         existing.emailVerifiedAt = existing.emailVerifiedAt || Date.now();
@@ -7316,7 +7319,7 @@ async function handleApi(req, res, pathname, body) {
         googleExchangeCodes.set(exchangeCode, { kind: 'login', token, userId: existing.id, expiresAt: Date.now() + 3 * 60 * 1000 });
         return redirectTo(res, '/?google_code=' + exchangeCode);
       }
-      if (existing) return redirectTo(res, '/?google_erro=falhou');
+      if (existing) return redirectTo(res, '/?google_erro=conta_desativada');
       // Ainda não tem conta: completa o cadastro do papel dela com os
       // documentos obrigatórios, nome/e-mail do Google já preenchidos.
       googleExchangeCodes.set(exchangeCode, { kind: 'signup', email: gEmail,
@@ -8165,7 +8168,7 @@ async function handleApi(req, res, pathname, body) {
     }
     if (s.missions && typeof s.missions === 'object' && typeof s.missions.commissionPct === 'number') {
       if (!(s.missions.commissionPct >= 0 && s.missions.commissionPct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
-      db.settings.missions = { commissionPct: s.missions.commissionPct };
+      db.settings.missions = { commissionPct: s.missions.commissionPct, commission12V1: true };
     }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
@@ -11245,7 +11248,7 @@ async function handleApi(req, res, pathname, body) {
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Sua empresa ainda aguarda aprovação da Gestora para lançar missões. Assim que aprovar, você lança e paga aqui mesmo.');
     const b = body || {};
     const profession = String(b.profession || '');
-    if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista ou outra.');
+    if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista, cuidador ou outra.');
     const date = String(b.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T12:00:00-03:00'))) return sendErr(res, 400, 'Informe o dia da missão.');
     const todaySp = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
@@ -11299,7 +11302,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { mission: missionView(mission, u) });
   }
   if (method === 'GET' && pathname === '/api/missions') {
-    const u = needRole(['company', 'worker', 'manager']); if (!u) return;
+    const u = needRole(['company', 'worker', 'caregiver', 'manager']); if (!u) return;
     let changed = expireMissions();
     if (await expireOpenMissions()) changed = true;
     const all = db.missions || [];
@@ -11313,7 +11316,8 @@ async function handleApi(req, res, pathname, body) {
     if (u.role === 'manager') list = all;
     else if (u.role === 'company') list = all.filter(m => m.companyId === u.id);
     else list = all.filter(m => m.workerId === u.id
-      || (m.status === 'open' && m.payment && m.payment.status === 'paid')); // não paga = invisível
+      || (m.status === 'open' && m.payment && m.payment.status === 'paid'
+        && (u.role !== 'caregiver' || m.profession === 'cuidador'))); // não paga = invisível; cuidador família separado, só missão cuidador
     return sendJson(res, 200, {
       missions: list.map(m => missionView(m, u)).sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime) || b.createdAt - a.createdAt),
       commissionPct: missionsConfig().commissionPct,
@@ -11370,7 +11374,7 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { mission: missionView(mission, u) });
     }
     if (action === 'accept') {
-      if (u.role !== 'worker') return sendErr(res, 403, 'Só trabalhador cadastrado aceita missão.');
+      if (!(u.role === 'worker' || (u.role === 'caregiver' && mission.profession === 'cuidador' && u.professionalType !== 'cleaner'))) return sendErr(res, 403, 'Só trabalhador cadastrado aceita missão (missão de cuidador: cuidador cadastrado).');
       if (u.approvalStatus !== 'approved' || u.disabledAt) return sendErr(res, 403, 'Seu cadastro de trabalhador não está liberado para aceitar missões. Fale com a Prepara Téc.');
       if (needsFacePhoto(u)) return sendErr(res, 403, 'Coloque a foto do seu rosto ao vivo na aba Conta para aceitar missões.');
       // Aceite único e atômico: a checagem e a gravação são síncronas,
@@ -11402,7 +11406,7 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { mission: missionView(mission, u), message: '✅ Missão aceita! Compareça ' + mission.date.split('-').reverse().join('/') + ' às ' + mission.startTime + ' em ' + managerAddrText(mission.address) + '. Você recebe ' + 'R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + ' ao concluir.' });
     }
     if (action === 'worker-done') {
-      if (u.role !== 'worker' || mission.workerId !== u.id) return sendErr(res, 403, 'Só o trabalhador que aceitou marca a missão como concluída.');
+      if (!['worker','caregiver'].includes(u.role) || mission.workerId !== u.id) return sendErr(res, 403, 'Só o profissional que aceitou marca a missão como concluída.');
       if (mission.status !== 'accepted') return sendErr(res, 409, 'Esta missão não está em andamento para concluir.');
       mission.status = 'awaiting_confirmation';
       mission.workerDoneAt = Date.now();
@@ -11456,6 +11460,31 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { mission: missionView(mission, u), message: 'Missão cancelada.' + (refundNote ? ' ' + refundNote : '') });
     }
   }
+  if (method === 'GET' && pathname === '/api/missions/professionals') {
+    const u = needRole(['company']); if (!u) return;
+    const q = new URL(req.url, 'http://localhost').searchParams;
+    const prof = String(q.get('profession') || ''), city = String(q.get('city') || '').trim().toLowerCase();
+    const list = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
+      && ((x.role === 'worker') || (x.role === 'caregiver' && x.professionalType !== 'cleaner')))
+      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'caregiver' ? 'cuidador' : (x.workerProfession || 'outra'),
+        professionLabel: x.role === 'caregiver' ? MISSION_PROFESSIONS.cuidador : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
+        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'cuidador cadastrado' : 'trabalhador de missões' }))
+      .filter(x => (!prof || x.profession === prof) && (!city || String(x.city).toLowerCase().includes(city)));
+    return sendJson(res, 200, { professionals: list, professions: MISSION_PROFESSIONS });
+  }
+  const mInvite = pathname.match(/^\/api\/missions\/([^/]+)\/invite$/);
+  if (method === 'POST' && mInvite) {
+    const u = needRole(['company']); if (!u) return;
+    const mission = (db.missions || []).find(m => m.id === mInvite[1] && m.companyId === u.id);
+    if (!mission) return sendErr(res, 404, 'Missão não encontrada.');
+    if (mission.status !== 'open') return sendErr(res, 409, 'Só missão paga e aberta pode chamar profissional. Lance e pague primeiro.');
+    const pro = findUserById(String((body || {}).professionalId || ''));
+    if (!pro || pro.disabledAt || pro.approvalStatus !== 'approved') return sendErr(res, 404, 'Profissional não encontrado ou não aprovado.');
+    mission.invitedIds = [...new Set([...(mission.invitedIds || []), pro.id])];
+    missionNotify(mission, [pro.id], '📣 ' + (u.companyName || u.name) + ' chamou você para uma missão paga de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' em ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + '. Você recebe R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + '. Abra o CuidaGo e aceite — é um profissional só.', '📣 Empresa chamou você para missão');
+    await saveDb();
+    return sendJson(res, 200, { ok: true, message: '📣 Chamada enviada para ' + pro.name + '. Ele aceita pelo app; quem aceitar primeiro fica com a missão.' });
+  }
   if (method === 'GET' && pathname === '/api/manager/missions') {
     const u = needRole(['manager']); if (!u) return;
     expireMissions();
@@ -11486,7 +11515,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needRole(['manager']); if (!u) return;
     const pct = Number(body && body.commissionPct);
     if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
-    db.settings.missions = { commissionPct: pct };
+    db.settings.missions = { commissionPct: pct, commission12V1: true };
     await saveDb();
     return sendJson(res, 200, { commissionPct: pct, message: '✅ Comissão das Missões Empresas agora é ' + pct + '% para as PRÓXIMAS missões. Missão já lançada mantém a taxa travada dela.' });
   }

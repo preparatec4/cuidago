@@ -382,7 +382,7 @@ function setTabbar(){
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
-    ? [['home','Início','⌂'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    ? [['home','Início','⌂'],['missions','Missões','🛒'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
     ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
@@ -419,7 +419,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if (tab==='missions' && A.user && A.user.role==='manager') A.refreshManagerMissions();
-  if (A.user && ['company','worker'].includes(A.user.role) && ['home','new','wallet'].includes(tab)) reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
+  if (A.user && ['company','worker','caregiver'].includes(A.user.role) && ['home','new','wallet','professionals','missions'].includes(tab)) { if(tab==='professionals') A.loadProfessionals(); reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{}); }
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
@@ -915,7 +915,7 @@ function viewRole(){
     ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
     ${card('rental','🛏️','Locações — camas e utensílios','Alugue cama hospitalar, cadeira de rodas e utensílios. Você põe seu preço; a família paga antes.') }
-    ${card('company','🛒','Mercados / Empresas','Supermercado, padaria ou outra empresa: lance missão 5x2 (empacotador, caixa, repositor…), pague antes e o trabalhador aceita pelo celular.') }
+    ${card('company','🛒','Mercados / Empresas','Supermercado, padaria, casa de repouso ou outra empresa: lance missão (empacotador, caixa, cuidador…), veja profissionais cadastrados, pague antes e chame pelo celular.') }
     ${card('worker','🧺','Sou trabalhador(a)','Aceite missões já pagas de supermercados e padarias: empacotador, caixa, repositor, faxina, estoquista.') }
   </div>${visitCounterHtml()}`;
 }
@@ -1007,9 +1007,11 @@ async function handleGoogleReturn(){
     if (!gErr && !gCode && !gSignup) return false;
     history.replaceState(null,'',location.pathname);
     if (gErr) {
-      A.err = gErr==='nao_configurado'
-        ? 'O "Entrar com Google" ainda está sendo ligado pela Prepara Téc. Por enquanto, entre com e-mail e senha — se esquecer a senha, toque em "Esqueci minha senha" e receba o código automático.'
-        : 'Não consegui entrar pelo Google agora. Tente de novo ou entre com e-mail e senha.';
+      A.err = gErr==='nao_configurado' ? 'O "Entrar com Google" ainda está sendo ligado pela Prepara Téc. Entre com e-mail e senha por enquanto.'
+        : gErr==='access_denied' ? 'Você cancelou a escolha da conta Google. Toque em Entrar com Google e escolha sua conta para continuar.'
+        : gErr==='sessao_expirada' ? 'O acesso pelo Google demorou e venceu. Toque em Entrar com Google de novo.'
+        : gErr==='conta_desativada' ? 'Esta conta Google está ligada a um cadastro desativado no CuidaGo. Fale com a Prepara Téc.'
+        : 'Não consegui entrar pelo Google agora ('+gErr+'). Tente de novo ou entre com e-mail e senha.';
       render(); return true;
     }
     const data = await api('POST','/auth/google/exchange',{code:gCode||gSignup});
@@ -1209,8 +1211,7 @@ function viewAuth(){
       <label>Nome da empresa</label><input name="companyName" required placeholder="Ex.: Supermercado Bom Preço">
       <label>Tipo da empresa</label><select name="companyType" required>
         <option value="supermercado">🛒 Supermercado / mercado</option>
-        <option value="padaria">🥖 Padaria</option>
-        <option value="outra">🏢 Outra empresa</option></select>
+        <option value="padaria">🥖 Padaria</option><option value="casa_repouso">🏡 Casa de repouso / ILPI</option><option value="clinica">🏥 Clínica / hospital</option><option value="farmacia">💊 Farmácia</option><option value="restaurante">🍽️ Restaurante / lanchonete</option><option value="varejo">🏪 Loja / varejo</option><option value="outra">🏢 Outra empresa</option></select>
       <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
       <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
       <label>Rua da empresa</label><input name="coStreet" required placeholder="Rua">
@@ -1219,7 +1220,7 @@ function viewAuth(){
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
-      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 15%) e repassa o resto ao trabalhador na conclusão. Ex.: missão de R$ 100,00 → trabalhador R$ 85,00, CuidaGo R$ 15,00.</p>`
+      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 12%) e repassa o resto ao trabalhador na conclusão. Ex.: missão de R$ 100,00 → trabalhador R$ 88,00, CuidaGo R$ 12,00.</p>`
       : role==='worker' ? `
       <label>Sua profissão <span class="pill red">obrigatório</span></label><select name="workerProfession" required>
         <option value="">Selecione…</option>
@@ -1227,8 +1228,7 @@ function viewAuth(){
         <option value="caixa">🧾 Caixa</option>
         <option value="repositor">🛒 Repositor(a)</option>
         <option value="faxina">🧹 Faxina / limpeza</option>
-        <option value="estoquista">🏷️ Estoquista</option>
-        <option value="outra">🧺 Outra função</option></select>
+        <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
       <label>Cidade onde você trabalha</label><input name="city" placeholder="Ex.: Contagem" list="cuidago-cidades">
       <label>Foto/PDF do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*,application/pdf,.pdf" required>
@@ -1253,7 +1253,7 @@ function termsSummary(role){
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
   if(role==='rental') return base+'Sei que cadastro quanto quero receber por mês e o app embute a taxa no preço da família, sem descontar do meu valor. A família paga antes (Pix imediato na entrega confirmada; cartão em até 2 dias úteis) e só depois recebo o pedido e o contato. Entrega, montagem, higiene, manutenção e retirada são minha responsabilidade, e meu cadastro passa pela aprovação da Gestora.';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
-  if(role==='company') return base+'Sei que lanço a missão com o valor que minha empresa define e pago antes (Pix ou cartão); o trabalhador só vê/aceita depois do pagamento confirmado. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 15%, travada na missão) e repassa o resto ao trabalhador na conclusão. Se minha empresa usar a mesma pessoa de forma contínua e direta, a responsabilidade trabalhista dessa contratação é da empresa.';
+  if(role==='company') return base+'Sei que lanço a missão com o valor que minha empresa define e pago antes (Pix ou cartão); o trabalhador só vê/aceita depois do pagamento confirmado. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 12%, travada na missão) e repassa o resto ao trabalhador na conclusão. Se minha empresa usar a mesma pessoa de forma contínua e direta, a responsabilidade trabalhista dessa contratação é da empresa.';
   if(role==='worker') return base+'Sei que só vejo missão já paga pela empresa, aceito ou recuso livremente pelo celular e recebo o valor mostrado na missão na carteira ao concluir (Pix imediato; cartão em até 2 dias úteis). Sou profissional autônomo, sem vínculo com a Prepara Téc.';
   if(role==='cleaner') return base+'Sei que Pix cai imediato no fim da faxina e cartão cai em até 2 dias úteis. Respondo pela faxina que eu prestar. Transporte até o local é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
@@ -4661,6 +4661,7 @@ function certBannerHtml(){
   return `<div class="cert-banner ok">✅ Documentos enviados — você já pode ficar online e receber pedidos. A Gestora confere os documentos depois, sem travar seu cadastro.</div>` + backgroundWarning;
 }
 function viewCaregiver(){
+  if (A.tab==='missions') return viewWorker();
   if (A.tab==='tutorial') return viewTutorialCuidador();
   if (A.tab==='delivery') return viewDeliveryCaregiver();
   if (A.tab==='stores') return viewStores();
@@ -5837,7 +5838,7 @@ A.sendChat = async function(ev){
 /* ---------- Missões Empresas 5x2 (Bruno 2026-12-30) ----------
    Fluxo igual aos apps de missão: empresa lança e paga antes na
    plataforma, trabalhador aceita pelo celular, plataforma repassa na
-   conclusão confirmada. Comissão padrão 15% (editável na Gestora),
+   conclusão confirmada. Comissão padrão 12% (editável na Gestora),
    travada na missão no lançamento. */
 async function reloadMissions(){
   A.missionsData = await api('GET','/missions');
@@ -5943,7 +5944,7 @@ function missionCommissionPct(){
   const fromData = A.missionsData && A.missionsData.commissionPct;
   const fromSettings = A.settings && A.settings.missions && A.settings.missions.commissionPct;
   const pct = fromData!=null ? fromData : fromSettings;
-  return pct!=null ? Number(pct) : 15;
+  return pct!=null ? Number(pct) : 12;
 }
 function viewCompanyNew(){
   const pct = missionCommissionPct();
@@ -5951,15 +5952,14 @@ function viewCompanyNew(){
   const today = new Date(Date.now()-3*3600000).toISOString().slice(0,10);
   return `<h1>＋ Lançar missão 5x2</h1>${banner()}
   <div class="card">
-    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Comissão do CuidaGo: <b>${pct}%</b> do valor (travada nesta missão). Ex.: R$ 100,00 → trabalhador R$ 85,00 e CuidaGo R$ 15,00 com 15%.</p>
+    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Comissão do CuidaGo: <b>${pct}%</b> do valor (travada nesta missão). Ex.: R$ 100,00 → trabalhador R$ 88,00 e CuidaGo R$ 12,00 com 12%.</p>
     <form onsubmit="return A.submitMission(event)">
       <label>Função</label><select name="profession" required>
         <option value="empacotador">📦 Empacotador(a)</option>
         <option value="caixa">🧾 Caixa</option>
         <option value="repositor">🛒 Repositor(a)</option>
         <option value="faxina">🧹 Faxina / limpeza</option>
-        <option value="estoquista">🏷️ Estoquista</option>
-        <option value="outra">🧺 Outra função</option></select>
+        <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
       <label>Título (opcional)</label><input name="title" maxlength="140" placeholder="Ex.: Empacotador sábado de manhã">
       <label>Dia da missão</label><input name="date" type="date" required min="${today}" value="${today}">
       <div class="row"><div><label>Início</label><input name="startTime" type="time" required value="08:00"></div>
@@ -6013,11 +6013,42 @@ A.submitMission = async function(ev){
   } catch(e){ A.err=e.message; if (btn) { btn.disabled=false; btn.textContent='Lançar missão e pagar'; } render(true); }
   return false;
 };
+A.loadProfessionals = async function(){
+  const prof=(document.getElementById('pro-prof')||{}).value||A.proProf||'';
+  const city=(document.getElementById('pro-city')||{}).value||A.proCity||'';
+  A.proProf=prof; A.proCity=city;
+  try{ A.professionalsData=await api('GET','/missions/professionals?profession='+encodeURIComponent(prof)+'&city='+encodeURIComponent(city)); }catch(e){ A.err=e.message; }
+  if(A.tab==='professionals'&&!isEditing()) render();
+};
+A.inviteProfessional = async function(proId){
+  const sel=document.getElementById('invite-mission-'+proId); const missionId=sel?sel.value:'';
+  if(!missionId){ A.err='Lance e pague uma missão aberta primeiro, depois chame o profissional para ela.'; render(); return; }
+  try{ const r=await api('POST','/missions/'+missionId+'/invite',{professionalId:proId}); A.msg=r.message; }catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+function viewProfessionals(){
+  const data=A.professionalsData; const missions=((A.missionsData||{}).missions||[]).filter(m=>m.status==='open');
+  let h=`<h1>👥 Profissionais cadastrados</h1>${banner()}<p class="small muted">Veja por profissão e cidade e chame para uma missão sua já paga e aberta. Casa de repouso: filtre <b>Cuidador(a)</b> para ver os cuidadores cadastrados. Sem telefone/e-mail aqui — a chamada vai pelo app.</p>
+  <div class="card"><label>Profissão</label><select id="pro-prof"><option value="">Todas</option>${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina'],['estoquista','🏷️ Estoquista'],['cuidador','💙 Cuidador(a) de idosos'],['outra','🧺 Outra']].map(([v,l])=>`<option value="${v}" ${A.proProf===v?'selected':''}>${l}</option>`).join('')}</select>
+  <label>Cidade</label><input id="pro-city" value="${esc(A.proCity||'')}" placeholder="Ex.: Contagem" list="cuidago-cidades">
+  <button class="btn btn-blue" onclick="A.loadProfessionals()">Buscar profissionais</button></div>`;
+  if(!data) return h+`<div class="empty">Carregando profissionais…</div>`;
+  const list=data.professionals||[];
+  h+=`<h2>${list.length} profissional(is)</h2>`;
+  h+=list.length?list.map(p=>`<div class="card"><div class="kv"><span><b>${esc(p.name)}</b></span><span class="pill ${p.online?'green':'grey'}">${p.online?'online':'offline'}</span></div>
+  <p class="small">${esc(p.professionLabel)} · ${esc(p.city||'cidade não informada')} · ${esc(p.kind)}</p>
+  ${missions.length?`<label>Chamar para qual missão paga?</label><select id="invite-mission-${p.id}">${missions.map(m=>`<option value="${m.id}">${esc(m.professionLabel)} · ${missionDateLabel(m)} · trabalhador recebe ${BRL(m.workerAmount)}</option>`).join('')}</select>
+  <button class="btn btn-green" onclick="A.inviteProfessional('${p.id}')">📣 Chamar este profissional</button>`
+  :`<p class="small muted">Para chamar: lance uma missão e pague antes. Com ela aberta, o botão de chamar aparece aqui.</p><button class="btn btn-blue btn-sm" onclick="A.goTab('new')">＋ Lançar missão</button>`}</div>`).join('')
+  :`<div class="empty">Nenhum profissional aprovado neste filtro ainda.</div>`;
+  return h;
+}
 function viewCompany(){
+  if (A.tab==='professionals') return viewProfessionals();
   if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='account') return viewAccountGeneric('Empresa', `
     <div class="kv"><span>Empresa</span><b>${esc(A.user.companyName||'—')}</b></div>
-    <div class="kv"><span>Tipo</span><b>${esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',outra:'🏢 Outra empresa'})[A.user.companyType]||'—')}</b></div>
+    <div class="kv"><span>Tipo</span><b>${esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante',varejo:'🏪 Loja / varejo',outra:'🏢 Outra empresa'})[A.user.companyType]||'—')}</b></div>
     <div class="kv"><span>CNPJ</span><b>${esc(A.user.cnpj||'—')}</b></div>
     <div class="kv"><span>Cadastro</span><b>${A.user.approvalStatus==='approved'?'✅ aprovado':'⏳ aguardando aprovação da Gestora'}</b></div>`);
   if (A.tab==='new') {
@@ -6039,7 +6070,7 @@ function viewWorker(){
   if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='wallet') return viewWalletGeneric('Trabalhador(a)');
   if (A.tab==='account') return viewAccountGeneric('Trabalhador(a)', `
-    <div class="kv"><span>Profissão</span><b>${esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',outra:'🧺 Outra função'})[A.user.workerProfession]||'—')}</b></div>
+    <div class="kv"><span>Profissão</span><b>${esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',cuidador:'💙 Cuidador(a)',outra:'🧺 Outra função'})[A.user.workerProfession]||'—')}</b></div>
     <div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div>`);
   const data = A.missionsData;
   let h = `<h1>🧺 Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}
@@ -6103,8 +6134,8 @@ function mgrMissionPersonHtml(u){
   return `<div class="card">
     <div class="kv"><span><b>${esc(isCompany?(u.companyName||u.name):u.name)}</b> <span class="small muted">${esc(u.email||'')}</span></span><span class="pill ${u.disabledAt||u.approvalStatus==='rejected'?'red':u.approvalStatus==='approved'?'green':'amber'}">${status}</span></div>
     <p class="small muted" style="margin:4px 0">${isCompany
-      ? esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
-      : esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',outra:'🧺 Outra função'})[u.workerProfession]||'') + (u.city?' · '+esc(u.city):'')}
+      ? esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante',varejo:'🏪 Loja / varejo',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
+      : esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',cuidador:'💙 Cuidador(a)',outra:'🧺 Outra função'})[u.workerProfession]||'') + (u.city?' · '+esc(u.city):'')}
       · ${u.missionsCount||0} missão(ões) · cadastro ${dt(u.createdAt)}</p>
     <div class="row"><div><label>Nome</label><input id="mp-${u.id}-name" value="${esc(u.name||'')}"></div>
     <div><label>Telefone</label><input id="mp-${u.id}-phone" value="${esc(u.phone||'')}"></div></div>
@@ -6112,12 +6143,12 @@ function mgrMissionPersonHtml(u){
     ${isCompany?`<div class="row"><div><label>Nome da empresa</label><input id="mp-${u.id}-companyName" value="${esc(u.companyName||'')}"></div>
     <div><label>Tipo</label><select id="mp-${u.id}-companyType">
       <option value="supermercado" ${u.companyType==='supermercado'?'selected':''}>🛒 Supermercado / mercado</option>
-      <option value="padaria" ${u.companyType==='padaria'?'selected':''}>🥖 Padaria</option>
+      <option value="padaria" ${u.companyType==='padaria'?'selected':''}>🥖 Padaria</option><option value="casa_repouso" ${u.companyType==='casa_repouso'?'selected':''}>🏡 Casa de repouso / ILPI</option><option value="clinica" ${u.companyType==='clinica'?'selected':''}>🏥 Clínica / hospital</option><option value="outra" ${u.companyType==='outra'?'selected':''}>🏢 Outra empresa</option>
       <option value="outra" ${u.companyType==='outra'?'selected':''}>🏢 Outra empresa</option></select></div></div>
     <div class="row"><div><label>CNPJ</label><input id="mp-${u.id}-cnpj" value="${esc(u.cnpj||'')}"></div>
     <div><label>Responsável</label><input id="mp-${u.id}-responsible" value="${esc(u.responsible||'')}"></div></div>`
     :`<div class="row"><div><label>Profissão</label><select id="mp-${u.id}-workerProfession">
-      ${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['outra','🧺 Outra função']].map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
+      ${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['cuidador','💙 Cuidador(a)'],['outra','🧺 Outra função']].map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
       </select></div>
     <div><label>Cidade</label><input id="mp-${u.id}-city" value="${esc(u.city||'')}"></div></div>`}
     <div class="row" style="gap:8px;margin-top:8px">
@@ -6135,7 +6166,7 @@ function viewManagerMissions(){
   if (!data) return h + `<div class="empty">Carregando missões, empresas e trabalhadores…</div><button class="btn btn-blue" onclick="A.refreshManagerMissions(true)">Atualizar agora</button>`;
   const t = data.totals || {};
   h += `<div class="card"><h3 style="margin-top:0">💰 Comissão do CuidaGo</h3>
-    <p class="small">Padrão <b>15%</b> — abaixo dos 20% iniciais da Workana para competir (Mission/Anthor não publicam taxa; GetNinjas cobra moedas sem comissão). Ex.: empresa paga R$ 100,00 → trabalhador <b>R$ 85,00</b>, CuidaGo <b>R$ 15,00</b> antes da taxa do Asaas. Mudar aqui vale só para as <b>próximas</b> missões: missão já lançada mantém a taxa travada dela.</p>
+    <p class="small">Padrão <b>12%</b> — abaixo dos 20% iniciais da Workana para competir (Mission/Anthor não publicam taxa; GetNinjas cobra moedas sem comissão). Ex.: empresa paga R$ 100,00 → trabalhador <b>R$ 88,00</b>, CuidaGo <b>R$ 12,00</b> antes da taxa do Asaas. Mudar aqui vale só para as <b>próximas</b> missões: missão já lançada mantém a taxa travada dela.</p>
     <form onsubmit="return A.saveMissionCommission(event)">
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
