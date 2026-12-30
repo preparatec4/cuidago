@@ -16,7 +16,8 @@ const A = {
   wallet: null,
   prime: null,
   certInfo: null,
-  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null, mega: null, distribui: null },
+  manager: { people: [], finances: null, ads: [], alerts: [], broadcastCounts: {}, messagePeople: [], orders: [], allOrders: null, monitoring: null, dashboard: null, notifications: [], leads: [], leadCounts: {}, passwordPendencies: null, buscador: null, rentals: null, mega: null, distribui: null, missions: null },
+  missionsData: null, missionMethod: 'pix', mgrMissionFilter: 'all',
   buscadorFilter: 'all', buscadorEditSubId: '', buscadorEditPkgId: '', buscadorSearch: '',
   megaSearch: '', megaTimeFilter: 'all', megaStatusFilter: 'all',
   mgrOrderCat: 'all', mgrOrderStatus: 'all', openManagerOrderId: '',
@@ -377,7 +378,7 @@ function setTabbar(){
   if (!A.user) { bar.classList.add('hidden'); bar.innerHTML=''; $('#btn-logout').classList.add('hidden'); $('#top-role').classList.add('hidden'); return; }
   $('#btn-logout').classList.remove('hidden');
   const roleEl = $('#top-role'); roleEl.classList.remove('hidden');
-  roleEl.textContent = isCleanerUser(A.user) ? 'Faxineiro(a)' : ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',rental:'Locador',manager:'Gestora'})[A.user.role] || 'Gestora';
+  roleEl.textContent = isCleanerUser(A.user) ? 'Faxineiro(a)' : ({family:'Família',caregiver:'Cuidador(a)',courier:'Motoqueiro',driver:'Motorista',pharmacy:'Farmácia',rental:'Locador',company:'Empresa',worker:'Trabalhador',manager:'Gestora'})[A.user.role] || 'Gestora';
   const tabs = A.user.role === 'family'
     ? [['home','Início','⌂'],['order','Pedir','＋'],['orders','Meus pedidos','🧾'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'caregiver'
@@ -388,7 +389,11 @@ function setTabbar(){
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'rental'
     ? [['home','Pedidos','🛏️'],['items','Meus itens','🧰'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['distribui','Alertas Push','📣'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : A.user.role === 'company'
+    ? [['home','Minhas missões','🛒'],['new','Lançar missão','＋'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    : A.user.role === 'worker'
+    ? [['home','Missões','🧺'],['wallet','Carteira','💰'],['messages','Mensagens','✉'],['account','Conta','⚙']]
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['missions','Missões Empresas','🛒'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['distribui','Alertas Push','📣'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}${id==='rentals'&&A.managerRentalPending>0?`<span class="msg-badge blink">${A.managerRentalPending}</span>`:''}</button>`).join('');
@@ -413,6 +418,8 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='mega') A.refreshMega();
   if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
+  if (tab==='missions' && A.user && A.user.role==='manager') A.refreshManagerMissions();
+  if (A.user && ['company','worker'].includes(A.user.role) && ['home','new','wallet'].includes(tab)) reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
@@ -574,7 +581,7 @@ function clearDeliveryDraft(prefix){
    pela câmera ao vivo. Some sozinho quando a foto é colocada. */
 function userNeedsFacePhoto(u){
   // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
-  if (!u || u.role==='manager' || u.role==='pharmacy') return false;
+  if (!u || u.role==='manager' || u.role==='pharmacy' || u.role==='company') return false;
   // Servidor manda: foto antiga/sem prova ao vivo (pode ser desenho)
   // também precisa refazer, mesmo tendo alguma imagem no cadastro.
   if (typeof u.needsFacePhoto==='boolean') return u.needsFacePhoto;
@@ -625,6 +632,8 @@ function render(preserveScroll){
   else if (A.user.role === 'courier' || A.user.role === 'driver') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewCourier();
   else if (A.user.role === 'pharmacy') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewPharmacy();
   else if (A.user.role === 'rental') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewRentalOwner();
+  else if (A.user.role === 'company') app.innerHTML = installUi + unreadMessageAlertHtml() + viewCompany();
+  else if (A.user.role === 'worker') app.innerHTML = installUi + facePhotoAlertHtml() + unreadMessageAlertHtml() + viewWorker();
   else app.innerHTML = installUi + viewManager();
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
   finish();
@@ -896,7 +905,7 @@ function visitOriginLabel(k){
 function viewRole(){
   const card = (role, icon, title, desc) => `<button class="role-card" onclick="A.goRole('${role}')"><span class="role-icon" aria-hidden="true">${icon}</span><span class="role-title">${title}</span><span class="role-desc">${desc}</span></button>`;
   return `<div class="role-head"><div><h1>Bem-vindo(a) ao CuidaGo</h1>
-  <p class="muted">Cuidador de idosos e faxina quando você precisa. Escolha como você vai entrar:</p></div>
+  <p class="muted">Cuidador de idosos, faxina e missões para supermercados e padarias. Escolha como você vai entrar:</p></div>
   <button class="gear-btn" onclick="A.goRole('manager')" aria-label="Configurações" title="Configurações">⚙️</button></div>
   ${installButtonHtml()}
   <div class="role-grid">
@@ -906,6 +915,8 @@ function viewRole(){
     ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
     ${card('rental','🛏️','Locações — camas e utensílios','Alugue cama hospitalar, cadeira de rodas e utensílios. Você põe seu preço; a família paga antes.') }
+    ${card('company','🛒','Mercados / Empresas','Supermercado, padaria ou outra empresa: lance missão 5x2 (empacotador, caixa, repositor…), pague antes e o trabalhador aceita pelo celular.') }
+    ${card('worker','🧺','Sou trabalhador(a)','Aceite missões já pagas de supermercados e padarias: empacotador, caixa, repositor, faxina, estoquista.') }
   </div>${visitCounterHtml()}`;
 }
 
@@ -970,7 +981,7 @@ function googleButtonHtml(label){
   return `<button type="button" class="btn" style="background:#fff;color:#1f2937;border:2px solid #d1d5db;font-weight:700" onclick="A.googleLogin()"><span style="font-weight:900;color:#4285f4">G</span> ${esc(label||'Entrar com Google')}</button>`;
 }
 A.googleLogin = function(){
-  const role = ['family','caregiver','cleaner','transport','pharmacy','rental'].includes(A.authRole) ? A.authRole : 'family';
+  const role = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'].includes(A.authRole) ? A.authRole : 'family';
   location.href = '/api/auth/google/start?role=' + encodeURIComponent(role);
 };
 /* Cadastro pelo Google (Bruno 2026-12-23): a pessoa escolhe o tipo e cai
@@ -984,7 +995,7 @@ A.googleChooseRole = function(role){
   A.termsText=''; loadTerms(role).then(()=>render()); render();
 };
 function googleRoleChooserHtml(current){
-  const roles=[['family','👨‍👩‍👧 Cliente / família'],['caregiver','🧑‍⚕️ Cuidador(a)'],['cleaner','🧹 Faxineiro(a)'],['transport','🚗🛵 Motorista / motoqueiro'],['pharmacy','🏪 Loja / farmácia'],['rental','🛏️ Locador de cama hospitalar']];
+  const roles=[['family','👨‍👩‍👧 Cliente / família'],['caregiver','🧑‍⚕️ Cuidador(a)'],['cleaner','🧹 Faxineiro(a)'],['transport','🚗🛵 Motorista / motoqueiro'],['pharmacy','🏪 Loja / farmácia'],['rental','🛏️ Locador de cama hospitalar'],['company','🛒 Mercado / empresa'],['worker','🧺 Trabalhador de missões']];
   return `<div class="card"><h3 style="margin-top:0">Você vai entrar como quê?</h3>
     <p class="small muted">Escolha o tipo abaixo e complete as documentações dele. Não precisa criar senha: depois você entra sempre em "Já tem conta? Entre com o Google".</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${roles.map(([r,label])=>`<button type="button" class="btn ${r===current?'btn-blue':'btn-ghost'}" onclick="A.googleChooseRole('${r}')">${label}</button>`).join('')}</div></div>`;
@@ -1012,7 +1023,7 @@ async function handleGoogleReturn(){
 }
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
-  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',rental:'Locações — camas e utensílios',manager:'Gestora'})[role] || 'Gestora';
+  const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',rental:'Locações — camas e utensílios',company:'Mercados / Empresas — Missões 5x2',worker:'Trabalhador(a) — Missões 5x2',manager:'Gestora'})[role] || 'Gestora';
   let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}${visitCounterHtml()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
@@ -1089,7 +1100,9 @@ function viewAuth(){
       <label>Nome completo</label><input name="name" required placeholder="Seu nome completo" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.name)||(A.googleSignup&&A.googleSignup.name)||'')}">
       <label>E-mail${A.googleSignup?' (da sua conta Google)':''}</label><input name="email" type="email" required placeholder="voce@email.com" ${A.googleSignup?'readonly':''} value="${esc((A.googleSignup&&A.googleSignup.email)||'')}">
       <label>Telefone (WhatsApp)</label><input name="phone" type="tel" required placeholder="(31) 99999-9999" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.phone)||'')}">
-      <label>CPF</label><input name="cpf" required placeholder="000.000.000-00" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.cpf)||'')}">
+      ${role==='company'
+        ? `<label>CPF do responsável (opcional)</label><input name="cpf" placeholder="000.000.000-00" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.cpf)||'')}">`
+        : `<label>CPF</label><input name="cpf" required placeholder="000.000.000-00" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.cpf)||'')}">`}
       ${A.googleSignup ? '<div class="ok">🔑 <b>Sem senha:</b> seu acesso é pela conta Google confirmada acima. Não precisa criar senha nem pergunta de segurança.</div>' : `
       <label>Senha</label><input name="password" type="password" required minlength="6" placeholder="Mínimo 6 caracteres">
       <label>Pergunta de segurança <span class="pill red">obrigatório</span></label>
@@ -1106,6 +1119,8 @@ function viewAuth(){
       <p class="small muted">🔑 Se um dia esquecer a senha, você responde essa pergunta e cria a senha nova na hora, sozinho(a). A resposta fica guardada protegida, nunca aparece para ninguém.</p>`}
       ${role==='pharmacy'
         ? '<div class="card"><h3 style="margin-top:0">🏪 Loja não tira foto do rosto</h3><p class="small muted">A imagem da sua loja é o <b>logotipo</b> — coloque ele aqui embaixo, no campo do logotipo. Foto do rosto ao vivo é só para cliente, cuidador, faxineiro, motorista e motoqueiro.</p></div>'
+        : role==='company'
+        ? '<div class="card"><h3 style="margin-top:0">🛒 Empresa não tira foto do rosto</h3><p class="small muted">Quem se cadastra é a <b>empresa</b> (CNPJ). Foto do rosto ao vivo é só para pessoa física: cliente, cuidador, trabalhador, motorista e motoqueiro.</p></div>'
         : liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='cleaner' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
@@ -1190,6 +1205,35 @@ function viewAuth(){
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua loja/farmácia ainda passa pela aprovação da Gestora. Depois você cadastra produtos e preços.</p>`
+      : role==='company' ? `
+      <label>Nome da empresa</label><input name="companyName" required placeholder="Ex.: Supermercado Bom Preço">
+      <label>Tipo da empresa</label><select name="companyType" required>
+        <option value="supermercado">🛒 Supermercado / mercado</option>
+        <option value="padaria">🥖 Padaria</option>
+        <option value="outra">🏢 Outra empresa</option></select>
+      <label>CNPJ</label><input name="cnpj" required placeholder="00.000.000/0001-00">
+      <label>Responsável</label><input name="responsible" placeholder="Nome do responsável">
+      <label>Rua da empresa</label><input name="coStreet" required placeholder="Rua">
+      <div class="row"><div><label>Número</label><input name="coNumber"></div><div><label>Bairro</label><input name="coNeighborhood"></div></div>
+      <label>Cidade</label><input name="coCity" required placeholder="Cidade" list="cuidago-cidades">
+      <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
+      <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
+      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 15%) e repassa o resto ao trabalhador na conclusão. Ex.: missão de R$ 100,00 → trabalhador R$ 85,00, CuidaGo R$ 15,00.</p>`
+      : role==='worker' ? `
+      <label>Sua profissão <span class="pill red">obrigatório</span></label><select name="workerProfession" required>
+        <option value="">Selecione…</option>
+        <option value="empacotador">📦 Empacotador(a)</option>
+        <option value="caixa">🧾 Caixa</option>
+        <option value="repositor">🛒 Repositor(a)</option>
+        <option value="faxina">🧹 Faxina / limpeza</option>
+        <option value="estoquista">🏷️ Estoquista</option>
+        <option value="outra">🧺 Outra função</option></select>
+      <label>Cidade onde você trabalha</label><input name="city" placeholder="Ex.: Contagem" list="cuidago-cidades">
+      <label>Foto/PDF do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
+      <input name="docPhoto" type="file" accept="image/*,application/pdf,.pdf" required>
+      <p class="small muted">Envie a foto inteira e legível do seu RG ou CNH (ou o PDF). O app confere na hora se é RG/CNH e se está no seu nome/CPF; documento errado bloqueia o cadastro.</p>
+      <p class="small muted">🧺 <b>Como funciona:</b> você só vê missão <b>já paga</b> pela empresa. Aceita pelo celular, comparece, conclui e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis). Você escolhe quais missões aceitar, sem exclusividade.</p>`
       : `
       <label>Foto do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*" required>
@@ -1209,6 +1253,8 @@ function termsSummary(role){
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
   if(role==='rental') return base+'Sei que cadastro quanto quero receber por mês e o app embute a taxa no preço da família, sem descontar do meu valor. A família paga antes (Pix imediato na entrega confirmada; cartão em até 2 dias úteis) e só depois recebo o pedido e o contato. Entrega, montagem, higiene, manutenção e retirada são minha responsabilidade, e meu cadastro passa pela aprovação da Gestora.';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
+  if(role==='company') return base+'Sei que lanço a missão com o valor que minha empresa define e pago antes (Pix ou cartão); o trabalhador só vê/aceita depois do pagamento confirmado. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 15%, travada na missão) e repassa o resto ao trabalhador na conclusão. Se minha empresa usar a mesma pessoa de forma contínua e direta, a responsabilidade trabalhista dessa contratação é da empresa.';
+  if(role==='worker') return base+'Sei que só vejo missão já paga pela empresa, aceito ou recuso livremente pelo celular e recebo o valor mostrado na missão na carteira ao concluir (Pix imediato; cartão em até 2 dias úteis). Sou profissional autônomo, sem vínculo com a Prepara Téc.';
   if(role==='cleaner') return base+'Sei que Pix cai imediato no fim da faxina e cartão cai em até 2 dias úteis. Respondo pela faxina que eu prestar. Transporte até o local é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   return base+'Transporte de moto/carro é serviço escolhido por mim e conduzido pelo motorista/motoqueiro; acidente é responsabilidade do condutor/terceiros/seguro. Idoso só de carro.';
@@ -1242,9 +1288,9 @@ A.submitRegister = async function(ev){
   const f = new FormData(ev.target);
   const body = { role: A.authRole, name: f.get('name'), email: f.get('email'), phone: f.get('phone'), cpf: f.get('cpf'), password: f.get('password'), securityQuestion: f.get('securityQuestion'), securityAnswer: f.get('securityAnswer'), termsAccepted: !!f.get('termsAccepted'), termsVersion: A.termsVersion };
   try {
-    if (A.authRole !== 'pharmacy' && (!A.registrationSelfie || !A.registrationSelfie.dataUrl)) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
+    if (!['pharmacy','company'].includes(A.authRole) && (!A.registrationSelfie || !A.registrationSelfie.dataUrl)) throw new Error('Tire a foto do seu rosto agora, pela câmera do app. Foto da galeria não é aceita.');
     if (!body.termsAccepted) throw new Error('É obrigatório ler e aceitar os Termos de Uso.');
-    if (A.authRole !== 'pharmacy') { body.photo = A.registrationSelfie.dataUrl; body.identityCapture = A.registrationSelfie.identityCapture; }
+    if (!['pharmacy','company'].includes(A.authRole)) { body.photo = A.registrationSelfie.dataUrl; body.identityCapture = A.registrationSelfie.identityCapture; }
     const submitBtn = ev.target.querySelector('button[type="submit"]');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '🔎 Conferindo rosto e documentos…'; }
     if (A.authRole === 'cleaner') {
@@ -1296,6 +1342,20 @@ A.submitRegister = async function(ev){
       body.cnpjDocumentName = cnpjDocument.name || 'cnpj';
       const storeLogo = f.get('storeLogo');
       if (storeLogo && storeLogo.size) body.storeLogo = await fileToDataURL(storeLogo, 600, 0.85);
+    } else if (A.authRole === 'company') {
+      body.companyName = f.get('companyName'); body.companyType = f.get('companyType');
+      body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
+      body.companyAddress = { street:f.get('coStreet'), number:f.get('coNumber'), neighborhood:f.get('coNeighborhood'), city:f.get('coCity') };
+      const cnpjDocument = f.get('cnpjDocument');
+      if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
+      body.cnpjDocument = await documentFileToDataURL(cnpjDocument,'comprovante do CNPJ ou alvará');
+      body.cnpjDocumentName = cnpjDocument.name || 'cnpj';
+    } else if (A.authRole === 'worker') {
+      body.workerProfession = f.get('workerProfession'); body.city = f.get('city');
+      if (!body.workerProfession) throw new Error('Selecione sua profissão para concluir o cadastro.');
+      const doc = f.get('docPhoto');
+      if (!doc || !doc.size) throw new Error('Envie a foto/PDF do seu documento para concluir o cadastro.');
+      body.docPhoto = await documentFileToDataURL(doc,'RG ou CNH');
     } else {
       const doc = f.get('docPhoto');
       if (!doc || !doc.size) throw new Error('Envie a foto do seu documento para concluir o cadastro.');
@@ -1311,6 +1371,8 @@ A.submitRegister = async function(ev){
     if (A.authRole==='transport') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber corridas.';
     if (A.authRole==='pharmacy') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para cadastrar produtos e vender.';
     if (A.authRole==='rental') A.msg = 'Cadastro criado! Cadastre seus itens na aba Meus itens — eles aparecem para a família depois da aprovação da Gestora.';
+    if (A.authRole==='company') A.msg = 'Cadastro criado! Aguarde a aprovação da Gestora para lançar missões 5x2.';
+    if (A.authRole==='worker') A.msg = '✅ Cadastro criado! As missões já pagas aparecem aqui para você aceitar pelo celular.';
   } catch(e){
     // Mostra o erro sem remontar a tela, para não apagar o que já foi
     // preenchido nem as fotos escolhidas.
@@ -1457,6 +1519,12 @@ async function loadCommon(){
   }
   if (A.user && ['courier','driver','pharmacy'].includes(A.user.role)) {
     job(api('GET','/delivery'), v => { A.delivery = v; });
+    job(api('GET','/wallet'), v => { A.wallet = v; });
+    job(api('GET','/messages'), v => { A.inbox = v; });
+    job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
+  }
+  if (A.user && ['company','worker'].includes(A.user.role)) {
+    job(api('GET','/missions'), v => { A.missionsData = v; });
     job(api('GET','/wallet'), v => { A.wallet = v; });
     job(api('GET','/messages'), v => { A.inbox = v; });
     job(api('GET','/alerts'), v => { A.alerts = (v && v.alerts) || v || []; });
@@ -1613,6 +1681,8 @@ async function pollOnce(){
       if (A.screen==='chat' && A.currentChat) { A.messages = await api('GET','/orders/'+A.currentChat.id+'/messages'); if (!isEditing()) render(true); }
     } else if (['courier','driver','pharmacy'].includes(A.user.role)) {
       if (!isEditing() && A.screen==='app') { try { await reloadDelivery(); shareCourierLocation(); render(true); } catch(e){} }
+    } else if (['company','worker'].includes(A.user.role)) {
+      if (!isEditing() && A.screen==='app' && ['home','wallet'].includes(A.tab)) { try { await reloadMissions(); render(true); } catch(e){} }
     } else if (A.user.role === 'manager') {
       try {
         const shopOrders = await api('GET','/shop/orders');
@@ -2946,7 +3016,7 @@ function viewWalletGeneric(title){
   return h;
 }
 function accountPhotoCardHtml(){
-  if (!A.user || A.user.role==='pharmacy' || A.user.role==='manager') return '';
+  if (!A.user || A.user.role==='pharmacy' || A.user.role==='company' || A.user.role==='manager') return '';
   const missing = userNeedsFacePhoto(A.user);
   return `<div class="card" id="account-photo-card" style="${missing?'border:3px solid var(--red)':''}"><h3>${missing?'⚠️ Foto do rosto — falta colocar':'Foto do rosto'}</h3>
   ${A.user.photo ? `<img class="preview" src="${esc(A.user.photo)}" alt="Foto de perfil">${A.user.photoSuspect?'<p class="small" style="color:var(--red-dark)"><b>⚠️ Esta foto não foi tirada ao vivo (pode ser desenho/avatar).</b> Tire a foto do seu rosto de verdade agora pela câmera para liberar seu cadastro.</p>':''}` : `<p class="small" style="color:var(--red-dark)"><b>${A.user.photoRemovedAt?'Sua foto foi removida porque não era foto real (desenho/avatar não vale).':'Sem foto do rosto.'}</b> Tire agora, ao vivo pela câmera — você só fica online depois da foto real.</p>`}
@@ -2958,7 +3028,7 @@ function accountDocumentCardHtml(){
     <p class="small muted">Troque só se precisar. O app confere se é CNH e se nome/CPF/número conferem.</p>
     <label>Foto/PDF da CNH</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-cnh">
     <button class="btn btn-blue btn-sm" onclick="A.uploadAccountDocument('cnh','acc-cnh','CNH')">Enviar e conferir CNH</button></div>`;
-  if (A.user.role==='pharmacy') return `<div class="card"><h3>🏪 CNPJ/alvará</h3>
+  if (['pharmacy','company'].includes(A.user.role)) return `<div class="card"><h3>🏪 CNPJ/alvará</h3>
     <p class="small muted">Troque só se precisar. O app confere se o documento é do CNPJ cadastrado.</p>
     <label>Foto/PDF do comprovante do CNPJ ou alvará</label><input type="file" accept="image/*,application/pdf,.pdf" id="acc-cnpj">
     <button class="btn btn-blue btn-sm" onclick="A.uploadAccountDocument('cnpj','acc-cnpj','comprovante do CNPJ ou alvará')">Enviar e conferir CNPJ</button></div>`;
@@ -3559,6 +3629,7 @@ async function afterCardPayment(prefix, kind, r){
   if (kind==='shop') await reloadShop();
   if (kind==='rental') await reloadRentals();
   if (kind==='delivery'||kind==='delivery-extra') await reloadDelivery();
+  if (kind==='mission') await reloadMissions();
   if (kind==='prime') { A.prime=r.order; if(r.result==='paid') A.msg='✅ Prime renovado por 30 dias.'; }
   if (r.result==='declined') A.err=r.message+(r.savedCardError?' '+r.savedCardError:''); else A.msg=r.message+(r.savedCardError?' '+r.savedCardError:'');
   render(); window.scrollTo({top:0,behavior:'smooth'});
@@ -5763,6 +5834,333 @@ A.sendChat = async function(ev){
 };
 
 /* ---------- manager views ---------- */
+/* ---------- Missões Empresas 5x2 (Bruno 2026-12-30) ----------
+   Fluxo igual aos apps de missão: empresa lança e paga antes na
+   plataforma, trabalhador aceita pelo celular, plataforma repassa na
+   conclusão confirmada. Comissão padrão 15% (editável na Gestora),
+   travada na missão no lançamento. */
+async function reloadMissions(){
+  A.missionsData = await api('GET','/missions');
+  if (A.user && A.user.role==='worker') { try { A.wallet = await api('GET','/wallet'); } catch(e){} }
+  return A.missionsData;
+}
+function missionDateLabel(m){ return String(m.date||'').split('-').reverse().join('/') + ' · ' + esc(m.startTime||'') + '–' + esc(m.endTime||''); }
+function missionPayHtml(m){
+  const pay = m.payment || {}; let h = '';
+  if (!['awaiting_payment','expired_unpaid'].includes(m.status)) return h;
+  h += `<p class="muted small">${esc(asaasStatusLabel(m))}</p>` + paymentDeclinedHtml(m, `A.retryMissionPayment('${m.id}',`);
+  if (m.pixUnavailable) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Pix aguardando aprovação do Asaas.</b> Sua missão <b>não foi cancelada</b>: pague com cartão agora ou tente o Pix de novo mais tarde. O trabalhador só vê depois do pagamento confirmado.</div>`;
+  else if (m.paymentError) h += `<p class="err">${esc(m.paymentError)}</p>`;
+  if (m.paymentMethod==='pix' && pay.chargeId && !pay.pixPayload) h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>O QR Code Pix ainda não foi gerado pelo Asaas.</b>${pay.pixQrError ? ' Motivo: '+esc(pay.pixQrError) : ''} Toque no botão abaixo para gerar o QR aqui dentro do CuidaGo.</div><button class="btn btn-blue" onclick="A.checkMissionPayment('${m.id}')">📷 Gerar QR Code Pix aqui</button>`;
+  if (pay.pixQrImage) h += `<img class="preview" alt="QR Code Pix" src="data:image/png;base64,${pay.pixQrImage}">`;
+  if (pay.pixPayload) h += `<label>Pix copia e cola</label><textarea readonly rows="3" onclick="this.select()">${esc(pay.pixPayload)}</textarea>`;
+  if (pay.provider==='simulado') h += `<div class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">🧪 Pagamento <b>simulado</b> (teste local, sem Asaas): toque em “Já paguei — conferir” para liberar a missão para os trabalhadores.</div>`;
+  h += cardFormHtml('mission-card-'+m.id,'mission',m.id,m.chargeAmount!=null?m.chargeAmount:m.amount);
+  h += `<button class="btn btn-green" onclick="A.checkMissionPayment('${m.id}')">Já paguei — conferir</button>`;
+  if (!pay.chargeId && pay.provider!=='simulado') h += `<button class="btn btn-ghost" onclick="A.retryMissionPayment('${m.id}','pix')">🔁 Tentar Pix de novo</button>`;
+  return h;
+}
+function missionCardHtml(m, viewerRole){
+  const isCompany = viewerRole==='company', isWorker = viewerRole==='worker', isManager = viewerRole==='manager';
+  let h = `<div class="card">
+    <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
+    <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
+    📅 ${missionDateLabel(m)}<br>📍 ${esc(m.addressText||'—')}</p>
+    ${m.description?`<p class="small muted">${esc(m.description)}</p>`:''}`;
+  if (isWorker) {
+    h += `<div class="price-big">${BRL(m.workerAmount)} <span class="small muted">você recebe · ${m.paymentMethod==='card'?'💳 cartão cai em até 2 dias úteis':'⚡ Pix cai imediato na conclusão'}</span></div>`;
+    if (m.status==='open') h += `<button class="btn btn-green" onclick="A.acceptMission('${m.id}')">✅ Aceitar esta missão</button>
+      <p class="small muted">Missão já paga pela empresa. É um trabalhador só — quem aceitar primeiro fica com ela.</p>`;
+    if (m.status==='accepted') h += `<button class="btn btn-blue" onclick="A.workerDoneMission('${m.id}')">🏁 Concluí a missão</button>
+      <p class="small muted">Compareça no dia/horário/local acima. Ao terminar, toque em “Concluí” — a empresa confirma e o repasse cai na sua carteira.</p>`;
+    if (m.status==='awaiting_confirmation') h += `<p class="small">🏁 Você marcou como concluída. Assim que a empresa confirmar, <b>${BRL(m.workerAmount)}</b> cai na sua carteira.</p>`;
+    if (m.status==='completed') h += `<p class="small">✔️ Concluída e repassada: <b>${BRL(m.workerAmount)}</b> na sua carteira (aba Carteira).</p>`;
+  }
+  if (isCompany || isManager) {
+    h += `<div class="kv"><span>Empresa paga</span><b>${BRL(m.amount)}</b></div>
+    <div class="kv"><span>Trabalhador recebe</span><b>${BRL(m.workerAmount)}</b></div>
+    <div class="kv"><span>CuidaGo (${esc(m.commissionPct)}% travado na missão)</span><b>${BRL(m.commissionAmount)}</b></div>
+    ${m.creditApplied>0?`<div class="kv"><span>Crédito no app abatido</span><b>− ${BRL(m.creditApplied)}</b></div><div class="kv"><span>A pagar Pix/cartão</span><b>${BRL(m.chargeAmount)}</b></div>`:''}
+    ${m.workerName?`<div class="kv"><span>Trabalhador</span><b>${esc(m.workerName)}</b></div>`:''}
+    ${m.refundNote?`<p class="small muted">↩️ ${esc(m.refundNote)}</p>`:''}`;
+  }
+  if (isCompany) {
+    h += missionPayHtml(m);
+    if (m.status==='awaiting_confirmation') h += `<button class="btn btn-green" onclick="A.confirmMission('${m.id}')">✔️ Confirmar conclusão e liberar repasse de ${BRL(m.workerAmount)}</button>`;
+    if (m.status==='accepted') h += `<p class="small">✅ <b>${esc(m.workerName||'Trabalhador')}</b> aceitou. No fim do horário, ele marca “Concluí” e você confirma aqui para liberar o repasse.</p>
+      <button class="btn btn-ghost btn-sm" onclick="A.confirmMission('${m.id}')">✔️ Já concluiu — confirmar e liberar repasse</button>`;
+    if (['awaiting_payment','expired_unpaid','open'].includes(m.status)) h += `<button class="btn btn-ghost btn-sm" onclick="A.cancelMission('${m.id}')">Cancelar missão${m.status==='open'?' (valor devolvido)':''}</button>`;
+  }
+  if (isManager) {
+    if (['accepted','awaiting_confirmation'].includes(m.status)) h += `<button class="btn btn-green btn-sm" onclick="A.confirmMission('${m.id}')">✔️ Confirmar conclusão e liberar repasse</button>`;
+    if (!['completed','cancelled','expired'].includes(m.status)) h += `<button class="btn btn-ghost btn-sm" onclick="A.cancelMission('${m.id}')">Cancelar missão</button>`;
+  }
+  return h + `</div>`;
+}
+A.checkMissionPayment = async function(id){
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/payment-check',{}); await reloadMissions();
+    A.msg = r.mission && r.mission.status==='open' ? '✅ Pagamento confirmado! A missão já está visível para os trabalhadores.' : 'Pagamento ainda não confirmado. Se já pagou o Pix, aguarde alguns segundos e toque de novo.';
+  } catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+A.retryMissionPayment = async function(id, method){
+  A.err=''; A.msg='';
+  try { await api('POST','/missions/'+id+'/payment-retry',{paymentMethod:method||null}); await reloadMissions(); }
+  catch(e){ A.err=e.message; }
+  render();
+};
+A.acceptMission = async function(id){
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/accept',{}); A.msg=r.message||'✅ Missão aceita!'; await reloadMissions(); }
+  catch(e){ A.err=e.message; try{ await reloadMissions(); }catch(_){} }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+A.workerDoneMission = async function(id){
+  if (!confirm('Você concluiu esta missão? A empresa vai confirmar e liberar seu repasse.')) return;
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/worker-done',{}); A.msg=r.message||'🏁 Conclusão registrada!'; await reloadMissions(); }
+  catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+A.confirmMission = async function(id){
+  if (!confirm('Confirmar que a missão foi concluída e liberar o repasse do trabalhador?')) return;
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/confirm',{}); A.msg=r.message||'✔️ Repasse liberado.';
+    if (A.user.role==='manager') await A.refreshManagerMissions(false); else await reloadMissions();
+  } catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+A.cancelMission = async function(id){
+  if (!confirm('Cancelar esta missão? Se já foi paga e ninguém aceitou, o valor é devolvido (estorno ou crédito no app).')) return;
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/cancel',{}); A.msg=r.message||'Missão cancelada.';
+    if (A.user.role==='manager') await A.refreshManagerMissions(false); else await reloadMissions();
+  } catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+function missionCommissionPct(){
+  const fromData = A.missionsData && A.missionsData.commissionPct;
+  const fromSettings = A.settings && A.settings.missions && A.settings.missions.commissionPct;
+  const pct = fromData!=null ? fromData : fromSettings;
+  return pct!=null ? Number(pct) : 15;
+}
+function viewCompanyNew(){
+  const pct = missionCommissionPct();
+  const addr = A.user.companyAddress || {};
+  const today = new Date(Date.now()-3*3600000).toISOString().slice(0,10);
+  return `<h1>＋ Lançar missão 5x2</h1>${banner()}
+  <div class="card">
+    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Comissão do CuidaGo: <b>${pct}%</b> do valor (travada nesta missão). Ex.: R$ 100,00 → trabalhador R$ 85,00 e CuidaGo R$ 15,00 com 15%.</p>
+    <form onsubmit="return A.submitMission(event)">
+      <label>Função</label><select name="profession" required>
+        <option value="empacotador">📦 Empacotador(a)</option>
+        <option value="caixa">🧾 Caixa</option>
+        <option value="repositor">🛒 Repositor(a)</option>
+        <option value="faxina">🧹 Faxina / limpeza</option>
+        <option value="estoquista">🏷️ Estoquista</option>
+        <option value="outra">🧺 Outra função</option></select>
+      <label>Título (opcional)</label><input name="title" maxlength="140" placeholder="Ex.: Empacotador sábado de manhã">
+      <label>Dia da missão</label><input name="date" type="date" required min="${today}" value="${today}">
+      <div class="row"><div><label>Início</label><input name="startTime" type="time" required value="08:00"></div>
+      <div><label>Fim</label><input name="endTime" type="time" required value="17:00"></div></div>
+      <label>Valor total que sua empresa paga (R$) <span class="pill red">você define</span></label>
+      <input name="amount" id="mission-amount" type="number" min="10" step="0.01" required placeholder="Ex.: 100" oninput="A.missionPreview()">
+      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe e quanto fica para o CuidaGo (${pct}%).</div>
+      <label>Local — rua</label><input name="street" required value="${esc(addr.street||'')}" placeholder="Rua">
+      <div class="row"><div><label>Número</label><input name="number" value="${esc(addr.number||'')}"></div>
+      <div><label>Bairro</label><input name="neighborhood" value="${esc(addr.neighborhood||'')}"></div></div>
+      <label>Cidade</label><input name="city" required value="${esc(addr.city||'')}" list="cuidago-cidades">
+      <label>Descrição / tarefas (opcional)</label><textarea name="description" rows="3" maxlength="1000" placeholder="Ex.: Empacotar compras no caixa 3, uniforme preto, procurar o gerente na chegada."></textarea>
+      <label>Forma de pagamento</label>
+      <div class="row">
+        <button type="button" class="btn ${A.missionMethod!=='card'?'btn-blue':'btn-ghost'}" onclick="A.missionMethod='pix';render(true)">⚡ Pix</button>
+        <button type="button" class="btn ${A.missionMethod==='card'?'btn-blue':'btn-ghost'}" onclick="A.missionMethod='card';render(true)">💳 Cartão</button>
+      </div>
+      <p class="small muted"><b>Pague antes:</b> a missão só libera para os trabalhadores depois da confirmação. Não existe pagar depois, na hora ou no fim.</p>
+      <button class="btn btn-green" type="submit">Lançar missão e pagar</button>
+    </form>
+  </div>`;
+}
+A.missionPreview = function(){
+  const el = document.getElementById('mission-amount'); const box = document.getElementById('mission-preview');
+  if (!el || !box) return;
+  const amount = Number(String(el.value||'').replace(',','.')) || 0;
+  const pct = missionCommissionPct();
+  if (!(amount>0)) { box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe e quanto fica para o CuidaGo ('+pct+'%).'; return; }
+  const commission = Math.round(amount*pct)/100;
+  box.innerHTML = 'Sua empresa paga <b>'+BRL(amount)+'</b> → trabalhador recebe <b>'+BRL(amount-commission)+'</b> · CuidaGo fica com <b>'+BRL(commission)+'</b> ('+pct+'%, travado nesta missão).';
+};
+A.submitMission = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  const btn = ev.target.querySelector('button[type="submit"]');
+  if (btn) { btn.disabled=true; btn.textContent='⏳ Lançando missão…'; }
+  try {
+    const r = await api('POST','/missions',{
+      profession:f.get('profession'), title:f.get('title'), date:f.get('date'),
+      startTime:f.get('startTime'), endTime:f.get('endTime'),
+      amount:Number(String(f.get('amount')||'').replace(',','.')),
+      description:f.get('description'), paymentMethod:A.missionMethod||'pix',
+      address:{ street:f.get('street'), number:f.get('number'), neighborhood:f.get('neighborhood'), city:f.get('city') },
+    });
+    await reloadMissions();
+    A.tab='home';
+    A.msg = r.mission && r.mission.status==='open'
+      ? '✅ Missão lançada e paga! Já está visível para os trabalhadores.'
+      : '🛒 Missão lançada! Pague abaixo (Pix ou cartão) — o trabalhador só vê depois do pagamento confirmado.';
+    render(); window.scrollTo({top:0,behavior:'smooth'});
+  } catch(e){ A.err=e.message; if (btn) { btn.disabled=false; btn.textContent='Lançar missão e pagar'; } render(true); }
+  return false;
+};
+function viewCompany(){
+  if (A.tab==='messages') return viewMessagesList();
+  if (A.tab==='account') return viewAccountGeneric('Empresa', `
+    <div class="kv"><span>Empresa</span><b>${esc(A.user.companyName||'—')}</b></div>
+    <div class="kv"><span>Tipo</span><b>${esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',outra:'🏢 Outra empresa'})[A.user.companyType]||'—')}</b></div>
+    <div class="kv"><span>CNPJ</span><b>${esc(A.user.cnpj||'—')}</b></div>
+    <div class="kv"><span>Cadastro</span><b>${A.user.approvalStatus==='approved'?'✅ aprovado':'⏳ aguardando aprovação da Gestora'}</b></div>`);
+  if (A.tab==='new') {
+    if (A.user.approvalStatus!=='approved') return `<h1>＋ Lançar missão 5x2</h1>${banner()}<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Sua empresa aguarda aprovação da Gestora.</b> Assim que aprovar, você lança a missão aqui, paga antes por Pix/cartão e o trabalhador aceita pelo celular.</div>`;
+    return viewCompanyNew();
+  }
+  const data = A.missionsData;
+  let h = `<h1>🛒 Olá, ${esc(A.user.companyName||(A.user.name||'').split(' ')[0])}</h1>${banner()}`;
+  if (A.user.approvalStatus!=='approved') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Cadastro aguardando aprovação da Gestora.</b> Depois de aprovado, toque em “Lançar missão”, pague antes e o trabalhador aceita pelo celular.</div>`;
+  else h += `<button class="btn btn-green" onclick="A.goTab('new')">＋ Lançar missão 5x2</button>
+  <p class="small muted">Comissão do CuidaGo nas próximas missões: <b>${missionCommissionPct()}%</b> do valor que sua empresa definir (travada em cada missão). Trabalhador só vê missão já paga.</p>`;
+  if (!data) return h + `<div class="empty">Carregando suas missões…</div>`;
+  const missions = data.missions || [];
+  if (!missions.length) return h + `<div class="empty">Nenhuma missão ainda. Lance a primeira: função, dia, horário, local e o valor que sua empresa define.</div>`;
+  h += `<h2>Suas missões</h2>` + missions.map(m=>missionCardHtml(m,'company')).join('');
+  return h;
+}
+function viewWorker(){
+  if (A.tab==='messages') return viewMessagesList();
+  if (A.tab==='wallet') return viewWalletGeneric('Trabalhador(a)');
+  if (A.tab==='account') return viewAccountGeneric('Trabalhador(a)', `
+    <div class="kv"><span>Profissão</span><b>${esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',outra:'🧺 Outra função'})[A.user.workerProfession]||'—')}</b></div>
+    <div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div>`);
+  const data = A.missionsData;
+  let h = `<h1>🧺 Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}
+  <p class="small muted">Aqui só aparece missão <b>já paga</b> pela empresa. Aceite pelo celular, compareça, conclua e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p>`;
+  if (!data) return h + `<div class="empty">Carregando missões pagas…</div>`;
+  const missions = data.missions || [];
+  const mine = missions.filter(m=>m.mine);
+  const open = missions.filter(m=>!m.mine && m.status==='open');
+  if (mine.length) h += `<h2>Suas missões</h2>` + mine.map(m=>missionCardHtml(m,'worker')).join('');
+  h += `<h2>Missões abertas e pagas</h2>`;
+  h += open.length ? open.map(m=>missionCardHtml(m,'worker')).join('')
+    : `<div class="empty">Nenhuma missão paga aberta agora. Quando um supermercado ou padaria lançar e pagar, ela aparece aqui e você é avisado.</div>`;
+  return h;
+}
+/* Gestora: aba Missões Empresas — comissão editável, missões, empresas e
+   trabalhadores (ativar/desativar/editar campos básicos). */
+A.refreshManagerMissions = async function(renderAfter){
+  try { A.manager.missions = await api('GET','/manager/missions');
+    if (renderAfter!==false && A.tab==='missions' && !isEditing()) render();
+  } catch(e){ if (renderAfter!==false) { A.err=e.message; render(); } }
+};
+A.setMgrMissionFilter = function(f){ A.mgrMissionFilter=f; render(); };
+A.saveMissionCommission = async function(ev){
+  ev.preventDefault(); A.err=''; A.msg='';
+  const f = new FormData(ev.target);
+  try { const r = await api('PUT','/manager/missions/config',{commissionPct:Number(String(f.get('commissionPct')||'').replace(',','.'))});
+    A.msg=r.message; await A.refreshManagerMissions(false);
+    try { A.settings = await api('GET','/settings'); } catch(e){}
+  } catch(e){ A.err=e.message; }
+  render(); window.scrollTo({top:0,behavior:'smooth'});
+  return false;
+};
+A.mgrMissionPersonSave = async function(id){
+  const val = x => { const el=document.getElementById('mp-'+id+'-'+x); return el?el.value.trim():''; };
+  const body = { name:val('name'), phone:val('phone'), email:val('email') };
+  if (document.getElementById('mp-'+id+'-companyName')) {
+    body.companyName=val('companyName'); body.companyType=val('companyType');
+    body.cnpj=val('cnpj'); body.responsible=val('responsible');
+  }
+  if (document.getElementById('mp-'+id+'-workerProfession')) {
+    body.workerProfession=val('workerProfession'); body.city=val('city');
+  }
+  A.err=''; A.msg='';
+  try { await api('PATCH','/manager/people/'+id,body); A.msg='✅ Cadastro atualizado.'; await A.refreshManagerMissions(false); }
+  catch(e){ A.err=e.message; }
+  render();
+};
+A.mgrMissionPersonToggle = async function(id, action){
+  A.err=''; A.msg='';
+  try {
+    if (action==='approve') { await api('PATCH','/manager/people/'+id,{approvalStatus:'approved',disabled:false}); A.msg='✅ Ativado/aprovado.'; }
+    else if (action==='disable') { if(!confirm('Desativar este cadastro? A pessoa/empresa perde o acesso até você reativar.')) return; await api('PATCH','/manager/people/'+id,{disabled:true}); A.msg='🚫 Desativado.'; }
+    else if (action==='enable') { await api('PATCH','/manager/people/'+id,{disabled:false,approvalStatus:'approved'}); A.msg='✅ Reativado.'; }
+    await A.refreshManagerMissions(false);
+  } catch(e){ A.err=e.message; }
+  render();
+};
+function mgrMissionPersonHtml(u){
+  const isCompany = u.role==='company';
+  const status = u.disabledAt ? '🚫 desativado' : u.approvalStatus==='approved' ? '✅ ativo' : u.approvalStatus==='rejected' ? '🚫 recusado' : '⏳ aguardando aprovação';
+  return `<div class="card">
+    <div class="kv"><span><b>${esc(isCompany?(u.companyName||u.name):u.name)}</b> <span class="small muted">${esc(u.email||'')}</span></span><span class="pill ${u.disabledAt||u.approvalStatus==='rejected'?'red':u.approvalStatus==='approved'?'green':'amber'}">${status}</span></div>
+    <p class="small muted" style="margin:4px 0">${isCompany
+      ? esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
+      : esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',outra:'🧺 Outra função'})[u.workerProfession]||'') + (u.city?' · '+esc(u.city):'')}
+      · ${u.missionsCount||0} missão(ões) · cadastro ${dt(u.createdAt)}</p>
+    <div class="row"><div><label>Nome</label><input id="mp-${u.id}-name" value="${esc(u.name||'')}"></div>
+    <div><label>Telefone</label><input id="mp-${u.id}-phone" value="${esc(u.phone||'')}"></div></div>
+    <label>E-mail</label><input id="mp-${u.id}-email" value="${esc(u.email||'')}">
+    ${isCompany?`<div class="row"><div><label>Nome da empresa</label><input id="mp-${u.id}-companyName" value="${esc(u.companyName||'')}"></div>
+    <div><label>Tipo</label><select id="mp-${u.id}-companyType">
+      <option value="supermercado" ${u.companyType==='supermercado'?'selected':''}>🛒 Supermercado / mercado</option>
+      <option value="padaria" ${u.companyType==='padaria'?'selected':''}>🥖 Padaria</option>
+      <option value="outra" ${u.companyType==='outra'?'selected':''}>🏢 Outra empresa</option></select></div></div>
+    <div class="row"><div><label>CNPJ</label><input id="mp-${u.id}-cnpj" value="${esc(u.cnpj||'')}"></div>
+    <div><label>Responsável</label><input id="mp-${u.id}-responsible" value="${esc(u.responsible||'')}"></div></div>`
+    :`<div class="row"><div><label>Profissão</label><select id="mp-${u.id}-workerProfession">
+      ${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['outra','🧺 Outra função']].map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
+      </select></div>
+    <div><label>Cidade</label><input id="mp-${u.id}-city" value="${esc(u.city||'')}"></div></div>`}
+    <div class="row" style="gap:8px;margin-top:8px">
+      <button class="btn btn-blue btn-sm" onclick="A.mgrMissionPersonSave('${u.id}')">Salvar</button>
+      ${u.approvalStatus!=='approved' && !u.disabledAt ? `<button class="btn btn-green btn-sm" onclick="A.mgrMissionPersonToggle('${u.id}','approve')">✅ Aprovar / ativar</button>`:''}
+      ${u.disabledAt ? `<button class="btn btn-green btn-sm" onclick="A.mgrMissionPersonToggle('${u.id}','enable')">✅ Reativar</button>`
+        : `<button class="btn btn-ghost btn-sm" onclick="A.mgrMissionPersonToggle('${u.id}','disable')">🚫 Desativar</button>`}
+    </div>
+  </div>`;
+}
+function viewManagerMissions(){
+  const data = A.manager.missions;
+  let h = `<h1>🛒 Missões Empresas 5x2</h1>${banner()}
+  <p class="small muted">Supermercado/padaria lança a missão, <b>paga antes</b> (Pix/cartão), trabalhador aceita pelo celular e a plataforma repassa na conclusão. Trabalhador nunca vê missão não paga.</p>`;
+  if (!data) return h + `<div class="empty">Carregando missões, empresas e trabalhadores…</div><button class="btn btn-blue" onclick="A.refreshManagerMissions(true)">Atualizar agora</button>`;
+  const t = data.totals || {};
+  h += `<div class="card"><h3 style="margin-top:0">💰 Comissão do CuidaGo</h3>
+    <p class="small">Padrão <b>15%</b> — abaixo dos 20% iniciais da Workana para competir (Mission/Anthor não publicam taxa; GetNinjas cobra moedas sem comissão). Ex.: empresa paga R$ 100,00 → trabalhador <b>R$ 85,00</b>, CuidaGo <b>R$ 15,00</b> antes da taxa do Asaas. Mudar aqui vale só para as <b>próximas</b> missões: missão já lançada mantém a taxa travada dela.</p>
+    <form onsubmit="return A.saveMissionCommission(event)">
+      <label>Comissão das próximas missões (%)</label>
+      <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
+      <button class="btn btn-green" type="submit">Salvar comissão</button>
+    </form></div>
+  <div class="card"><div class="kv"><span>Missões</span><b>${t.missions||0}</b></div>
+    <div class="kv"><span>Abertas e pagas (aguardando trabalhador)</span><b>${t.open||0}</b></div>
+    <div class="kv"><span>Aguardando pagamento da empresa</span><b>${t.awaitingPayment||0}</b></div>
+    <div class="kv"><span>Concluídas</span><b>${t.completed||0}</b></div>
+    <div class="kv"><span>Comissão ganha (concluídas, antes taxa Asaas)</span><b>${BRL(t.commissionEarned||0)}</b></div>
+    <div class="kv"><span>Repassado a trabalhadores</span><b>${BRL(t.workerPaid||0)}</b></div></div>`;
+  const filters = [['all','📋 Todas'],['awaiting_payment','💳 Aguard. pagamento'],['open','🟢 Abertas pagas'],['accepted','✅ Aceitas'],['awaiting_confirmation','🏁 Aguard. confirmação'],['completed','✔️ Concluídas'],['cancelled','✖️ Canceladas/expiradas']];
+  h += `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0">${filters.map(([id,label])=>`<button class="btn btn-sm ${A.mgrMissionFilter===id?'btn-blue':'btn-ghost'}" style="width:auto" onclick="A.setMgrMissionFilter('${id}')">${label}</button>`).join('')}</div>`;
+  let missions = data.missions || [];
+  if (A.mgrMissionFilter==='cancelled') missions = missions.filter(m=>['cancelled','expired','expired_unpaid'].includes(m.status));
+  else if (A.mgrMissionFilter!=='all') missions = missions.filter(m=>m.status===A.mgrMissionFilter);
+  h += `<h2>Missões (${missions.length})</h2>`;
+  h += missions.length ? missions.slice(0,100).map(m=>missionCardHtml(m,'manager')).join('') : `<div class="empty">Nenhuma missão neste filtro.</div>`;
+  h += `<h2>🏢 Empresas (${(data.companies||[]).length})</h2>`;
+  h += (data.companies||[]).length ? data.companies.slice(0,100).map(mgrMissionPersonHtml).join('') : `<div class="empty">Nenhuma empresa cadastrada ainda. Ela entra pela página principal em “Mercados / Empresas”.</div>`;
+  h += `<h2>🧺 Trabalhadores (${(data.workers||[]).length})</h2>`;
+  h += (data.workers||[]).length ? data.workers.slice(0,100).map(mgrMissionPersonHtml).join('') : `<div class="empty">Nenhum trabalhador cadastrado ainda. Ele entra pela página principal em “Sou trabalhador(a)”.</div>`;
+  return h;
+}
+
 function viewManager(){
   if (A.tab==='dashboard' || A.tab==='home') return viewManagerDashboard();
   if (A.tab==='orders') return viewManagerOrders();
@@ -5777,6 +6175,7 @@ function viewManager(){
   if (A.tab==='distribui') return viewManagerDistribui();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='rentals') return viewManagerRentals();
+  if (A.tab==='missions') return viewManagerMissions();
   if (A.tab==='people') return viewManagerPeople();
   return viewManagerPrices();
 }
@@ -5815,6 +6214,7 @@ function managerRoleLabel(u){
   const vt=(u&&u.vehicleTypes)||[];
   if(u.role==='family')return'👨‍👩‍👧 Familiar'; if(u.role==='caregiver'&&u.professionalType==='cleaner')return'🧹 Faxineiro(a)'; if(u.role==='caregiver')return'🧑‍⚕️ Cuidador(a)';
   if(u.role==='pharmacy')return'🏪 Loja/farmácia'; if(u.role==='rental')return'🛏️ Locador de camas/utensílios';
+  if(u.role==='company')return'🛒 Empresa (missões 5x2)'; if(u.role==='worker')return'🧺 Trabalhador (missões 5x2)';
   if(vt.includes('moto')&&vt.includes('car'))return'🚗🛵 Motorista/motoqueiro';
   if(vt.includes('car')||u.role==='driver')return'🚗 Motorista'; return'🛵 Motoqueiro';
 }
@@ -8046,7 +8446,7 @@ function viewManagerPeople(){
   h += `<div class="card"><h3 style="margin-top:0">🔎 Buscar e filtrar (${people.length} de ${allPeople.length})</h3>
   <label>Nome, e-mail, telefone, cidade ou placa</label><input id="people-search" value="${esc(A.peopleSearch||'')}" oninput="A.setPeopleSearch(this.value)" placeholder="Digite para achar na hora">
   <div class="row"><div><label>Tipo</label><select onchange="A.setPeopleFilter('role',this.value)">
-    ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias'],['rental','Locadores']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
+    ${[['all','Todos'],['caregiver','Cuidadores'],['cleaner','Faxineiros'],['family','Familiares'],['driver','Motoristas'],['courier','Motoqueiros'],['pharmacy','Lojas/farmácias'],['rental','Locadores'],['company','Empresas (missões)'],['worker','Trabalhadores (missões)']].map(([v,l])=>`<option value="${v}" ${A.peopleRoleFilter===v?'selected':''}>${l}</option>`).join('')}</select></div>
   <div><label>Situação</label><select onchange="A.setPeopleFilter('status',this.value)">
     ${[['all','Todas'],['recent','Novos 7 dias'],['online','Online'],['pending','Pendentes'],['blocked','Bloqueados'],['noSecurity','🔑 Sem pergunta de segurança']].map(([v,l])=>`<option value="${v}" ${A.peopleStatusFilter===v?'selected':''}>${l}</option>`).join('')}</select></div></div>
   <p class="small muted">Você pode adicionar, editar, bloquear, reativar e excluir qualquer cadastro aqui. Excluir preserva pedidos e financeiro antigos.</p></div>`;

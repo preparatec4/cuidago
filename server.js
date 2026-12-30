@@ -244,6 +244,8 @@ function registrationLabel(user) {
   if (user.role === 'caregiver') return ['🧑‍⚕️ Cuidador cadastrado', 'cuidador(a)'];
   if (user.role === 'pharmacy') return ['🏪 Loja/farmácia cadastrada', 'loja/farmácia'];
   if (user.role === 'rental') return ['🛏️ Locador de camas/utensílios cadastrado', 'locador de camas e utensílios'];
+  if (user.role === 'company') return ['🛒 Empresa (mercado/padaria) cadastrada', 'empresa das Missões 5x2'];
+  if (user.role === 'worker') return ['🧺 Trabalhador(a) de missões cadastrado', 'trabalhador(a) das Missões 5x2'];
   const vt = user.vehicleTypes || [];
   if (vt.includes('moto') && vt.includes('car')) return ['🚗🛵 Motorista e motoqueiro cadastrado', 'motorista/motoqueiro'];
   if (vt.includes('car') || user.role === 'driver') return ['🚗 Motorista cadastrado', 'motorista'];
@@ -255,7 +257,7 @@ function notifyManagerRegistration(user, source) {
     if (!Array.isArray(db.managerNotifications)) db.managerNotifications = [];
     const [title, kindLabel] = registrationLabel(user);
     const city = user.city ? ' · ' + user.city : '';
-    const pending = user.role === 'pharmacy' ? ' Aguardando sua aprovação para vender.' : user.role === 'rental' ? ' Aguardando sua aprovação para alugar (aba Locações).' : '';
+    const pending = user.role === 'pharmacy' ? ' Aguardando sua aprovação para vender.' : user.role === 'rental' ? ' Aguardando sua aprovação para alugar (aba Locações).' : user.role === 'company' ? ' Aguardando sua aprovação para lançar missões (aba Missões).' : '';
     const manual = source === 'manual' ? ' Cadastro feito por você na Gestora.' : '';
     const body = (user.name || 'Nova pessoa') + ' se cadastrou como ' + kindLabel + city + '.' + pending + manual + ' Toque para ver, editar, bloquear ou excluir.';
     const note = { id: nextId('mn'), type: 'registration', userId: user.id, role: user.role,
@@ -1142,7 +1144,7 @@ function recordVisit(page, origin, extra) {
 // faxineiro, motoqueiro/motorista e loja/farmacia. Conta a entrada na
 // pagina do perfil (1x por sessao no navegador); nao soma no total de
 // aberturas do site, pra nao inflar. Gestora nao conta (e o proprio Bruno).
-const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy','rental'];
+const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'];
 function recordRolePageVisit(role) {
   if (!VISIT_ROLE_PAGES.includes(role)) return null;
   const v = visitCounterData();
@@ -1430,7 +1432,7 @@ const onlyDigits = (v) => String(v || '').replace(/\D/g, '');
 // Subconta do cuidador (split). Não bloqueia cadastro/aceite se falhar:
 // registra o erro em user.asaas.error para a Gestora ver e tenta de novo depois.
 async function ensureCaregiverSubaccount(user) {
-  if (!pagamentoReal() || !user || !['caregiver','courier','driver','pharmacy','rental'].includes(user.role)) return null;
+  if (!pagamentoReal() || !user || !['caregiver','courier','driver','pharmacy','rental','worker'].includes(user.role)) return null;
   if (user.asaas && user.asaas.walletId) return user.asaas;
   const cpf = onlyDigits(user.cpf || user.cnpj);
   if (!cpf) { user.asaas = { error: 'CPF não informado no cadastro — necessário para a conta de recebimento.' }; return null; }
@@ -1455,7 +1457,7 @@ async function ensureFamilyCustomer(user) {
   if (user.asaasCustomerId) return user.asaasCustomerId;
   const c = await asaasRequest('POST', '/customers', {
     name: user.name, email: user.email,
-    cpfCnpj: onlyDigits(user.cpf) || undefined,
+    cpfCnpj: onlyDigits(user.cpf || user.cnpj) || undefined,
     mobilePhone: onlyDigits(user.phone) || undefined,
     externalReference: user.id,
   });
@@ -1911,6 +1913,18 @@ function cardContext(kind, id, tipId, user) {
       payable: ['awaiting_payment','expired_unpaid'].includes(order.status),
       onPaid: async () => { markRentalOrderPaid(order, 'cartao_app'); },
       view: () => rentalOrderView(order, user) };
+  }
+  if (kind === 'mission') {
+    const mission = (db.missions || []).find(o => o.id === id);
+    if (!mission || mission.companyId !== user.id) return null;
+    return { kind, order: mission, amount: payableAmount(mission),
+      get payment() { return mission.payment; }, set payment(v) { mission.payment = v; },
+      get method() { return mission.paymentMethod; }, set method(v) { mission.paymentMethod = v; },
+      description: 'CuidaGo — Missão Empresas 5x2 (' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' ' + mission.date + ')',
+      externalReference: 'mission:' + mission.id,
+      payable: ['awaiting_payment','expired_unpaid'].includes(mission.status),
+      onPaid: async () => { markMissionPaid(mission, 'cartao_app'); },
+      view: () => missionView(mission, user) };
   }
   if (kind === 'tip') {
     const order = findOrder(id);
@@ -2409,6 +2423,7 @@ async function retryPendingCardPayouts() {
   for (const o of (db.shopOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const o of (db.deliveryOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const o of (db.rentalOrders || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
+  for (const o of (db.missions || [])) if (o.payment && o.payment.chargeId) payments.push(o.payment);
   for (const t of (db.tips || [])) if (t.chargeId) payments.push(t);
   const byCharge = new Map(payments.map(x => [x.chargeId, x]));
   for (const e of db.walletEntries) {
@@ -2430,7 +2445,7 @@ async function retryPendingCardPayouts() {
 
 // Saque Pix real: cuidador saca da própria subconta; Gestora, da conta mãe.
 async function asaasPixWithdraw(user, amount, pixKey) {
-  const key = ['caregiver','courier','driver','pharmacy','rental'].includes(user.role) && user.asaas && user.asaas.apiKey
+  const key = ['caregiver','courier','driver','pharmacy','rental','worker'].includes(user.role) && user.asaas && user.asaas.apiKey
     ? user.asaas.apiKey : ASAAS_API_KEY;
   const t = await asaasRequest('POST', '/transfers', {
     value: round2(amount), operationType: 'PIX', pixAddressKey: pixKey,
@@ -2522,6 +2537,14 @@ function seedData() {
       ads: { schoolEnabled: true, schoolTitle: 'Cursos Prepara Téc',
         schoolDescription: 'Cuidador de idosos, home care, auxiliar de farmácia e ciências mortuárias em Contagem.' },
       rental: { commissionPct: 15 }, // locacao: gross-up sobre o liquido do locador (Bruno 2026-12-23)
+      // Missoes Empresas 5x2 (supermercado/padaria, Bruno 2026-12-30):
+      // empresa define o valor ABERTO da missao e paga antes; comissao
+      // padrao 15% sobre o valor (Bruno 2026-12-30: um pouco menor p/
+      // competir — abaixo dos 20% iniciais da Workana; Mission/Anthor nao
+      // publicam taxa; GetNinjas cobra moedas sem comissao), editavel na
+      // Gestora (aba Missoes). Ex.: R$100 -> trabalhador R$85, CuidaGo
+      // R$15 antes da taxa do Asaas. Snapshot travado na missao.
+      missions: { commissionPct: 15 },
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
@@ -2543,6 +2566,7 @@ function seedData() {
     tips: [], shopProducts: [], shopOrders: [], waitlist: [],
     pharmacies: [], pharmacyProducts: [], deliveryOrders: [],
     rentalItems: [], rentalOrders: [], rentalContracts: [], // locacao + contratos adaptados (Bruno 2026-12-23)
+    missions: [], // Missoes Empresas 5x2: {id,companyId,profession,date,startTime,endTime,address,amount,commissionPct,commissionAmount,workerAmount,status,paymentMethod,payment,workerId,...}
     managerNotifications: [], // cadastros e avisos internos da Gestora
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
@@ -2686,6 +2710,9 @@ function normalizeDb(parsed) {
   if (typeof out.settings.caregiverPct !== 'number' || !(out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)) out.settings.caregiverPct = 75;
   if (typeof out.settings.meiCeiling !== 'number' || !(out.settings.meiCeiling > 0)) out.settings.meiCeiling = 81000;
   out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
+  out.settings.missions = { commissionPct: 15, ...(out.settings.missions || {}) };
+  if (typeof out.settings.missions.commissionPct !== 'number' || !(out.settings.missions.commissionPct >= 0 && out.settings.missions.commissionPct <= 90)) out.settings.missions.commissionPct = 15;
+  if (!Array.isArray(out.missions)) out.missions = [];
   if (!Array.isArray(out.rentalItems)) out.rentalItems = [];
   if (!Array.isArray(out.rentalOrders)) out.rentalOrders = [];
   // Bruno 2026-12-19: Prime a R$ 9,90/mes (oportunidade, preco em conta),
@@ -3563,7 +3590,7 @@ function hasBackgroundCheck(u) { return !!(u && u.backgroundCheck && u.backgroun
 // cuidador, faxineiro, motorista e motoqueiro. Foto antiga/de galeria/sem
 // prova ao vivo (pode ser desenho/avatar) conta como SEM foto: alerta
 // vermelho e bloqueio até refazer pela câmera.
-const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver','rental'];
+const FACE_PHOTO_ROLES = ['family','caregiver','courier','driver','rental','worker']; // company = empresa, sem foto de rosto (igual loja)
 function photoIsLive(u){ return !!(u && u.photo && u.identityVerification && u.identityVerification.status==='live-camera'); }
 function photoSuspect(u){ return !!(u && FACE_PHOTO_ROLES.includes(u.role) && u.photo && !photoIsLive(u)); }
 function needsFacePhoto(u) { return !!(u && FACE_PHOTO_ROLES.includes(u.role) && !u.deletedAt && !photoIsLive(u)); }
@@ -4038,6 +4065,19 @@ const TERMS_BY_ROLE = {
     '8. Suas responsabilidades: entregar, montar/instalar, orientar o uso básico, manter, consertar ou trocar item com defeito e retirar ao fim da locação, tudo por sua conta, nas cidades/bairros que você cadastrou. O item deve ir limpo, higienizado, revisado e funcionando, com foto e descrição verdadeiras no anúncio. Dano, defeito, atraso de entrega/retirada e acidente causado pelo item ou pela sua entrega/montagem são responsabilidade sua, sem excluir direitos previstos em lei.',
     '9. Preço e comissão: ao cadastrar o item, você informa quanto quer RECEBER por mês (valor líquido). O app calcula o preço da família embutindo a taxa configurada pela Gestora (padrão de 15%): preço da família = líquido ÷ (1 − comissão). Exemplo: você quer R$ 300,00/mês, a família vê e paga R$ 352,94/mês, você recebe os R$ 300,00 e o CuidaGo fica com R$ 52,94. A família paga sempre antes, por Pix ou cartão; você só recebe a chamada e o contato da família depois do pagamento confirmado. Pagamento em Pix cai imediato na entrega confirmada no app; cartão cai em até 2 dias úteis (antecipação Asaas). PAGAMENTO SOMENTE DENTRO DO APLICATIVO CuidaGo: quando a locação for pelo CuidaGo, não existe pagamento por fora — nem aluguel, nem caução, nem entrega, nem taxa, nem renovação; não peça nem receba dinheiro, Pix direto ou qualquer valor fora do app, e não combine locação por fora com cliente vindo do app para burlar a comissão.',
     '10. Cadastro e aprovação: seu cadastro e seus itens só aparecem para a família depois da aprovação da Gestora, que pode recusar, pausar ou excluir locador/item com dado falso, item em mau estado ou descumprimento destes termos. Ao aceitar um pedido pago, você assume entregar no endereço e na data combinados pelo chat do app; se não puder, recuse no app para o valor voltar à família. Dano ao item pelo mau uso da família deve ser registrado com foto pelo app/suporte para cobrança combinada, sem reter bem da família.',
+  ].join('\n'),
+  company: TERMS_COMMON + '\n' + [
+    'TERMOS DA EMPRESA — MISSÕES 5x2 (supermercado, padaria e outras):',
+    '7. Como funciona: sua empresa lança a missão (função, dia, horário, local e o valor que ela define) e PAGA ANTES, por Pix ou cartão. A missão só aparece para os trabalhadores depois do pagamento confirmado — não existe pagar depois, na hora ou no fim. Do valor pago, o CuidaGo retém a comissão configurada na Gestora (padrão de 15%, mostrada antes de pagar e travada na missão no lançamento) e repassa o restante ao trabalhador que concluir a missão. Exemplo: missão de R$ 100,00 com comissão de 15% = R$ 15,00 do CuidaGo (antes da taxa do provedor de pagamento) e R$ 85,00 do trabalhador.',
+    '8. Quem trabalha: o trabalhador que aceita é profissional autônomo intermediado pela plataforma, sem vínculo empregatício com a Prepara Téc pelo simples uso do app. Se sua empresa passar a usar a mesma pessoa de forma contínua e direta (escala fixa 5x2, subordinação, horário imposto), essa relação pode ser reconhecida como emprego pela lei — a responsabilidade trabalhista dessa contratação contínua é da empresa, que deve formalizar como manda a lei. A plataforma não é empregadora do trabalhador nem da sua empresa.',
+    '9. Suas responsabilidades: informações verdadeiras da missão (função, local, horário e tarefas), ambiente seguro, equipamentos e instruções do trabalho, respeito ao trabalhador e conferência da conclusão no app. Cancelamento antes do aceite devolve o valor (estorno no provedor ou crédito no app); depois do aceite, fale com a Gestora. Não combine missão por fora com trabalhador vindo do app para burlar a comissão.',
+    '10. Cadastro e aprovação: sua empresa passa pela aprovação da Gestora antes de lançar missões. CNPJ e dados devem ser verdadeiros; a Gestora pode pausar ou excluir empresa com dado falso ou descumprimento destes termos, sem apagar o histórico financeiro já registrado.',
+  ].join('\n'),
+  worker: TERMS_COMMON + '\n' + [
+    'TERMOS DO TRABALHADOR — MISSÕES 5x2 (empacotador, caixa, repositor, faxina, estoquista e outras funções):',
+    '7. Como funciona: você só vê missão JÁ PAGA pela empresa (Pix ou cartão, sempre antes). Na missão aparece quanto VOCÊ recebe; ao concluir e a empresa confirmar no app, o repasse cai na sua carteira: Pix imediato, cartão em até 2 dias úteis (antecipação Asaas). Você aceita ou recusa cada missão livremente, sem exclusividade e sem obrigação de aceitar escala.',
+    '8. Sem vínculo empregatício com a Prepara Téc: você é profissional autônomo, intermediado pela plataforma, e responde pelos seus atos, pela sua conduta no local e pelas suas obrigações fiscais e previdenciárias (INSS e impostos, quando aplicáveis). Se uma empresa passar a te usar de forma contínua e direta, essa relação é entre você e ela, com os direitos que a lei prevê para esse caso.',
+    '9. Ao aceitar uma missão, você assume cumprir aquele compromisso (dia, horário, local e função combinados). Avise pelo app se algo impedir. Não compartilhe contato para combinar missão por fora burlando a comissão, e trate equipe e clientes da empresa com respeito.',
   ].join('\n'),
 };
 function termsForRole(role) {
@@ -6534,6 +6574,249 @@ function refundRentalAsCredit(order, note) {
   return amount;
 }
 
+// ---------------------------------------------------------------------------
+// Missões Empresas 5x2 (Bruno 2026-12-30): supermercado/padaria/outra
+// empresa lança missão (função, dia, horário, local, valor ABERTO definido
+// pela empresa) e PAGA ANTES por Pix/cartão no mesmo fluxo Asaas do resto
+// do app. Trabalhador só vê/aceita missão paga. Comissão padrão 15%
+// (abaixo dos 20% iniciais da Workana p/ competir), editável na Gestora,
+// com SNAPSHOT travado na missão: mudar a taxa depois não muda missão já
+// lançada. Ex.: R$100 -> trabalhador R$85, CuidaGo R$15 antes da taxa Asaas.
+// Um único trabalhador aceita; conclusão confirmada libera o repasse na
+// carteira (payoutToUser/subconta Asaas, igual cuidador/locador).
+// ---------------------------------------------------------------------------
+const MISSION_PROFESSIONS = {
+  empacotador: '📦 Empacotador(a)', caixa: '🧾 Caixa', repositor: '🛒 Repositor(a)',
+  faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', outra: '🧺 Outra função',
+};
+const COMPANY_TYPES = { supermercado: '🛒 Supermercado / mercado', padaria: '🥖 Padaria', outra: '🏢 Outra empresa' };
+const MISSION_STATUS_LABEL = {
+  awaiting_payment: '💳 Aguardando pagamento da empresa', expired_unpaid: '⌛ Não paga (expirou)',
+  open: '🟢 Aberta — paga, aguardando trabalhador', accepted: '✅ Aceita por um trabalhador',
+  awaiting_confirmation: '🏁 Trabalhador concluiu — aguardando confirmação da empresa',
+  completed: '✔️ Concluída e repassada', cancelled: '✖️ Cancelada', expired: '⌛ Expirou sem trabalhador (valor devolvido)',
+};
+function missionsConfig() {
+  const c = (db.settings && db.settings.missions) || {};
+  const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 15;
+  return { commissionPct: pct };
+}
+function missionEndsAtMs(m) {
+  // Data/horário locais America/Sao_Paulo (UTC-3, sem horário de verão).
+  const t = Date.parse(m.date + 'T' + (m.endTime || '23:59') + ':00-03:00');
+  return Number.isFinite(t) ? t : null;
+}
+function missionView(m, viewer) {
+  if (!m) return null;
+  const company = findUserById(m.companyId);
+  const worker = m.workerId ? findUserById(m.workerId) : null;
+  const isCompany = viewer && viewer.id === m.companyId;
+  const isWorker = viewer && viewer.id === m.workerId;
+  const isManager = viewer && viewer.role === 'manager';
+  const out = {
+    id: m.id, profession: m.profession, professionLabel: MISSION_PROFESSIONS[m.profession] || m.profession,
+    title: m.title || '', description: m.description || '',
+    date: m.date, startTime: m.startTime, endTime: m.endTime,
+    address: m.address || null, addressText: m.address ? managerAddrText(m.address) : '',
+    companyId: m.companyId, companyName: (company && (company.companyName || company.name)) || 'Empresa',
+    companyType: company ? company.companyType || null : null,
+    companyTypeLabel: company && company.companyType ? (COMPANY_TYPES[company.companyType] || company.companyType) : '',
+    status: m.status, statusLabel: MISSION_STATUS_LABEL[m.status] || m.status,
+    workerAmount: m.workerAmount, // quanto o trabalhador recebe (sempre visível p/ ele decidir)
+    paymentMethod: m.paymentMethod, paidAt: m.paidAt || null,
+    workerId: m.workerId || null,
+    workerName: (isCompany || isManager || isWorker) && worker ? worker.name : null,
+    workerProfession: worker ? worker.workerProfession || null : null,
+    acceptedAt: m.acceptedAt || null, workerDoneAt: m.workerDoneAt || null,
+    completedAt: m.completedAt || null, cancelledAt: m.cancelledAt || null,
+    createdAt: m.createdAt, history: m.history || [],
+    mine: !!(isCompany || isWorker),
+  };
+  // Divisão interna: empresa (que paga) e Gestora veem valor/comissão/
+  // repasse; trabalhador vê só quanto ele recebe (padrão do app).
+  if (isCompany || isManager) {
+    out.amount = m.amount; out.total = m.amount;
+    out.commissionPct = m.commissionPct; out.commissionAmount = m.commissionAmount;
+    out.chargeAmount = m.chargeAmount != null ? m.chargeAmount : m.amount;
+    out.creditApplied = m.creditApplied || 0;
+    out.payment = m.payment || null;
+    out.paymentError = m.paymentError || null; out.pixUnavailable = !!m.pixUnavailable;
+    out.paymentExpiresAt = m.paymentExpiresAt || null;
+    out.refundNote = m.refundNote || null;
+  }
+  if (isManager) { out.companyEmail = company ? company.email : null; out.companyPhone = company ? company.phone : null;
+    out.workerEmail = worker ? worker.email : null; out.workerPhone = worker ? worker.phone : null; }
+  return out;
+}
+function missionNotify(mission, userIds, text, title) {
+  const ids = [...new Set((userIds || []).filter(Boolean))];
+  for (const id of ids) {
+    db.messages.push({ id: nextId('m'), orderId: null, missionId: mission.id,
+      toUserId: id, fromUserId: 'manager', fromRole: 'manager',
+      text, kind: 'mission', createdAt: Date.now() });
+  }
+  if (ids.length) sendPushToUsers(ids, { title: title || '🛒 Missões Empresas CuidaGo', body: text,
+    tag: 'mission-' + mission.id, url: '/', kind: 'mission', missionId: mission.id,
+    vibrate: [500, 150, 500, 150, 900] }, { urgency: 'high', ttl: 86400 });
+}
+async function createMissionCharge(mission, user) {
+  const customer = await ensureFamilyCustomer(user);
+  const due = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const charge = await asaasRequest('POST', '/payments', {
+    customer,
+    billingType: mission.paymentMethod === 'card' ? 'CREDIT_CARD' : 'PIX',
+    value: payableAmount(mission), dueDate: due,
+    description: 'CuidaGo — Missão Empresas 5x2 (' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' ' + mission.date + ' ' + mission.startTime + ')',
+    externalReference: 'mission:' + mission.id,
+  });
+  mission.paymentError = null; mission.pixUnavailable = false;
+  mission.payment = { provider: 'asaas', chargeId: charge.id, status: 'pending',
+    amount: payableAmount(mission), invoiceUrl: charge.invoiceUrl || null,
+    pixPayload: null, pixQrImage: null, createdAt: Date.now(), paidAt: null, lastCheckedAt: null };
+  if (mission.paymentMethod === 'pix') await ensurePixQr(mission.payment);
+  return mission.payment;
+}
+function markMissionPaid(mission, via) {
+  if (via === 'simulado' && !pagamentoSimuladoPermitido()) return false;
+  if (!mission.payment) mission.payment = { provider: pagamentoReal() ? 'asaas' : 'simulado', status: 'pending', amount: payableAmount(mission), createdAt: Date.now(), paidAt: null };
+  if (['paid', 'credited', 'refunded'].includes(mission.payment.status)) return false;
+  if (mission.status === 'cancelled') {
+    // Pagou depois de cancelar: vira crédito no app da empresa, sem reviver.
+    mission.total = mission.amount;
+    return creditLatePaidOrder(mission, mission.companyId, via, (amount) => {
+      missionNotify(mission, [mission.companyId, ...managerIds()],
+        '💳 O pagamento da missão foi confirmado depois do cancelamento. R$ ' + amount.toFixed(2).replace('.', ',') + ' viraram crédito no app da empresa para a próxima missão.',
+        '💳 Pagamento após cancelamento virou crédito');
+    });
+  }
+  if (['awaiting_payment', 'expired_unpaid'].includes(mission.status)) reReserveRestoredCredit(mission, mission.companyId, { orderId: mission.id });
+  mission.payment.status = 'paid';
+  mission.payment.paidChargeId = mission.payment.paidChargeId || mission.payment.chargeId || null;
+  mission.payment.paidAt = Date.now();
+  mission.payment.paidVia = via || null;
+  mission.paidAt = mission.payment.paidAt;
+  requestCardAnticipation(mission.payment, mission.paymentMethod).then(() => saveDb()).catch(() => {});
+  if (['awaiting_payment', 'expired_unpaid'].includes(mission.status)) {
+    mission.status = 'open';
+    mission.history = mission.history || [];
+    mission.history.push({ status: 'open', at: Date.now(), note: 'Pagamento confirmado (' + (via || '') + '); missão liberada para os trabalhadores.' });
+    const company = findUserById(mission.companyId);
+    missionNotify(mission, [mission.companyId],
+      '✅ Pagamento confirmado! Sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + ') já está visível para os trabalhadores. Você será avisado quando alguém aceitar.',
+      '🛒 Missão paga e aberta');
+    const workerIds = db.users.filter(x => x.role === 'worker' && !x.deletedAt && !x.disabledAt
+      && x.approvalStatus === 'approved').map(x => x.id);
+    missionNotify(mission, workerIds,
+      '🧺 MISSÃO PAGA nova: ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' em ' + ((company && (company.companyName || company.name)) || 'empresa')
+      + ' · ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime
+      + ' · você recebe R$ ' + Number(mission.workerAmount || 0).toFixed(2).replace('.', ',') + ' (' + (mission.paymentMethod === 'card' ? 'cartão: cai em até 2 dias úteis' : 'Pix: cai imediato na conclusão') + '). Abra o app e aceite — é um trabalhador só.',
+      '🧺 Nova missão paga — aceite no app');
+    missionNotify(mission, managerIds(),
+      '🛒 MISSÃO PAGA: ' + ((company && (company.companyName || company.name)) || 'Empresa') + ' lançou ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+      + ' ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime
+      + ' — empresa pagou R$ ' + Number(mission.amount || 0).toFixed(2).replace('.', ',')
+      + ' (trabalhador R$ ' + Number(mission.workerAmount || 0).toFixed(2).replace('.', ',')
+      + ' · CuidaGo R$ ' + Number(mission.commissionAmount || 0).toFixed(2).replace('.', ',') + ' = ' + mission.commissionPct + '%).',
+      '🛒 Missão Empresas paga');
+    return true;
+  }
+  return false;
+}
+async function refreshMissionPaymentStatus(mission, force) {
+  if (!pagamentoReal() || !mission.payment || !mission.payment.chargeId) return false;
+  if (['paid', 'credited', 'refunded'].includes(mission.payment.status)) return false;
+  if (!force && mission.payment.lastCheckedAt && Date.now() - mission.payment.lastCheckedAt < 10000) return false;
+  mission.payment.lastCheckedAt = Date.now();
+  if (mission.paymentMethod === 'pix' && mission.payment && !mission.payment.pixPayload) await ensurePixQr(mission.payment);
+  try {
+    const pay = await asaasRequest('GET', '/payments/' + mission.payment.chargeId);
+    const state = syncAsaasPayment(mission.payment, pay);
+    if (state === 'confirmed') { markMissionPaid(mission, 'polling'); await saveDb(); return true; }
+    if (state === 'risk_analysis' && mission.status === 'awaiting_payment') mission.paymentExpiresAt = Math.max(mission.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
+  } catch (e) { mission.payment.checkError = e.message; }
+  return false;
+}
+// Devolução p/ empresa (cancelou antes do aceite / expirou sem trabalhador):
+// tenta estorno Asaas da cobrança paga; sem provedor/erro, vira crédito no
+// app — o dinheiro nunca some em silêncio e o motivo fica registrado.
+async function refundMissionToCompany(mission, note) {
+  if (mission.refundedAt) return mission.refundNote || null;
+  const paid = mission.payment && mission.payment.status === 'paid';
+  mission.refundedAt = Date.now();
+  if (!paid) { restoreAppCredit(mission, mission.companyId, note || 'Crédito devolvido: missão não paga'); mission.refundNote = 'Sem pagamento confirmado: nada a estornar.'; return mission.refundNote; }
+  const creditPart = round2(mission.creditApplied || 0);
+  const asaasPart = round2(Math.max(0, (mission.amount || 0) - creditPart));
+  let refunded = false, refundError = null;
+  if (pagamentoReal() && asaasPart > 0 && mission.payment.chargeId) {
+    try {
+      await asaasRequest('POST', '/payments/' + mission.payment.chargeId + '/refund',
+        { value: asaasPart, description: 'CuidaGo Missões Empresas: ' + (note || 'missão cancelada/expirada') });
+      refunded = true;
+    } catch (e) { refundError = e.message; }
+  }
+  if (refunded) {
+    if (creditPart > 0) addFamilyCredit(mission.companyId, creditPart, mission.id, note || 'Crédito devolvido');
+    mission.payment.status = 'refunded';
+    mission.refundNote = 'Estorno de R$ ' + asaasPart.toFixed(2).replace('.', ',') + ' solicitado no Asaas' + (creditPart > 0 ? ' e R$ ' + creditPart.toFixed(2).replace('.', ',') + ' de crédito devolvidos no app' : '') + '. Prazo do banco/provedor.';
+  } else {
+    addFamilyCredit(mission.companyId, mission.amount, mission.id, note || 'Missão cancelada/expirada: valor virou crédito');
+    mission.payment.status = 'credited';
+    mission.refundNote = 'R$ ' + Number(mission.amount || 0).toFixed(2).replace('.', ',') + ' viraram crédito no app da empresa para a próxima missão'
+      + (refundError ? ' (estorno Asaas não concluído: ' + refundError + ')' : pagamentoReal() ? '' : ' (pagamento simulado local)') + '.';
+  }
+  mission.history = mission.history || [];
+  mission.history.push({ status: mission.status, at: Date.now(), note: mission.refundNote });
+  return mission.refundNote;
+}
+function expireMissions() {
+  let changed = false;
+  for (const m of (db.missions || [])) {
+    if (m.status === 'awaiting_payment' && m.paymentExpiresAt && Date.now() > m.paymentExpiresAt
+        && !(m.payment && m.payment.status === 'paid')) {
+      m.status = 'expired_unpaid';
+      restoreAppCredit(m, m.companyId, 'Crédito devolvido: missão não paga');
+      m.history = m.history || [];
+      m.history.push({ status: m.status, at: Date.now(), note: 'Pagamento não concluído no prazo; trabalhador nunca viu esta missão.' });
+      changed = true;
+    }
+  }
+  return changed;
+}
+// Missão aberta e paga cujo horário já passou sem aceite: expira e devolve
+// o valor à empresa (async por causa do estorno Asaas; chamado nas listas).
+async function expireOpenMissions() {
+  let changed = false;
+  for (const m of (db.missions || [])) {
+    if (m.status !== 'open') continue;
+    const ends = missionEndsAtMs(m);
+    if (!ends || Date.now() <= ends) continue;
+    m.status = 'expired'; m.expiredAt = Date.now();
+    await refundMissionToCompany(m, 'Missão expirou sem trabalhador');
+    missionNotify(m, [m.companyId, ...managerIds()],
+      '⌛ A missão de ' + (MISSION_PROFESSIONS[m.profession] || m.profession) + ' (' + m.date.split('-').reverse().join('/') + ' ' + m.startTime + ') expirou sem trabalhador aceitar. ' + (m.refundNote || ''),
+      '⌛ Missão expirou sem trabalhador');
+    changed = true;
+  }
+  if (changed) await saveDb();
+  return changed;
+}
+// Conclusão confirmada (empresa ou Gestora): repasse do trabalhador na
+// carteira padrão + comissão registrada na Gestora. Idempotente.
+async function settleMission(mission) {
+  if (mission.settledAt) return;
+  mission.settledAt = Date.now();
+  if (mission.workerId && mission.workerAmount > 0) {
+    const entry = await payoutToUser(mission.workerId, mission.workerAmount, 'mission', mission.id,
+      'CuidaGo Missão Empresas ' + mission.id, mission.paymentMethod, mission.payment);
+    mission.payoutEntryId = entry ? entry.id : null;
+  }
+  if (mission.commissionAmount > 0) {
+    const mgr = db.users.find(x => x.role === 'manager' && !x.deletedAt);
+    if (mgr) db.walletEntries.push({ id: nextId('w'), userId: mgr.id, orderId: null,
+      missionId: mission.id, type: 'credit', amount: round2(mission.commissionAmount),
+      status: 'available', kind: 'mission_commission', createdAt: Date.now() });
+  }
+}
 function validPhotoDataUrl(v) {
   return typeof v === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(v) && v.length <= 4 * 1024 * 1024;
 }
@@ -6801,7 +7084,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, companyName, companyType, companyAddress, workerProfession, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -6809,7 +7092,7 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport' || (role === 'driver' && vehicleTypes.includes('moto'))) role = vehicleTypes.includes('car') ? 'driver' : 'courier';
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia ou locações de camas e utensílios.');
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental', 'company', 'worker'].includes(role)) return sendErr(res, 400, 'Escolha como você vai entrar: cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia, locações, empresa (mercado/padaria) ou trabalhador de missões.');
     // Cadastro pelo Google (Bruno 2026-12-23): conta Google confirmada
     // dispensa criar senha e pergunta de segurança — a pessoa escolhe o
     // tipo e completa só as documentações. O código só é consumido no
@@ -6838,13 +7121,16 @@ async function handleApi(req, res, pathname, body) {
     if (termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso para concluir o cadastro.');
     if (termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'Os Termos de Uso foram atualizados. Recarregue a tela, leia e aceite a versão atual para concluir o cadastro.', { termsVersion: TERMS_VERSION });
     if (String(name).trim().split(/\s+/).length < 2) return sendErr(res, 400, 'Informe seu nome completo, igual ao documento.');
-    if (role !== 'pharmacy' && !validCpf(cpf)) return sendErr(res, 400, 'CPF inválido. Confira o número do seu CPF e tente de novo.');
+    if (!['pharmacy', 'company'].includes(role) && !validCpf(cpf)) return sendErr(res, 400, 'CPF inválido. Confira o número do seu CPF e tente de novo.');
     const sex = normalizeSex(rawSex);
     if (role === 'caregiver' && !sex) return sendErr(res, 400, professionalType === 'cleaner' ? 'Informe se você é mulher ou homem.' : 'Informe se você é mulher ou homem. A família pode escolher cuidadora mulher, cuidador homem ou tanto faz, e o app chama primeiro quem ela escolheu.');
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
+    if (role === 'company' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da empresa e tente de novo.');
+    if (role === 'company' && !COMPANY_TYPES[companyType]) return sendErr(res, 400, 'Informe o tipo da empresa: supermercado, padaria ou outra.');
+    if (role === 'worker' && !MISSION_PROFESSIONS[workerProfession]) return sendErr(res, 400, 'Informe sua profissão: empacotador, caixa, repositor, faxina, estoquista ou outra.');
     // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
-    const selfieCheck = role === 'pharmacy'
-      ? { ok:true, meta:{ status:'store-logo', method:'loja-usa-logotipo', checkedAt:Date.now() } }
+    const selfieCheck = ['pharmacy', 'company'].includes(role)
+      ? { ok:true, meta:{ status: role === 'company' ? 'company-no-face' : 'store-logo', method: role === 'company' ? 'empresa-sem-foto-de-rosto' : 'loja-usa-logotipo', checkedAt:Date.now() } }
       : validateLiveSelfie(photo, identityCapture, null);
     if (!selfieCheck.ok) return sendErr(res, 422, selfieCheck.error, { field: 'photo' });
     if (['courier','driver'].includes(role)) {
@@ -6855,12 +7141,13 @@ async function handleApi(req, res, pathname, body) {
     }
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
     if (role === 'rental' && !String(rentalAreas || city || '').trim()) return sendErr(res, 400, 'Locações: informe as cidades/bairros onde você entrega, monta e retira.');
+    if (role === 'company' && (!String(companyName || '').trim() || !cleanAddress(companyAddress))) return sendErr(res, 400, 'Empresa: informe nome da empresa, tipo, CNPJ e endereço completo (rua e cidade).');
     const docCtx = { name, cpf, cnh, cnpj };
     const documentVerification = {};
     const requiredDocs = professionalType === 'cleaner' ? [['background',backgroundCheck,'backgroundCheck']]
       : role === 'caregiver' ? [['certificate',certPhoto,'certPhoto'],['background',backgroundCheck,'backgroundCheck']]
       : ['courier','driver'].includes(role) ? [['cnh',cnhPhoto,'cnhPhoto'],['background',backgroundCheck,'backgroundCheck']]
-      : role === 'pharmacy' ? [['cnpj',cnpjDocument,'cnpjDocument']]
+      : ['pharmacy', 'company'].includes(role) ? [['cnpj',cnpjDocument,'cnpjDocument']]
       : [['identity',docPhoto,'docPhoto']];
     for (const [kind,dataUrl,field] of requiredDocs) {
       if (!dataUrl) return sendErr(res, 422, 'Envie o documento pedido: ' + DOCUMENT_LABELS[kind] + '.', { field });
@@ -6868,7 +7155,7 @@ async function handleApi(req, res, pathname, body) {
       if (!check.ok) return sendErr(res, check.status || 422, check.error, { field });
       documentVerification[kind] = check.meta;
     }
-    if (role !== 'pharmacy') consumeLiveSelfie(selfieCheck);
+    if (!['pharmacy', 'company'].includes(role)) consumeLiveSelfie(selfieCheck);
     const parsedBackgroundCheck = ['caregiver','courier','driver'].includes(role) ? parseBackgroundCheck(backgroundCheck, backgroundCheckName) : null;
     if (parsedBackgroundCheck) parsedBackgroundCheck.verification = documentVerification.background;
     const salt = crypto.randomBytes(16).toString('hex');
@@ -6880,7 +7167,7 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('u'), role, professionalType, name: String(name).trim().slice(0, 160), email: String(email).trim().slice(0, 160), phone: String(phone).trim().slice(0, 40), cpf: cpf || '', sex: role === 'caregiver' ? sex : null,
       passwordHash: hashPassword(effectivePassword, salt), salt,
       googleOnlyLogin: !!googleSignupRec && !password,
-      photo: role === 'pharmacy' ? null : (photo || null),
+      photo: ['pharmacy', 'company'].includes(role) ? null : (photo || null),
       termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       experienceYears: role === 'caregiver' ? (experienceYears ?? null) : null,
       certPhoto: role === 'caregiver' && professionalType !== 'cleaner' ? certPhoto : null,
@@ -6901,7 +7188,7 @@ async function handleApi(req, res, pathname, body) {
       // Cuidador/motorista/motoqueiro: liberação imediata após cadastro e
       // documentos obrigatórios completos, sem OK da Gestora (Bruno 2026-12-15).
       // Só loja/farmácia e locador continuam aguardando a Gestora.
-      approvalStatus: ['pharmacy', 'rental'].includes(role) ? 'pending' : 'approved',
+      approvalStatus: ['pharmacy', 'rental', 'company'].includes(role) ? 'pending' : 'approved',
       rentalName: role === 'rental' ? String(rentalName || '').trim().slice(0, 160) || null : null,
       rentalAreas: role === 'rental' ? String(rentalAreas || '').trim().slice(0, 300) : null,
       cnh: ['courier','driver'].includes(role) ? String(cnh).slice(0, 40) : null,
@@ -6911,15 +7198,22 @@ async function handleApi(req, res, pathname, body) {
         car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0, 12) : null,
       } : null,
       plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
-      city: ['courier','driver','rental'].includes(role) && city ? String(city).slice(0, 100) : null,
+      city: ['courier','driver','rental','worker'].includes(role) && city ? String(city).slice(0, 100) : null,
       vehicle: vehicleTypes.includes('car') ? String(vehicle).slice(0, 120) : null,
       motoPhoto: vehicleTypes.includes('moto') && validPhotoDataUrl(motoPhoto) ? motoPhoto : null,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role: professionalType || role }],
-      cnpj: role === 'pharmacy' ? String(cnpj).slice(0, 30) : null,
+      cnpj: ['pharmacy', 'company'].includes(role) ? String(cnpj).slice(0, 30) : null,
+      // Missoes Empresas 5x2 (Bruno 2026-12-30)
+      companyName: role === 'company' ? String(companyName).trim().slice(0, 160) : null,
+      companyType: role === 'company' ? companyType : null,
+      companyAddress: role === 'company' ? cleanAddress(companyAddress) : null,
+      responsible: role === 'company' ? String(responsible || name).trim().slice(0, 160) : null,
+      workerProfession: role === 'worker' ? workerProfession : null,
     };
     if (['family', 'rental'].includes(role)) user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
     if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
-    if (role === 'pharmacy') user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
+    if (['pharmacy', 'company'].includes(role)) user.documents.push({ type: 'cnpj', dataUrl: cnpjDocument, name: String(cnpjDocumentName || 'cnpj.pdf').slice(0,160), verification: documentVerification.cnpj, uploadedAt: Date.now() });
+    if (role === 'worker') user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
     // Pergunta de segurança definida já no cadastro (Bruno 2026-12-22):
     // e-mail + pergunta + resposta, para ela refazer a senha sozinha.
     // A tela de cadastro pede os três; aqui, se vier um, exige o par válido.
@@ -6942,7 +7236,7 @@ async function handleApi(req, res, pathname, body) {
     // Recheck SINCRONO antes do push: dois cadastros simultaneos com o
     // mesmo e-mail/documento nao criam duas contas (houve await de OCR).
     if (findUserByEmail(email)) return sendErr(res, 409, 'e-mail já cadastrado');
-    if (role !== 'pharmacy' && documentHashInUse(selfieCheck.meta.sha256, null)) return sendErr(res, 409, 'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.');
+    if (!['pharmacy', 'company'].includes(role) && documentHashInUse(selfieCheck.meta.sha256, null)) return sendErr(res, 409, 'Esta mesma foto já foi usada em outro cadastro. Tire uma foto nova do seu rosto agora.');
     if (role === 'family' && referralCode && db.settings.referral && db.settings.referral.enabled) {
       const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
       if (referrer) user.referredBy = referrer.id;
@@ -6959,7 +7253,7 @@ async function handleApi(req, res, pathname, body) {
       db.pharmacies.push(ph);
       user.pharmacyId = ph.id;
     }
-    if (['caregiver','courier','driver','pharmacy','rental'].includes(role)) await ensureCaregiverSubaccount(user);
+    if (['caregiver','courier','driver','pharmacy','rental','worker'].includes(role)) await ensureCaregiverSubaccount(user);
     notifyManagerRegistration(user, 'app');
     const token = newToken();
     db.sessions.push({ token, userId: user.id, createdAt: Date.now() });
@@ -6974,7 +7268,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'GET' && pathname === '/api/auth/google/start') {
     if (!googleLoginEnabled()) return redirectTo(res, '/?google_erro=nao_configurado');
     const q = new URL(req.url, 'http://localhost').searchParams;
-    const role = ['family','caregiver','cleaner','transport','pharmacy','rental'].includes(q.get('role')) ? q.get('role') : 'family';
+    const role = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'].includes(q.get('role')) ? q.get('role') : 'family';
     const state = crypto.randomBytes(24).toString('hex');
     for (const [k, v] of googleStates) if (v.expiresAt < Date.now()) googleStates.delete(k);
     googleStates.set(state, { role, expiresAt: Date.now() + 10 * 60 * 1000 });
@@ -7277,7 +7571,7 @@ async function handleApi(req, res, pathname, body) {
         : (ASAAS_WEBHOOK_TOKEN ? event : null);
       if (!antEvent) return sendJson(res, 200, { ok: true, ignored: 'antecipacao-sem-status-oficial' });
       const chargeId = ant.payment || (pay && pay.id) || null;
-      const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || []), ...(db.rentalOrders || [])];
+      const all = [...db.orders, ...(db.shopOrders || []), ...(db.deliveryOrders || []), ...(db.rentalOrders || []), ...(db.missions || [])];
       for (const o of all) {
         if (o.payment && chargeId && o.payment.chargeId === chargeId) {
           o.payment.anticipation = { ...(o.payment.anticipation || {}),
@@ -7359,6 +7653,33 @@ async function handleApi(req, res, pathname, body) {
       }
       else if (state === 'declined') { rentalOrder.paymentExpiresAt = Math.max(rentalOrder.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([rentalOrder.familyId], rentalOrder); }
       else if (state === 'risk_analysis') rentalOrder.paymentExpiresAt = Math.max(rentalOrder.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
+      await saveDb();
+      return sendJson(res, 200, { ok: true });
+    }
+    const mission = pay && ((db.missions || []).find(o => o.payment && o.payment.chargeId === pay.id)
+      || (pay.externalReference && String(pay.externalReference).startsWith('mission:')
+        ? (db.missions || []).find(o => o.id === String(pay.externalReference).slice(8)) : null));
+    if (mission) {
+      const foreignCharge = mission.payment && mission.payment.chargeId && pay.id !== mission.payment.chargeId && pay.id !== mission.payment.paidChargeId;
+      if (foreignCharge && ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status)) { await saveDb(); return sendJson(res, 200, { ok: true, ignored: 'cobranca antiga estornada' }); }
+      const state = mission.payment ? syncAsaasPayment(mission.payment, pay, event, !!ASAAS_WEBHOOK_TOKEN) : null;
+      if (state === 'confirmed') {
+        if (mission.payment.status === 'paid' && mission.payment.paidChargeId && pay.id !== mission.payment.paidChargeId) {
+          mission.total = mission.amount;
+          if (creditDuplicateCharge(mission, mission.companyId, pay)) missionNotify(mission, [mission.companyId, ...managerIds()], '💳 Pagamento duplicado da missão confirmado: o valor extra virou crédito no app da empresa.', '💳 Pagamento duplicado virou crédito');
+        } else { mission.payment.paidChargeId = mission.payment.paidChargeId || pay.id; markMissionPaid(mission, 'webhook'); }
+      }
+      else if (state === 'refunded') {
+        mission.paymentRefundedAt = Date.now();
+        if (['open','accepted','awaiting_confirmation'].includes(mission.status)) mission.status = 'cancelled';
+        mission.history = mission.history || [];
+        mission.history.push({ status: mission.status, at: Date.now(), note: 'Pagamento estornado/chargeback no Asaas. Missão interrompida e repasse bloqueado.' });
+        missionNotify(mission, [mission.companyId, mission.workerId, ...managerIds()],
+          '⚠️ O pagamento desta missão foi estornado/contestado no Asaas. A missão foi interrompida. Fale com a Prepara Téc.',
+          '⚠️ Pagamento estornado/chargeback');
+      }
+      else if (state === 'declined') { mission.paymentExpiresAt = Math.max(mission.paymentExpiresAt || 0, Date.now() + 30 * 60000); notifyCardDeclined([mission.companyId], mission); }
+      else if (state === 'risk_analysis') mission.paymentExpiresAt = Math.max(mission.paymentExpiresAt || 0, Date.now() + 2 * 3600000);
       await saveDb();
       return sendJson(res, 200, { ok: true });
     }
@@ -7747,7 +8068,7 @@ async function handleApi(req, res, pathname, body) {
     const kind = kindByType[String(type||'').toLowerCase()];
     if (!kind) return sendErr(res, 422, 'Escolha o documento certo para conferir: RG/CNH, CNH ou CNPJ. Documento genérico não entra.');
     if (kind === 'cnh' && !['courier','driver'].includes(u.role)) return sendErr(res, 403, 'CNH é para motorista/motoqueiro.');
-    if (kind === 'cnpj' && u.role !== 'pharmacy') return sendErr(res, 403, 'CNPJ é para loja/farmácia.');
+    if (kind === 'cnpj' && !['pharmacy', 'company'].includes(u.role)) return sendErr(res, 403, 'CNPJ é para loja/farmácia e empresa das missões.');
     const ph = u.role === 'pharmacy' ? pharmacyOf(u) : null;
     const check = await validateRegistrationDocument(kind, dataUrl, { name: u.name, cpf: u.cpf, cnh: u.cnh, cnpj: u.cnpj || (ph && ph.cnpj), exceptUserId: u.id });
     if (!check.ok) return sendErr(res, check.status || 422, check.error, { field: type });
@@ -7796,6 +8117,7 @@ async function handleApi(req, res, pathname, body) {
       dynamicDemandWaiting: st.dynamicPricing && st.dynamicPricing.enabled ? dynamicWaitingCount() : 0,
       insurance: st.insurance && st.insurance.enabled ? { enabled: true, text: st.insurance.text || '' } : { enabled: false, text: '' },
       cardInstallments: st.cardInstallments, nearbyCaregivers: st.nearbyCaregivers,
+      missions: missionsConfig(),
       shop: st.shop ? { enabled: !!st.shop.enabled, pickupAddress: st.shop.pickupAddress, pickupEnabled: st.shop.pickupEnabled, deliveryEnabled: st.shop.deliveryEnabled, deliveryFee: st.shop.deliveryFee, deliveryPerKm: st.shop.deliveryPerKm, freeAbove: st.shop.freeAbove } : null,
       identityDocumentCheckV1: true, liveSelfieRequired: true, documentOcrRequired: true,
     };
@@ -7840,6 +8162,10 @@ async function handleApi(req, res, pathname, body) {
     }
     if (s.rental && typeof s.rental === 'object' && typeof s.rental.commissionPct === 'number') {
       db.settings.rental = { commissionPct: Math.min(90, Math.max(0, s.rental.commissionPct)) };
+    }
+    if (s.missions && typeof s.missions === 'object' && typeof s.missions.commissionPct === 'number') {
+      if (!(s.missions.commissionPct >= 0 && s.missions.commissionPct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
+      db.settings.missions = { commissionPct: s.missions.commissionPct };
     }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
@@ -8580,7 +8906,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // Carteira: cuidador SOLICITA saque; Gestora aprova e paga (Asaas/transferencia).
   if (method === 'POST' && pathname === '/api/wallet/withdraw-request') {
-    const u = needRole(['caregiver','courier','driver','pharmacy','rental']); if (!u) return;
+    const u = needRole(['caregiver','courier','driver','pharmacy','rental','worker']); if (!u) return;
     const amount = round2(Number(body && body.amount));
     const pixKey = String((body && body.pixKey) || '').trim();
     if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor do saque.');
@@ -8594,7 +8920,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { request: reqRec, note: 'Pedido de saque enviado para a Gestora aprovar e pagar. Não é saque instantâneo.' });
   }
   if (method === 'POST' && pathname === '/api/wallet/withdraw') {
-    const u = needRole(['caregiver', 'courier', 'driver', 'pharmacy', 'rental', 'manager']); if (!u) return;
+    const u = needRole(['caregiver', 'courier', 'driver', 'pharmacy', 'rental', 'worker', 'manager']); if (!u) return;
     const amount = Number(body && body.amount);
     const pixKey = body && body.pixKey;
     if (!amount || amount <= 0) return sendErr(res, 400, 'valor inválido');
@@ -10912,6 +11238,258 @@ async function handleApi(req, res, pathname, body) {
   }
 
   // ---- Orders ---------------------------------------------------------------
+  // ---- Missões Empresas 5x2 (Bruno 2026-12-30) ---------------------------
+  // Empresa lança e paga antes; trabalhador só vê/aceita missão paga.
+  if (method === 'POST' && pathname === '/api/missions') {
+    const u = needRole(['company']); if (!u) return;
+    if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Sua empresa ainda aguarda aprovação da Gestora para lançar missões. Assim que aprovar, você lança e paga aqui mesmo.');
+    const b = body || {};
+    const profession = String(b.profession || '');
+    if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista ou outra.');
+    const date = String(b.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T12:00:00-03:00'))) return sendErr(res, 400, 'Informe o dia da missão.');
+    const todaySp = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
+    if (date < todaySp) return sendErr(res, 400, 'O dia da missão já passou. Escolha hoje ou um dia futuro.');
+    const startTime = String(b.startTime || ''), endTime = String(b.endTime || '');
+    if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || endTime <= startTime) return sendErr(res, 400, 'Informe horário de início e fim da missão (fim depois do início).');
+    const amount = round2(Number(b.amount));
+    if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão (mínimo R$ 10,00). É o valor total que sua empresa paga; o trabalhador recebe esse valor menos a comissão do CuidaGo mostrada na tela.');
+    const address = cleanAddress(b.address) || (u.companyAddress ? { ...u.companyAddress } : null);
+    if (!address) return sendErr(res, 400, 'Informe o local da missão: rua e cidade (pode ser o endereço da empresa).');
+    const paymentMethod = b.paymentMethod === 'card' ? 'card' : 'pix';
+    // Snapshot da comissão vigente: mudar a taxa na Gestora depois NÃO
+    // muda missão já lançada (nem paga, nem aguardando pagamento).
+    const commissionPct = missionsConfig().commissionPct;
+    const commissionAmount = round2(amount * commissionPct / 100);
+    const workerAmount = round2(amount - commissionAmount);
+    const credit = reserveAppCredit(u.id, amount, {});
+    const mission = {
+      id: nextId('ms'), companyId: u.id, profession,
+      title: String(b.title || '').trim().slice(0, 140),
+      description: String(b.description || '').trim().slice(0, 1000),
+      date, startTime, endTime, address,
+      amount, total: amount, commissionPct, commissionAmount, workerAmount,
+      creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
+      status: 'awaiting_payment', paymentMethod, payment: null,
+      paymentError: null, pixUnavailable: false,
+      paymentExpiresAt: Date.now() + 2 * 3600000,
+      workerId: null, acceptedAt: null, workerDoneAt: null, completedAt: null,
+      settledAt: null, payoutEntryId: null, refundedAt: null, refundNote: null,
+      history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Missão lançada pela empresa; trabalhador só vê depois do pagamento confirmado.' }],
+      createdAt: Date.now(),
+    };
+    db.missions = db.missions || [];
+    db.missions.push(mission);
+    if (credit.chargeAmount <= 0) {
+      // Crédito no app cobriu tudo: já nasce paga/aberta.
+      mission.payment = { provider: 'credito_app', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
+      markMissionPaid(mission, 'credito_app');
+    } else if (!pagamentoReal()) {
+      // Sem Asaas (teste local): cobrança simulada pendente; só libera no
+      // "Já paguei — conferir" e só fora de produção (pagamentoSimuladoPermitido).
+      mission.payment = { provider: 'simulado', status: 'pending', amount: credit.chargeAmount, createdAt: Date.now(), paidAt: null };
+    } else {
+      try { await createMissionCharge(mission, u); }
+      catch (e) {
+        if (isPixUnavailable(e.message)) { mission.pixUnavailable = true; mission.paymentError = PIX_AGUARDANDO_MSG; }
+        else mission.paymentError = 'Não foi possível gerar a cobrança: ' + e.message + ' Tente de novo ou pague com cartão.';
+      }
+    }
+    await saveDb();
+    return sendJson(res, 201, { mission: missionView(mission, u) });
+  }
+  if (method === 'GET' && pathname === '/api/missions') {
+    const u = needRole(['company', 'worker', 'manager']); if (!u) return;
+    let changed = expireMissions();
+    if (await expireOpenMissions()) changed = true;
+    const all = db.missions || [];
+    if (u.role === 'company') {
+      for (const m of all.filter(x => x.companyId === u.id && x.status === 'awaiting_payment')) {
+        if (await refreshMissionPaymentStatus(m)) changed = true;
+      }
+    }
+    if (changed) await saveDb();
+    let list;
+    if (u.role === 'manager') list = all;
+    else if (u.role === 'company') list = all.filter(m => m.companyId === u.id);
+    else list = all.filter(m => m.workerId === u.id
+      || (m.status === 'open' && m.payment && m.payment.status === 'paid')); // não paga = invisível
+    return sendJson(res, 200, {
+      missions: list.map(m => missionView(m, u)).sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime) || b.createdAt - a.createdAt),
+      commissionPct: missionsConfig().commissionPct,
+      professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
+    });
+  }
+  const mMission = pathname.match(/^\/api\/missions\/([^/]+)\/(payment-check|payment-retry|accept|worker-done|confirm|cancel)$/);
+  if (method === 'POST' && mMission) {
+    const u = needAuth(); if (!u) return;
+    const mission = (db.missions || []).find(m => m.id === mMission[1]);
+    if (!mission) return sendErr(res, 404, 'Missão não encontrada.');
+    const action = mMission[2];
+    const isOwner = u.role === 'company' && mission.companyId === u.id;
+    if (action === 'payment-check') {
+      if (!isOwner) return sendErr(res, 403, 'Só a empresa dona da missão confere o pagamento.');
+      if (!pagamentoReal() && mission.status === 'awaiting_payment') markMissionPaid(mission, 'simulado');
+      else await refreshMissionPaymentStatus(mission, true);
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u) });
+    }
+    if (action === 'payment-retry') {
+      if (!isOwner) return sendErr(res, 403, 'Só a empresa dona da missão troca o meio de pagamento.');
+      if (!['awaiting_payment', 'expired_unpaid'].includes(mission.status)) return sendErr(res, 409, 'Esta missão não está aguardando pagamento.');
+      const wantMethod = body && body.paymentMethod === 'card' ? 'card' : body && body.paymentMethod === 'pix' ? 'pix' : null;
+      mission.paymentExpiresAt = Date.now() + 2 * 3600000;
+      if (mission.status === 'expired_unpaid') { reReserveRestoredCredit(mission, u.id, { orderId: mission.id }); mission.status = 'awaiting_payment'; }
+      if ((wantMethod && wantMethod !== mission.paymentMethod) || (mission.payment && mission.payment.status === 'declined')) {
+        if (mission.payment && mission.payment.chargeId) {
+          try {
+            const g = await guardChargeReplacement(mission.payment);
+            if (g.confirmed) { markMissionPaid(mission, 'polling'); await saveDb(); return sendJson(res, 200, { mission: missionView(mission, u) }); }
+          } catch (e) { return sendErr(res, e.statusCode || 409, e.message); }
+          mission._prevChargeIds = [...new Set([...(mission._prevChargeIds || []), mission.payment.chargeId])];
+        }
+        mission.payment = null;
+        if (wantMethod) mission.paymentMethod = wantMethod;
+      }
+      if (!pagamentoReal()) {
+        if (!mission.payment) mission.payment = { provider: 'simulado', status: 'pending', amount: payableAmount(mission), createdAt: Date.now(), paidAt: null };
+        mission.paymentError = null;
+      } else if (!mission.payment || !mission.payment.chargeId) {
+        try {
+          mission.paymentError = null;
+          await createMissionCharge(mission, u);
+          if (mission._prevChargeIds) { mission.payment.previousChargeIds = mission._prevChargeIds; delete mission._prevChargeIds; }
+        } catch (e) {
+          if (isPixUnavailable(e.message)) { mission.pixUnavailable = true; mission.paymentError = PIX_AGUARDANDO_MSG; }
+          else mission.paymentError = 'Não foi possível gerar a cobrança: ' + e.message + ' Tente de novo ou pague com cartão.';
+        }
+      } else if (mission.paymentMethod === 'pix' && !mission.payment.pixPayload) {
+        await ensurePixQr(mission.payment);
+      }
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u) });
+    }
+    if (action === 'accept') {
+      if (u.role !== 'worker') return sendErr(res, 403, 'Só trabalhador cadastrado aceita missão.');
+      if (u.approvalStatus !== 'approved' || u.disabledAt) return sendErr(res, 403, 'Seu cadastro de trabalhador não está liberado para aceitar missões. Fale com a Prepara Téc.');
+      if (needsFacePhoto(u)) return sendErr(res, 403, 'Coloque a foto do seu rosto ao vivo na aba Conta para aceitar missões.');
+      // Aceite único e atômico: a checagem e a gravação são síncronas,
+      // sem await no meio — o segundo trabalhador sempre recebe 409.
+      if (mission.status !== 'open' || !mission.payment || mission.payment.status !== 'paid') {
+        return sendErr(res, 409, mission.workerId && mission.workerId !== u.id
+          ? 'Outro trabalhador já aceitou esta missão.'
+          : 'Esta missão não está aberta para aceite (só missão paga aparece para aceitar).');
+      }
+      const conflict = (db.missions || []).find(m => m.id !== mission.id && m.workerId === u.id
+        && ['accepted', 'awaiting_confirmation'].includes(m.status) && m.date === mission.date
+        && m.startTime < mission.endTime && mission.startTime < m.endTime);
+      if (conflict) return sendErr(res, 409, 'Você já tem outra missão aceita neste dia e horário (' + conflict.startTime + '–' + conflict.endTime + ').');
+      mission.workerId = u.id;
+      mission.status = 'accepted';
+      mission.acceptedAt = Date.now();
+      mission.history = mission.history || [];
+      mission.history.push({ status: 'accepted', at: Date.now(), note: 'Aceita por ' + u.name + ' (' + (MISSION_PROFESSIONS[u.workerProfession] || u.workerProfession || 'trabalhador') + ').' });
+      const company = findUserById(mission.companyId);
+      missionNotify(mission, [mission.companyId],
+        '✅ ' + u.name + ' aceitou sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+        + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + ' em ' + managerAddrText(mission.address) + '). No fim, confirme a conclusão no app para liberar o repasse dele.',
+        '✅ Trabalhador aceitou sua missão');
+      missionNotify(mission, managerIds(),
+        '✅ Missão aceita: ' + u.name + ' vai fazer ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+        + ' em ' + ((company && (company.companyName || company.name)) || 'empresa') + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + ').',
+        '✅ Missão Empresas aceita');
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u), message: '✅ Missão aceita! Compareça ' + mission.date.split('-').reverse().join('/') + ' às ' + mission.startTime + ' em ' + managerAddrText(mission.address) + '. Você recebe ' + 'R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + ' ao concluir.' });
+    }
+    if (action === 'worker-done') {
+      if (u.role !== 'worker' || mission.workerId !== u.id) return sendErr(res, 403, 'Só o trabalhador que aceitou marca a missão como concluída.');
+      if (mission.status !== 'accepted') return sendErr(res, 409, 'Esta missão não está em andamento para concluir.');
+      mission.status = 'awaiting_confirmation';
+      mission.workerDoneAt = Date.now();
+      mission.history = mission.history || [];
+      mission.history.push({ status: 'awaiting_confirmation', at: Date.now(), note: 'Trabalhador marcou como concluída; aguardando confirmação da empresa.' });
+      missionNotify(mission, [mission.companyId],
+        '🏁 ' + u.name + ' marcou a missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' como concluída. Confira e toque em "Confirmar conclusão" no app para liberar o repasse de R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + ' para ele.',
+        '🏁 Missão concluída — confirme no app');
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u), message: '🏁 Conclusão registrada! Assim que a empresa confirmar, seu repasse cai na carteira.' });
+    }
+    if (action === 'confirm') {
+      if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Só a empresa (ou a Gestora) confirma a conclusão e libera o repasse.');
+      if (!['accepted', 'awaiting_confirmation'].includes(mission.status)) return sendErr(res, 409, 'Esta missão não está aguardando confirmação de conclusão.');
+      if (mission.paymentRefundedAt || (mission.payment && mission.payment.status === 'refunded')) return sendErr(res, 409, 'O pagamento desta missão foi estornado/contestado. Repasse bloqueado — fale com a Gestora.');
+      mission.status = 'completed';
+      mission.completedAt = Date.now();
+      mission.history = mission.history || [];
+      mission.history.push({ status: 'completed', at: Date.now(), note: 'Conclusão confirmada por ' + (u.role === 'manager' ? 'Gestora' : 'empresa') + '; repasse liberado.' });
+      await settleMission(mission);
+      const worker = mission.workerId ? findUserById(mission.workerId) : null;
+      missionNotify(mission, [mission.workerId],
+        '💰 Repasse liberado: R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + ' da missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
+        + ' (' + (mission.paymentMethod === 'card' ? 'cartão: cai em até 2 dias úteis na carteira' : 'Pix: já disponível na carteira') + '). Veja na aba Carteira e solicite o saque quando quiser.',
+        '💰 Repasse da missão liberado');
+      missionNotify(mission, managerIds(),
+        '✔️ Missão concluída e repassada: ' + ((worker && worker.name) || 'trabalhador') + ' recebeu R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',')
+        + '; CuidaGo ficou com R$ ' + Number(mission.commissionAmount).toFixed(2).replace('.', ',') + ' (' + mission.commissionPct + '% de R$ ' + Number(mission.amount).toFixed(2).replace('.', ',') + ', antes da taxa Asaas).',
+        '✔️ Missão Empresas concluída');
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u), message: '✔️ Conclusão confirmada e repasse liberado para o trabalhador.' });
+    }
+    if (action === 'cancel') {
+      if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Só a empresa dona (ou a Gestora) cancela a missão.');
+      if (['completed', 'cancelled', 'expired'].includes(mission.status)) return sendErr(res, 409, 'Esta missão já terminou e não pode ser cancelada.');
+      if (['accepted', 'awaiting_confirmation'].includes(mission.status) && u.role !== 'manager') {
+        return sendErr(res, 409, 'Um trabalhador já aceitou esta missão. Para cancelar agora, fale com a Gestora — o valor pago está reservado para ele.');
+      }
+      const wasPaid = mission.payment && mission.payment.status === 'paid';
+      mission.status = 'cancelled';
+      mission.cancelledAt = Date.now();
+      mission.history = mission.history || [];
+      mission.history.push({ status: 'cancelled', at: Date.now(), note: 'Cancelada por ' + (u.role === 'manager' ? 'Gestora' : 'empresa') + (body && body.reason ? ': ' + String(body.reason).slice(0, 300) : '') + '.' });
+      let refundNote = null;
+      if (wasPaid) refundNote = await refundMissionToCompany(mission, 'Missão cancelada antes do aceite');
+      else restoreAppCredit(mission, mission.companyId, 'Crédito devolvido: missão cancelada sem pagar');
+      if (mission.workerId) missionNotify(mission, [mission.workerId],
+        '⚠️ A missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + ') foi cancelada pela Gestora. Não compareça.',
+        '⚠️ Missão cancelada');
+      await saveDb();
+      return sendJson(res, 200, { mission: missionView(mission, u), message: 'Missão cancelada.' + (refundNote ? ' ' + refundNote : '') });
+    }
+  }
+  if (method === 'GET' && pathname === '/api/manager/missions') {
+    const u = needRole(['manager']); if (!u) return;
+    expireMissions();
+    await expireOpenMissions();
+    const person = x => {
+      const out = sanitizeUserLight(x);
+      out.missionsCount = (db.missions || []).filter(m => m.companyId === x.id || m.workerId === x.id).length;
+      return out;
+    };
+    const missions = (db.missions || []).map(m => missionView(m, u)).sort((a, b) => b.createdAt - a.createdAt);
+    return sendJson(res, 200, {
+      commissionPct: missionsConfig().commissionPct,
+      professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
+      missions,
+      companies: db.users.filter(x => x.role === 'company' && !x.deletedAt).map(person),
+      workers: db.users.filter(x => x.role === 'worker' && !x.deletedAt).map(person),
+      totals: {
+        missions: missions.length,
+        open: missions.filter(m => m.status === 'open').length,
+        awaitingPayment: missions.filter(m => m.status === 'awaiting_payment').length,
+        completed: missions.filter(m => m.status === 'completed').length,
+        commissionEarned: round2(missions.filter(m => m.status === 'completed').reduce((a, m) => a + (m.commissionAmount || 0), 0)),
+        workerPaid: round2(missions.filter(m => m.status === 'completed').reduce((a, m) => a + (m.workerAmount || 0), 0)),
+      },
+    });
+  }
+  if ((method === 'PUT' || method === 'PATCH') && pathname === '/api/manager/missions/config') {
+    const u = needRole(['manager']); if (!u) return;
+    const pct = Number(body && body.commissionPct);
+    if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
+    db.settings.missions = { commissionPct: pct };
+    await saveDb();
+    return sendJson(res, 200, { commissionPct: pct, message: '✅ Comissão das Missões Empresas agora é ' + pct + '% para as PRÓXIMAS missões. Missão já lançada mantém a taxa travada dela.' });
+  }
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
     if (facePhotoError(u)) return sendErr(res, 403, facePhotoError(u), { field: 'photo', needsFacePhoto: true });
@@ -12299,7 +12877,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate, rentalName, rentalAreas } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate, rentalName, rentalAreas, companyName, companyType, companyAddress, workerProfession } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -12307,7 +12885,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
     if (role === 'courier') vehicleTypes = ['moto'];
     if (role === 'driver' && !vehicleTypes.length) vehicleTypes = ['car'];
     if (role === 'transport') { if (!vehicleTypes.length) return sendErr(res, 400, 'Selecione moto, carro ou os dois.'); role = vehicleTypes.includes('car') ? 'driver' : 'courier'; }
-    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
+    if (!['family', 'caregiver', 'courier', 'driver', 'pharmacy', 'rental', 'company', 'worker'].includes(role)) return sendErr(res, 400, 'Escolha o tipo de cadastro.');
     if (!name || !String(name).trim()) return sendErr(res, 400, 'Informe o nome da pessoa.');
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return sendErr(res, 400, 'Informe um e-mail válido para a pessoa entrar no app.');
@@ -12332,7 +12910,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       photo: null, termsAcceptedAt: Date.now(), termsVersion: TERMS_VERSION,
       termsHistory: [{ version: TERMS_VERSION, at: Date.now(), role, via: 'cadastro-manual-gestora' }],
       experienceYears: role === 'caregiver' && experienceYears !== '' && experienceYears != null ? Number(experienceYears) : null,
-      certPhoto: null, cnhPhoto: null, identityVerification: role === 'pharmacy' ? { status:'store-logo', method:'loja-usa-logotipo' } : { status:'pending-live-selfie', method:'cadastro-manual-gestora' }, documentVerification: manualDocumentVerification, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
+      certPhoto: null, cnhPhoto: null, identityVerification: role === 'pharmacy' ? { status:'store-logo', method:'loja-usa-logotipo' } : role === 'company' ? { status:'company-no-face', method:'cadastro-manual-gestora' } : { status:'pending-live-selfie', method:'cadastro-manual-gestora' }, documentVerification: manualDocumentVerification, backgroundCheck: parsedBackgroundCheck, lastLocation: null,
       // Entra automático; sem documento ainda fica marcado como pendente
       // de documento nas listas da Gestora (certificado/atestado faltando).
       certReview: role === 'caregiver' ? 'approved' : null,
@@ -12342,17 +12920,22 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       createdManuallyByManager: true,
       // Locador novo fica pendente da Gestora (Bruno 2026-12-23), mesmo
       // cadastrado na mão: aprova na aba Locações quando conferir.
-      approvalStatus: role === 'rental' ? 'pending' : 'approved', disabledAt: null,
+      approvalStatus: ['rental', 'company'].includes(role) ? 'pending' : 'approved', disabledAt: null,
       rentalName: role === 'rental' ? String(rentalName || '').trim().slice(0, 160) || null : null,
       rentalAreas: role === 'rental' ? String(rentalAreas || '').trim().slice(0, 300) : null,
       cnh: ['courier','driver'].includes(role) ? String(cnh || '').slice(0, 40) : null,
       vehicleTypes: ['courier','driver'].includes(role) ? vehicleTypes : [],
       plates: ['courier','driver'].includes(role) ? { moto: vehicleTypes.includes('moto') ? String(motoPlate || plate || '').toUpperCase().slice(0,12) : null, car: vehicleTypes.includes('car') ? String(carPlate || plate || '').toUpperCase().slice(0,12) : null } : null,
       plate: ['courier','driver'].includes(role) ? String((vehicleTypes.includes('car') ? (carPlate || plate) : (motoPlate || plate)) || '').toUpperCase().slice(0, 12) : null,
-      city: ['courier','driver','rental'].includes(role) ? String(city || '').slice(0, 100) || null : null,
+      city: ['courier','driver','rental','worker'].includes(role) ? String(city || '').slice(0, 100) || null : null,
       vehicle: vehicleTypes.includes('car') ? String(vehicle || '').slice(0, 120) : null,
       motoPhoto: null,
-      cnpj: role === 'pharmacy' ? String(cnpj || '').slice(0, 30) : null,
+      cnpj: ['pharmacy', 'company'].includes(role) ? String(cnpj || '').slice(0, 30) : null,
+      companyName: role === 'company' ? String(companyName || name).trim().slice(0, 160) : null,
+      companyType: role === 'company' ? (COMPANY_TYPES[companyType] ? companyType : 'outra') : null,
+      companyAddress: role === 'company' ? (cleanAddress(companyAddress) || { street: 'Endereço a completar', number: '', neighborhood: '', city: city || 'Contagem', complement: '', lat: null, lng: null }) : null,
+      responsible: role === 'company' ? String(responsible || name).slice(0, 160) : null,
+      workerProfession: role === 'worker' ? (MISSION_PROFESSIONS[workerProfession] ? workerProfession : 'outra') : null,
     };
     ensureUserExtras(user);
     db.users.push(user);
@@ -12365,7 +12948,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       db.pharmacies.push(ph);
       user.pharmacyId = ph.id;
     }
-    if (['caregiver','courier','driver','pharmacy','rental'].includes(role)) await ensureCaregiverSubaccount(user);
+    if (['caregiver','courier','driver','pharmacy','rental','worker'].includes(role)) await ensureCaregiverSubaccount(user);
     notifyManagerRegistration(user, 'manual');
     await saveDb();
     return sendJson(res, 201, sanitizeUser(user, true));
@@ -12407,6 +12990,17 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       if (b.vehicle != null) target.vehicle = String(b.vehicle).slice(0, 120);
     }
     if (target.role === 'caregiver' && b.experienceYears != null && b.experienceYears !== '') target.experienceYears = Number(b.experienceYears);
+    if (target.role === 'company') {
+      if (b.companyName != null && String(b.companyName).trim()) target.companyName = String(b.companyName).trim().slice(0, 160);
+      if (b.companyType != null && COMPANY_TYPES[b.companyType]) target.companyType = b.companyType;
+      if (b.cnpj != null) { if (b.cnpj && !validCnpj(b.cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da empresa.'); target.cnpj = String(b.cnpj).slice(0, 30); }
+      if (b.responsible != null) target.responsible = String(b.responsible).slice(0, 160);
+      if (b.companyAddress) { const addr = cleanAddress(b.companyAddress); if (!addr) return sendErr(res, 400, 'Endereço da empresa: informe rua e cidade.'); target.companyAddress = addr; }
+    }
+    if (target.role === 'worker') {
+      if (b.workerProfession != null && MISSION_PROFESSIONS[b.workerProfession]) target.workerProfession = b.workerProfession;
+      if (b.city != null) target.city = String(b.city).slice(0, 100);
+    }
     if (b.disabled != null) {
       target.disabledAt = b.disabled ? Date.now() : null;
       if (b.disabled) {
@@ -12414,7 +13008,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
         db.sessions = db.sessions.filter(x => x.userId !== target.id);
         db.pushSubs = (db.pushSubs || []).filter(x => x.userId !== target.id);
       }
-      if (['courier','driver','pharmacy','rental'].includes(target.role)) {
+      if (['courier','driver','pharmacy','rental','company','worker'].includes(target.role)) {
         target.approvalStatus = b.disabled ? 'disabled' : 'approved';
       }
     }
