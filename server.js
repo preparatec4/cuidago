@@ -6637,7 +6637,7 @@ function refundRentalAsCredit(order, note) {
 // ---------------------------------------------------------------------------
 const MISSION_PROFESSIONS = {
   empacotador: '📦 Empacotador(a)', caixa: '🧾 Caixa', repositor: '🛒 Repositor(a)',
-  faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', cuidador: '💙 Cuidador(a) de idosos', outra: '🧺 Outra função',
+  faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', outra: '🧺 Outra função',
 };
 const COMPANY_TYPES = { supermercado: '🛒 Supermercado / mercado', padaria: '🥖 Padaria', casa_repouso: '🏡 Casa de repouso / ILPI', clinica: '🏥 Clínica / hospital', farmacia: '💊 Farmácia', restaurante: '🍽️ Restaurante / lanchonete', varejo: '🏪 Loja / varejo', outra: '🏢 Outra empresa' };
 const MISSION_STATUS_LABEL = {
@@ -11412,7 +11412,7 @@ async function handleApi(req, res, pathname, body) {
     if (!u.companyPhoto) return sendErr(res, 422, 'Envie a foto da empresa (logotipo ou fachada) na aba Conta para lançar missões.', { field: 'companyPhoto' });
     const b = body || {};
     const profession = String(b.profession || '');
-    if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista, cuidador ou outra.');
+    if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista ou outra. Cuidador não entra nas missões de empresa.');
     const date = String(b.date || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date+'T12:00:00-03:00').toISOString().slice(0,10)!==date) return sendErr(res, 400, 'Informe o dia da missão.');
     const todaySp = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
@@ -11728,9 +11728,9 @@ async function handleApi(req, res, pathname, body) {
     const prof = String(q.get('profession') || ''), city = String(q.get('city') || '').trim().toLowerCase();
     const list = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
       && MISSION_PRO_ROLES.includes(x.role))
-      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'caregiver' ? 'cuidador' : x.role === 'worker' ? (x.workerProfession || 'outra') : 'outra',
-        professionLabel: x.role === 'caregiver' ? MISSION_PROFESSIONS.cuidador : x.role === 'driver' ? '🚗 Motorista' : x.role === 'courier' ? '🛵 Motoqueiro' : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
-        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'cuidador cadastrado' : x.role === 'driver' ? 'motorista cadastrado' : x.role === 'courier' ? 'motoqueiro cadastrado' : 'trabalhador de missões' }))
+      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'worker' ? (MISSION_PROFESSIONS[x.workerProfession] ? x.workerProfession : 'outra') : 'outra',
+        professionLabel: x.role === 'caregiver' ? '🧺 Profissional cadastrado' : x.role === 'driver' ? '🚗 Motorista' : x.role === 'courier' ? '🛵 Motoqueiro' : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
+        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'profissional cadastrado' : x.role === 'driver' ? 'motorista cadastrado' : x.role === 'courier' ? 'motoqueiro cadastrado' : 'trabalhador de missões' }))
       .filter(x => (!prof || x.profession === prof) && (!city || String(x.city).toLowerCase().includes(city)));
     return sendJson(res, 200, { professionals: list, professions: MISSION_PROFESSIONS });
   }

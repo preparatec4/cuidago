@@ -917,7 +917,7 @@ function viewRole(){
     ${card('transport','🛵🚗','Sou motorista / motoqueiro','Entregas e transporte em qualquer cidade.')}
     ${card('pharmacy','💊','Sou loja / farmácia','Venda pelo app com entrega própria ou CuidaGo.')}
     ${card('rental','🛏️','Locações — camas e utensílios','Alugue cama hospitalar, cadeira de rodas e utensílios. Você põe seu preço; a família paga antes.') }
-    ${card('company','🛒','Mercados / Empresas','Supermercado, padaria, casa de repouso ou outra empresa: lance missão (empacotador, caixa, cuidador…), veja profissionais cadastrados, pague antes e chame pelo celular.') }
+    ${card('company','🛒','Mercados / Empresas','Supermercado, padaria, farmácia, restaurante ou outra empresa: lance missão (empacotador, caixa, repositor…), veja profissionais cadastrados, pague antes e chame pelo celular.') }
     ${card('worker','🧺','Sou trabalhador(a)','Aceite missões já pagas de supermercados e padarias: empacotador, caixa, repositor, faxina, estoquista.') }
   </div>${visitCounterHtml()}`;
 }
@@ -1241,7 +1241,7 @@ function viewAuth(){
         <option value="caixa">🧾 Caixa</option>
         <option value="repositor">🛒 Repositor(a)</option>
         <option value="faxina">🧹 Faxina / limpeza</option>
-        <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
+        <option value="estoquista">🏷️ Estoquista</option><option value="outra">🧺 Outra função</option></select>
       <label>Cidade onde você trabalha</label><input name="city" placeholder="Ex.: Contagem" list="cuidago-cidades">
       <label>Foto/PDF do documento (RG ou CNH) <span class="pill red">obrigatória</span></label>
       <input name="docPhoto" type="file" accept="image/*,application/pdf,.pdf" required>
@@ -6071,7 +6071,7 @@ function viewCompanyNew(){
         <option value="caixa">🧾 Caixa</option>
         <option value="repositor">🛒 Repositor(a)</option>
         <option value="faxina">🧹 Faxina / limpeza</option>
-        <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
+        <option value="estoquista">🏷️ Estoquista</option><option value="outra">🧺 Outra função</option></select>
       <label>Título (opcional)</label><input name="title" maxlength="140" placeholder="Ex.: Empacotador sábado de manhã">
       ${A.missionWhen==='scheduled'?`<label>Dia agendado da missão</label><input name="date" type="date" required min="${today}" value="${today}">`:`<input name="date" type="hidden" value="${today}"><p class="small"><b>Dia: hoje</b> (${today.split('-').reverse().join('/')})</p>`}
       <label>Carga horária por dia</label>
@@ -6193,8 +6193,8 @@ A.inviteProfessional = async function(proId){
 };
 function viewProfessionals(){
   const data=A.professionalsData; const missions=((A.missionsData||{}).missions||[]).filter(m=>m.status==='open');
-  let h=`<h1>👥 Profissionais cadastrados</h1>${banner()}<p class="small muted">Veja por profissão e cidade e chame para uma missão sua já paga e aberta. Casa de repouso: filtre <b>Cuidador(a)</b> para ver os cuidadores cadastrados. Sem telefone/e-mail aqui — a chamada vai pelo app.</p>
-  <div class="card"><label>Profissão</label><select id="pro-prof"><option value="">Todas</option>${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina'],['estoquista','🏷️ Estoquista'],['cuidador','💙 Cuidador(a) de idosos'],['outra','🧺 Outra']].map(([v,l])=>`<option value="${v}" ${A.proProf===v?'selected':''}>${l}</option>`).join('')}</select>
+  let h=`<h1>👥 Profissionais cadastrados</h1>${banner()}<p class="small muted">Veja por profissão e cidade e chame para uma missão sua já paga e aberta. Sem telefone/e-mail aqui — a chamada vai pelo app.</p>
+  <div class="card"><label>Profissão</label><select id="pro-prof"><option value="">Todas</option>${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina'],['estoquista','🏷️ Estoquista'],['outra','🧺 Outra']].map(([v,l])=>`<option value="${v}" ${A.proProf===v?'selected':''}>${l}</option>`).join('')}</select>
   <label>Cidade</label><input id="pro-city" value="${esc(A.proCity||'')}" placeholder="Ex.: Contagem" list="cuidago-cidades">
   <button class="btn btn-blue" onclick="A.loadProfessionals()">Buscar profissionais</button></div>`;
   if(!data) return h+`<div class="empty">Carregando profissionais…</div>`;
@@ -6242,7 +6242,7 @@ function viewWorker(){
   const data = A.missionsData;
   const isWorkerTab = A.user.role==='worker';
   let h = `<h1>${isWorkerTab?'🧺':'🛒'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}
-  <p class="small muted">${isWorkerTab?'Aqui só aparece missão <b>já paga</b> pela empresa.':'<b>Missões de empresas</b> (supermercado, padaria, casa de repouso…), separadas do pedido de família/corrida. Você pode pegar um bico de outra função: caixa, empacotador, repositor… Só aparece missão <b>já paga</b>.'} Aceite ou recuse pelo celular; compareça, conclua e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p>`;
+  <p class="small muted">${isWorkerTab?'Aqui só aparece missão <b>já paga</b> pela empresa.':'<b>Missões de empresas</b> (supermercado, padaria, farmácia…), separadas do pedido de família/corrida. Você pode pegar um bico de outra função: caixa, empacotador, repositor… Só aparece missão <b>já paga</b>.'} Aceite ou recuse pelo celular; compareça, conclua e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p>`;
   if (!data) return h + `<div class="empty">Carregando missões pagas…</div>`;
   const missions = data.missions || [];
   const mine = missions.filter(m=>m.mine);
@@ -6319,7 +6319,7 @@ function mgrMissionPersonHtml(u){
     <div class="row"><div><label>CNPJ</label><input id="mp-${u.id}-cnpj" value="${esc(u.cnpj||'')}"></div>
     <div><label>Responsável</label><input id="mp-${u.id}-responsible" value="${esc(u.responsible||'')}"></div></div>`
     :`<div class="row"><div><label>Profissão</label><select id="mp-${u.id}-workerProfession">
-      ${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['cuidador','💙 Cuidador(a)'],['outra','🧺 Outra função']].map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
+      ${[['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['outra','🧺 Outra função']].map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
       </select></div>
     <div><label>Cidade</label><input id="mp-${u.id}-city" value="${esc(u.city||'')}"></div></div>`}
     <div class="row" style="gap:8px;margin-top:8px">
