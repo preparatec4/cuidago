@@ -3380,6 +3380,7 @@ function sanitizeUserLight(u) {
   const out = sanitizeUser(u, false);
   if (!out) return out;
   out.hasPhoto = !!out.photo; delete out.photo;
+  out.hasCompanyPhoto = !!out.companyPhoto; delete out.companyPhoto;
   out.hasCertPhoto = !!out.certPhoto; delete out.certPhoto;
   out.documents = (out.documents || []).map(d => ({ type: d.type, name: d.name, verification: d.verification || null, uploadedAt: d.uploadedAt || null }));
   delete out.cnhPhoto;
@@ -6712,6 +6713,7 @@ function missionView(m, viewer) {
     companyId: m.companyId, companyName: (company && (company.companyName || company.name)) || 'Empresa',
     companyType: company ? company.companyType || null : null,
     companyTypeLabel: company && company.companyType ? (COMPANY_TYPES[company.companyType] || company.companyType) : '',
+    companyPhoto: company ? (company.companyPhoto || null) : null,
     status: m.status, statusLabel: MISSION_STATUS_LABEL[m.status] || m.status,
     workerAmount: m.workerAmount, // quanto o trabalhador recebe (sempre visível p/ ele decidir)
     paymentMethod: m.paymentMethod, paidAt: m.paidAt || null,
@@ -7178,7 +7180,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, companyName, companyType, companyAddress, workerProfession, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, companyName, companyType, companyAddress, companyPhoto, workerProfession, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -7236,6 +7238,9 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'pharmacy' && (!pharmacyName || !cnpj || !cleanAddress(pharmacyAddress))) return sendErr(res, 400, 'Farmácia: informe nome da loja, CNPJ e endereço completo.');
     if (role === 'rental' && !String(rentalAreas || city || '').trim()) return sendErr(res, 400, 'Locações: informe as cidades/bairros onde você entrega, monta e retira.');
     if (role === 'company' && (!String(companyName || '').trim() || !cleanAddress(companyAddress))) return sendErr(res, 400, 'Empresa: informe nome da empresa, tipo, CNPJ e endereço completo (rua e cidade).');
+    // Foto/logo/fachada da empresa obrigatoria (Bruno 2026-12-30): trabalhador reconhece onde vai trabalhar e Gestora confere na aprovacao.
+    const cleanCompanyPhoto = role === 'company' ? cleanStoreLogo(companyPhoto) : null;
+    if (role === 'company' && !cleanCompanyPhoto) return sendErr(res, 422, 'Envie a foto da empresa: logotipo ou foto da fachada. Sem essa foto o cadastro não conclui.', { field: 'companyPhoto' });
     const docCtx = { name, cpf, cnh, cnpj };
     const documentVerification = {};
     const requiredDocs = professionalType === 'cleaner' ? [['background',backgroundCheck,'backgroundCheck']]
@@ -7303,6 +7308,7 @@ async function handleApi(req, res, pathname, body) {
       companyAddress: role === 'company' ? cleanAddress(companyAddress) : null,
       responsible: role === 'company' ? String(responsible || name).trim().slice(0, 160) : null,
       workerProfession: role === 'worker' ? workerProfession : null,
+      companyPhoto: role === 'company' ? cleanCompanyPhoto : null,
     };
     if (['family', 'rental'].includes(role)) user.documents.push({ type: 'rg-cnh', dataUrl: docPhoto, name: 'rg-ou-cnh.jpg', verification: documentVerification.identity, uploadedAt: Date.now() });
     if (['courier','driver'].includes(role)) user.documents.push({ type: 'cnh', dataUrl: cnhPhoto, name: 'cnh.jpg', verification: documentVerification.cnh, uploadedAt: Date.now() });
@@ -8137,6 +8143,14 @@ async function handleApi(req, res, pathname, body) {
       tag: 'teste-' + Date.now(), url: '/', kind: 'test',
     }, { urgency: 'high', ttl: 300 });
     return sendJson(res, 200, { ok: r.sent > 0, ...r });
+  }
+  if (method === 'POST' && pathname === '/api/me/company-photo') {
+    const u = needRole(['company']); if (!u) return;
+    const photo = cleanStoreLogo(body && body.companyPhoto);
+    if (!photo) return sendErr(res, 422, 'Envie a foto da empresa: logotipo ou foto da fachada (imagem).', { field: 'companyPhoto' });
+    u.companyPhoto = photo;
+    await saveDb();
+    return sendJson(res, 200, { user: sanitizeUser(u, true) });
   }
   if (method === 'POST' && pathname === '/api/me/sex') {
     const u = needRole(['caregiver']); if (!u) return;
@@ -11354,6 +11368,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/missions') {
     const u = needRole(['company']); if (!u) return;
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Sua empresa ainda aguarda aprovação da Gestora para lançar missões. Assim que aprovar, você lança e paga aqui mesmo.');
+    if (!u.companyPhoto) return sendErr(res, 422, 'Envie a foto da empresa (logotipo ou fachada) na aba Conta para lançar missões.', { field: 'companyPhoto' });
     const b = body || {};
     const profession = String(b.profession || '');
     if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista, cuidador ou outra.');
@@ -11619,6 +11634,7 @@ async function handleApi(req, res, pathname, body) {
     const person = x => {
       const out = sanitizeUserLight(x);
       out.missionsCount = (db.missions || []).filter(m => m.companyId === x.id || m.workerId === x.id).length;
+      out.photo = x.photo || null; out.companyPhoto = x.companyPhoto || null; // Gestora ve foto rosto trabalhador / logo-fachada empresa p/ aprovar
       return out;
     };
     const missions = (db.missions || []).map(m => missionView(m, u)).sort((a, b) => b.createdAt - a.createdAt);

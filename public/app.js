@@ -1123,7 +1123,7 @@ function viewAuth(){
       ${role==='pharmacy'
         ? '<div class="card"><h3 style="margin-top:0">🏪 Loja não tira foto do rosto</h3><p class="small muted">A imagem da sua loja é o <b>logotipo</b> — coloque ele aqui embaixo, no campo do logotipo. Foto do rosto ao vivo é só para cliente, cuidador, faxineiro, motorista e motoqueiro.</p></div>'
         : role==='company'
-        ? '<div class="card"><h3 style="margin-top:0">🛒 Empresa não tira foto do rosto</h3><p class="small muted">Quem se cadastra é a <b>empresa</b> (CNPJ). Foto do rosto ao vivo é só para pessoa física: cliente, cuidador, trabalhador, motorista e motoqueiro.</p></div>'
+        ? ''
         : liveSelfieHtml('registration','Foto do rosto ao vivo')}
       ${role==='cleaner' ? `
       <label>Você é mulher ou homem? <span class="pill red">obrigatório</span></label>
@@ -1220,6 +1220,9 @@ function viewAuth(){
       <label>Cidade</label><input name="coCity" required placeholder="Cidade" list="cuidago-cidades">
       <div class="row"><div><label>UF</label><input name="coState" maxlength="2" value="MG"></div><div><label>CEP</label><input name="coZip" placeholder="00000-000"></div></div>
       <label>Complemento / referência</label><input name="coComplement" placeholder="Ex.: portaria principal">
+      <label>Foto da empresa — logotipo ou fachada <span class="pill red">obrigatória</span></label>
+      <input name="companyPhoto" type="file" accept="image/*" required>
+      <p class="small muted">É a foto que o trabalhador vê para reconhecer sua empresa e que a Gestora confere na aprovação. Empresa não tira foto do rosto: a imagem dela é o logotipo ou a fachada.</p>
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
@@ -1353,6 +1356,9 @@ A.submitRegister = async function(ev){
       if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
       body.cnpjDocument = await documentFileToDataURL(cnpjDocument,'comprovante do CNPJ ou alvará');
       body.cnpjDocumentName = cnpjDocument.name || 'cnpj';
+      const companyPhoto = f.get('companyPhoto');
+      if (!companyPhoto || !companyPhoto.size) throw new Error('Envie a foto da empresa (logotipo ou fachada) para concluir o cadastro.');
+      body.companyPhoto = await fileToDataURL(companyPhoto, 900, 0.85);
     } else if (A.authRole === 'worker') {
       body.workerProfession = f.get('workerProfession'); body.city = f.get('city');
       if (!body.workerProfession) throw new Error('Selecione sua profissão para concluir o cadastro.');
@@ -5869,6 +5875,7 @@ function missionCardHtml(m, viewerRole){
   const isCompany = viewerRole==='company', isWorker = viewerRole==='worker', isManager = viewerRole==='manager';
   let h = `<div class="card">
     <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
+    ${m.companyPhoto?`<img src="${m.companyPhoto}" alt="Foto da empresa" style="width:100%;max-height:180px;object-fit:cover;border-radius:12px;margin:6px 0">`:''}
     <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
     📅 ${missionDateLabel(m)}<br>⏱️ <b>Carga horária: ${esc(m.workloadLabel||((m.hoursLabel||'')+' de trabalho'))}</b>${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
     ${isWorker&&m.addressText?`<a class="btn btn-blue btn-sm" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m.addressText)}" target="_blank" rel="noopener">🧭 Como chegar — abrir rota</a>`:''}
@@ -6109,7 +6116,9 @@ function viewCompany(){
     <div class="kv"><span>Empresa</span><b>${esc(A.user.companyName||'—')}</b></div>
     <div class="kv"><span>Tipo</span><b>${esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante',varejo:'🏪 Loja / varejo',outra:'🏢 Outra empresa'})[A.user.companyType]||'—')}</b></div>
     <div class="kv"><span>CNPJ</span><b>${esc(A.user.cnpj||'—')}</b></div>
-    <div class="kv"><span>Cadastro</span><b>${A.user.approvalStatus==='approved'?'✅ aprovado':'⏳ aguardando aprovação da Gestora'}</b></div>`);
+    <div class="kv"><span>Cadastro</span><b>${A.user.approvalStatus==='approved'?'✅ aprovado':'⏳ aguardando aprovação da Gestora'}</b></div>
+    ${A.user.companyPhoto?`<img src="${A.user.companyPhoto}" alt="Foto da empresa" style="width:100%;max-height:220px;object-fit:cover;border-radius:12px;margin:8px 0">`:'<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Falta a foto da empresa</b> (logotipo ou fachada). Sem ela você não lança missão.</div>'}
+    <label>Foto da empresa — logotipo ou fachada</label><input type="file" accept="image/*" onchange="A.uploadCompanyPhoto(this)">`);
   if (A.tab==='new') {
     if (A.user.approvalStatus!=='approved') return `<h1>＋ Lançar missão 5x2</h1>${banner()}<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Sua empresa aguarda aprovação da Gestora.</b> Assim que aprovar, você lança a missão aqui, paga antes por Pix/cartão e o trabalhador aceita pelo celular.</div>`;
     return viewCompanyNew();
@@ -6178,6 +6187,7 @@ A.mgrMissionPersonSave = async function(id){
   catch(e){ A.err=e.message; }
   render();
 };
+A.uploadCompanyPhoto = async function(input){ const file=input.files&&input.files[0]; if(!file) return; try{ const dataUrl=await fileToDataURL(file,900,0.85); const r=await api('POST','/me/company-photo',{companyPhoto:dataUrl}); A.user=r.user; A.msg='✅ Foto da empresa salva.'; }catch(e){ A.err=e.message; } render(); };
 A.mgrMissionPersonToggle = async function(id, action){
   A.err=''; A.msg='';
   try {
@@ -6191,7 +6201,9 @@ A.mgrMissionPersonToggle = async function(id, action){
 function mgrMissionPersonHtml(u){
   const isCompany = u.role==='company';
   const status = u.disabledAt ? '🚫 desativado' : u.approvalStatus==='approved' ? '✅ ativo' : u.approvalStatus==='rejected' ? '🚫 recusado' : '⏳ aguardando aprovação';
+  const personPhoto = isCompany ? u.companyPhoto : u.photo;
   return `<div class="card">
+    ${personPhoto?`<img src="${personPhoto}" alt="${isCompany?'Foto/logo/fachada da empresa':'Foto do rosto do trabalhador (câmera ao vivo)'}" style="width:100%;max-height:220px;object-fit:cover;border-radius:12px;margin-bottom:8px">`:`<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⚠️ <b>Sem foto</b> — ${isCompany?'empresa sem logotipo/fachada (cadastro antigo): peça a foto antes de aprovar.':'trabalhador sem foto do rosto ao vivo: não aprove até tirar pela câmera.'}</div>`}
     <div class="kv"><span><b>${esc(isCompany?(u.companyName||u.name):u.name)}</b> <span class="small muted">${esc(u.email||'')}</span></span><span class="pill ${u.disabledAt||u.approvalStatus==='rejected'?'red':u.approvalStatus==='approved'?'green':'amber'}">${status}</span></div>
     <p class="small muted" style="margin:4px 0">${isCompany
       ? esc(({supermercado:'🛒 Supermercado / mercado',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante',varejo:'🏪 Loja / varejo',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
