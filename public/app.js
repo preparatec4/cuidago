@@ -5869,7 +5869,7 @@ function missionCardHtml(m, viewerRole){
   let h = `<div class="card">
     <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
     <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
-    📅 ${missionDateLabel(m)}${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
+    📅 ${missionDateLabel(m)}<br>⏱️ <b>Carga horária: ${esc(m.workloadLabel||((m.hoursLabel||'')+' de trabalho'))}</b>${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
     ${isWorker&&m.addressText?`<a class="btn btn-blue btn-sm" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m.addressText)}" target="_blank" rel="noopener">🧭 Como chegar — abrir rota</a>`:''}
     ${m.description?`<p class="small muted">${esc(m.description)}</p>`:''}`;
   if (isWorker) {
@@ -5964,7 +5964,7 @@ function viewCompanyNew(){
   const today = new Date(Date.now()-3*3600000).toISOString().slice(0,10);
   return `<h1>＋ Lançar missão 5x2</h1>${banner()}
   <div class="card">
-    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Ex.: missão de R$ 100,00 → trabalhador recebe <b>R$ 88,00</b>.</p>
+    <p class="small">Você define <b>função, dia, carga horária (6h, 8h, 10h ou 12h por dia), local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Ex.: missão 8h de R$ 150,00 → trabalhador recebe <b>R$ 132,00</b>.</p>
     <form onsubmit="return A.submitMission(event)">
       <label>Função</label><select name="profession" required>
         <option value="empacotador">📦 Empacotador(a)</option>
@@ -5974,11 +5974,20 @@ function viewCompanyNew(){
         <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
       <label>Título (opcional)</label><input name="title" maxlength="140" placeholder="Ex.: Empacotador sábado de manhã">
       <label>Dia da missão</label><input name="date" type="date" required min="${today}" value="${today}">
-      <div class="row"><div><label>Início</label><input name="startTime" type="time" required value="08:00"></div>
-      <div><label>Fim</label><input name="endTime" type="time" required value="17:00"></div></div>
+      <label>Carga horária por dia</label>
+      <select name="workloadHours" id="mission-workload" onchange="A.missionWorkload()">
+        <option value="6">⏱️ 6 horas por dia</option>
+        <option value="8" selected>⏱️ 8 horas por dia</option>
+        <option value="10">⏱️ 10 horas por dia</option>
+        <option value="12">⏱️ 12 horas por dia</option>
+        <option value="">✏️ Personalizada (eu escolho início e fim)</option>
+      </select>
+      <div class="row"><div><label>Início</label><input name="startTime" id="mission-start" type="time" required value="08:00" onchange="A.missionWorkload()"></div>
+      <div><label>Fim <span class="small muted" id="mission-end-note">(calculado: 8h)</span></label><input name="endTime" id="mission-end" type="time" required value="16:00"></div></div>
+      <p class="small muted" id="mission-workload-note">⏱️ <b>8h por dia:</b> começa 08:00, termina 16:00. O funcionário vê a carga horária e o valor que ele recebe.</p>
       <label>Valor total que sua empresa paga (R$) <span class="pill red">você define</span></label>
-      <input name="amount" id="mission-amount" type="number" min="10" step="0.01" required placeholder="Ex.: 100" oninput="A.missionPreview()">
-      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe.</div>
+      <input name="amount" id="mission-amount" type="number" min="10" step="0.01" required placeholder="Ex.: 150" oninput="A.missionPreview()">
+      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe. Existe um <b>valor mínimo por carga horária</b> — abaixo dele não publica.</div>
       <label>Local — rua</label><input name="street" required value="${esc(addr.street||'')}" placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="number" value="${esc(addr.number||'')}"></div>
       <div><label>Bairro</label><input name="neighborhood" value="${esc(addr.neighborhood||'')}"></div></div>
@@ -5994,21 +6003,56 @@ function viewCompanyNew(){
         <button type="button" class="btn ${A.missionMethod==='card'?'btn-blue':'btn-ghost'}" onclick="A.missionMethod='card';render(true)">💳 Cartão</button>
       </div>
       <p class="small muted"><b>Pague antes:</b> a missão só libera para os trabalhadores depois da confirmação. Não existe pagar depois, na hora ou no fim.</p>
-      <button class="btn btn-green" type="submit">Lançar missão e pagar</button>
+      <button class="btn btn-green" type="submit" id="mission-submit">Lançar missão e pagar</button>
     </form>
   </div>`;
 }
+A.missionWorkload = function(){
+  const sel=document.getElementById('mission-workload'), st=document.getElementById('mission-start'), en=document.getElementById('mission-end');
+  const note=document.getElementById('mission-workload-note'), endNote=document.getElementById('mission-end-note');
+  if(!sel||!st||!en) return;
+  const h=Number(sel.value);
+  if(h){
+    const [a,b]=String(st.value||'08:00').split(':').map(Number);
+    const endMin=((a*60+(b||0))+h*60)%1440;
+    en.value=String(Math.floor(endMin/60)).padStart(2,'0')+':'+String(endMin%60).padStart(2,'0');
+    en.readOnly=true;
+    if(endNote) endNote.textContent='(calculado: '+h+'h)';
+    if(note) note.innerHTML='⏱️ <b>'+h+'h por dia:</b> começa '+esc(st.value)+', termina '+esc(en.value)+(endMin<=(a*60+(b||0))?' do dia seguinte':'')+'. O funcionário vê a carga horária e o valor que ele recebe.';
+    if(document.getElementById('mission-amount') && document.getElementById('mission-amount').value) A.missionPreview();
+  } else {
+    en.readOnly=false;
+    if(endNote) endNote.textContent='(você escolhe)';
+    if(note) note.innerHTML='✏️ <b>Personalizada:</b> escolha início e fim. O funcionário vê as horas e o valor que ele recebe.';
+  }
+};
 let missionPreviewTimer=null;
 A.missionPreview = function(){
   const el = document.getElementById('mission-amount'); const box = document.getElementById('mission-preview');
+  const btn = document.getElementById('mission-submit');
   if (!el || !box) return;
   const amount = Number(String(el.value||'').replace(',','.')) || 0;
-  if (!(amount>0)) { box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe.'; return; }
+  const clearRed = () => { el.style.border=''; el.style.background=''; el.style.color=''; if(btn){btn.disabled=false;btn.textContent='Lançar missão e pagar';} };
+  if (!(amount>0)) { clearRed(); box.style.background='#eef6ff'; box.style.border='1px solid #93c5fd'; box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe. Existe um <b>valor mínimo por carga horária</b> — abaixo dele não publica.'; return; }
   box.innerHTML = 'Sua empresa paga <b>'+BRL(amount)+'</b> · calculando quanto o trabalhador recebe…';
   clearTimeout(missionPreviewTimer);
   missionPreviewTimer=setTimeout(async()=>{
-    try{ const r=await api('POST','/missions/preview',{amount});
-      const b2=document.getElementById('mission-preview'); if(b2) b2.innerHTML='Sua empresa paga <b>'+BRL(r.amount)+'</b> → trabalhador recebe <b>'+BRL(r.workerAmount)+'</b>.';
+    try{
+      const sel=document.getElementById('mission-workload'), st=document.getElementById('mission-start'), en=document.getElementById('mission-end');
+      const r=await api('POST','/missions/preview',{amount, workloadHours:sel&&sel.value?Number(sel.value):null, startTime:st?st.value:null, endTime:en?en.value:null});
+      const b2=document.getElementById('mission-preview'), el2=document.getElementById('mission-amount'), btn2=document.getElementById('mission-submit');
+      if(!b2) return;
+      if(r.belowFloor){
+        if(el2){ el2.style.border='2px solid #dc2626'; el2.style.background='#fef2f2'; el2.style.color='#991b1b'; }
+        b2.style.background='#fef2f2'; b2.style.border='1px solid #dc2626';
+        b2.innerHTML='⚠️ <b>Valor abaixo do piso mínimo.</b> Corrija para no mínimo <b>'+BRL(r.minAmount)+'</b> para <b>'+esc(r.hours)+'h</b> (trabalhador recebe no mínimo <b>'+BRL(r.minWorkerAmount)+'</b>). Abaixo disso <b>não publica nem paga</b>.';
+        if(btn2){ btn2.disabled=true; btn2.textContent='⚠️ Corrija o valor mínimo para publicar'; }
+      } else {
+        if(el2){ el2.style.border=''; el2.style.background=''; el2.style.color=''; }
+        b2.style.background='#eef6ff'; b2.style.border='1px solid #93c5fd';
+        b2.innerHTML='Sua empresa paga <b>'+BRL(r.amount)+'</b> → trabalhador recebe <b>'+BRL(r.workerAmount)+'</b>'+(r.minAmount?' · mínimo p/ '+esc(r.hours)+'h: '+BRL(r.minAmount):'')+'.';
+        if(btn2){ btn2.disabled=false; btn2.textContent='Lançar missão e pagar'; }
+      }
     }catch(e){}
   },350);
 };
@@ -6020,7 +6064,7 @@ A.submitMission = async function(ev){
   try {
     const r = await api('POST','/missions',{
       profession:f.get('profession'), title:f.get('title'), date:f.get('date'),
-      startTime:f.get('startTime'), endTime:f.get('endTime'),
+      startTime:f.get('startTime'), endTime:f.get('endTime'), workloadHours:f.get('workloadHours')?Number(f.get('workloadHours')):null,
       amount:Number(String(f.get('amount')||'').replace(',','.')),
       description:f.get('description'), paymentMethod:A.missionMethod||'pix',
       address:{ street:f.get('street'), number:f.get('number'), neighborhood:f.get('neighborhood'), city:f.get('city'), state:f.get('state'), zip:f.get('zip'), complement:f.get('complement') },
@@ -6118,7 +6162,7 @@ A.setMgrMissionFilter = function(f){ A.mgrMissionFilter=f; render(); };
 A.saveMissionCommission = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
   const f = new FormData(ev.target);
-  try { const r = await api('PUT','/manager/missions/config',{commissionPct:Number(String(f.get('commissionPct')||'').replace(',','.'))});
+  try { const r = await api('PUT','/manager/missions/config',{commissionPct:Number(String(f.get('commissionPct')||'').replace(',','.')), minWorkerHourly:Number(String(f.get('minWorkerHourly')||'').replace(',','.'))});
     A.msg=r.message; await A.refreshManagerMissions(false);
     try { A.settings = await api('GET','/settings'); } catch(e){}
   } catch(e){ A.err=e.message; }
@@ -6192,7 +6236,10 @@ function viewManagerMissions(){
     <form onsubmit="return A.saveMissionCommission(event)">
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
-      <button class="btn btn-green" type="submit">Salvar comissão</button>
+      <label>Piso mínimo do trabalhador (R$ por hora que ele recebe)</label>
+      <input name="minWorkerHourly" type="number" min="0" max="1000" step="0.25" required value="${esc(data.minWorkerHourly!=null?data.minWorkerHourly:15.75)}">
+      <p class="small muted">Padrão <b>R$ 15,75/h</b> = piso do mercado de missões (R$ 94,50/6h · R$ 126/8h · R$ 157,50/10h · R$ 189/12h que o trabalhador recebe), bem acima da hora do salário mínimo 2026 (R$ 1.621 ÷ 220 = <b>R$ 7,37/h</b>). Empresa que lançar abaixo: campo fica <b style="color:#dc2626">vermelho</b> e <b>não publica nem paga</b> até corrigir. O valor mínimo que a empresa paga já considera sua comissão escondida.</p>
+      <button class="btn btn-green" type="submit">Salvar comissão e piso</button>
     </form></div>
   <div class="card"><div class="kv"><span>Missões</span><b>${t.missions||0}</b></div>
     <div class="kv"><span>Abertas e pagas (aguardando trabalhador)</span><b>${t.open||0}</b></div>

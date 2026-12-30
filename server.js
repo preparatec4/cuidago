@@ -2544,7 +2544,7 @@ function seedData() {
       // publicam taxa; GetNinjas cobra moedas sem comissao), editavel na
       // Gestora (aba Missoes). Ex.: R$100 -> trabalhador R$85, CuidaGo
       // R$15 antes da taxa do Asaas. Snapshot travado na missao.
-      missions: { commissionPct: 12, commission12V1: true },
+      missions: { commissionPct: 12, commission12V1: true, minWorkerHourly: 15.75 },
       delivery: { storeCommissionPct: 15, commissionOwnDeliveryPct: 15, commissionMotoPct: 15,
         errandPlatformPct: 20, baseFee: 2, perKm: 1.1, perMinute: 0.15, avgSpeedKmh: 30, minFee: 6, acceptRadiusKm: 25, carBaseFee: 3, carPerKm: 1.6, carPerMinute: 0.25, carMinFee: 8, carPlatformPct: 20, carPricingUber99V1: true, transportCommission20V1: true, storeNetPriceV1: true, storeFixedPriceV1: true, storeFixedPrice15V2: true },
     },
@@ -2710,7 +2710,7 @@ function normalizeDb(parsed) {
   if (typeof out.settings.caregiverPct !== 'number' || !(out.settings.caregiverPct >= 1 && out.settings.caregiverPct <= 99)) out.settings.caregiverPct = 75;
   if (typeof out.settings.meiCeiling !== 'number' || !(out.settings.meiCeiling > 0)) out.settings.meiCeiling = 81000;
   out.settings.rental = { commissionPct: 15, ...(out.settings.rental || {}) };
-  out.settings.missions = { commissionPct: 12, ...(out.settings.missions || {}) };
+  out.settings.missions = { commissionPct: 12, minWorkerHourly: 15.75, ...(out.settings.missions || {}) };
   if (!out.settings.missions.commission12V1) { out.settings.missions.commissionPct = 12; out.settings.missions.commission12V1 = true; }
   if (typeof out.settings.missions.commissionPct !== 'number' || !(out.settings.missions.commissionPct >= 0 && out.settings.missions.commissionPct <= 90)) out.settings.missions.commissionPct = 12;
   if (!Array.isArray(out.missions)) out.missions = [];
@@ -6599,30 +6599,59 @@ const MISSION_STATUS_LABEL = {
   awaiting_confirmation: '🏁 Trabalhador concluiu — aguardando confirmação da empresa',
   completed: '✔️ Concluída e repassada', cancelled: '✖️ Cancelada', expired: '⌛ Expirou sem trabalhador (valor devolvido)',
 };
+// Piso mínimo do trabalhador (Bruno 2026-12-30): salário mínimo 2026
+// R$1.621/mês = R$7,37/h (Decreto 12.797/2025); mercado de missões reais
+// paga a partir de R$15,75/h ao trabalhador (R$94,50/6h, R$126/8h,
+// R$157,50/10h — Anthor/Marília dez/2026). Piso padrão = mercado,
+// editável na Gestora. Empresa define valor acima do piso; abaixo bloqueia.
+const MISSION_MIN_WORKER_HOURLY_DEFAULT = 15.75;
 function missionsConfig() {
   const c = (db.settings && db.settings.missions) || {};
   const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 12;
-  return { commissionPct: pct };
+  const minWorkerHourly = typeof c.minWorkerHourly === 'number' && c.minWorkerHourly >= 0 && c.minWorkerHourly <= 1000 ? c.minWorkerHourly : MISSION_MIN_WORKER_HOURLY_DEFAULT;
+  return { commissionPct: pct, minWorkerHourly };
+}
+function missionFloor(hours) {
+  const cfg = missionsConfig();
+  const h = Number(hours) || 0;
+  const minWorkerAmount = round2(cfg.minWorkerHourly * h);
+  // Valor total mínimo que a empresa paga p/ trabalhador receber o piso,
+  // já considerando a taxa escondida (arredonda p/ cima no centavo).
+  let minAmount = cfg.commissionPct >= 100 ? minWorkerAmount : Math.ceil((minWorkerAmount / (1 - cfg.commissionPct / 100)) * 100) / 100;
+  while (round2(minAmount - round2(minAmount * cfg.commissionPct / 100)) < minWorkerAmount) minAmount = round2(minAmount + 0.01);
+  return { hours: h, minWorkerHourly: cfg.minWorkerHourly, minWorkerAmount, minAmount: round2(minAmount) };
+}
+function missionFloorError(hours, workerAmount) {
+  const f = missionFloor(hours);
+  if (workerAmount >= f.minWorkerAmount - 0.001) return null;
+  const hLabel = Number.isInteger(f.hours) ? f.hours + 'h' : f.hours.toFixed(2).replace('.', ',') + 'h';
+  const brl = v => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
+  return { ...f, message: '⚠️ Valor abaixo do piso mínimo: corrija para no mínimo ' + brl(f.minAmount) + ' para ' + hLabel + ' (o trabalhador recebe no mínimo ' + brl(f.minWorkerAmount) + '). Abaixo disso não publica nem paga.' };
 }
 const MISSION_PRO_ROLES = ['worker','caregiver','driver','courier'];
+const MISSION_WORKLOADS=[6,8,10,12]; // carga horária por dia (Bruno 2026-12-30)
+function missionToMin(x){const[a,b]=String(x||'').split(':').map(Number);return Number.isFinite(a)&&Number.isFinite(b)?a*60+b:null;}
+function missionDurationMin(m){const a=missionToMin(m.startTime),b=missionToMin(m.endTime);if(a==null||b==null)return null;let d=b-a;if(d<=0)d+=1440;return d;}
 function missionHoursLabel(m){
-  const toMin=x=>{const[a,b]=String(x||'').split(':').map(Number);return Number.isFinite(a)&&Number.isFinite(b)?a*60+b:null;};
-  const a=toMin(m.startTime),b=toMin(m.endTime); if(a==null||b==null||b<=a)return '';
-  const mins=b-a,h=Math.floor(mins/60),r=mins%60;
-  return (h?h+'h':'')+(r?(h?'':'')+r+'min':'')||'0min';
+  const mins=missionDurationMin(m); if(mins==null)return '';
+  const h=Math.floor(mins/60),r=mins%60;
+  return (h?h+'h':'')+(r?r+'min':'')||'0min';
 }
+function missionWorkloadHours(m){ if(MISSION_WORKLOADS.includes(Number(m.workloadHours)))return Number(m.workloadHours); const d=missionDurationMin(m); return d&&d%60===0&&MISSION_WORKLOADS.includes(d/60)?d/60:null; }
+function missionWorkloadLabel(m){const w=missionWorkloadHours(m);return w?w+'h por dia':'personalizada ('+missionHoursLabel(m)+')';}
 function missionCallText(mission,company){
   return 'Oi! Você tem um chamado para trabalhar de '+(MISSION_PROFESSIONS[mission.profession]||mission.profession)
     +' na empresa '+((company&&(company.companyName||company.name))||'empresa')
     +' · '+mission.date.split('-').reverse().join('/')+' '+mission.startTime+'–'+mission.endTime
-    +' ('+missionHoursLabel(mission)+' de trabalho)'
+    +' · carga horária '+missionWorkloadLabel(mission)+' ('+missionHoursLabel(mission)+' de trabalho)'
     +' · local: '+managerAddrText(mission.address)
     +' · você recebe R$ '+Number(mission.workerAmount||0).toFixed(2).replace('.',',')
     +' ('+(mission.paymentMethod==='card'?'cartão: cai em até 2 dias úteis':'Pix: cai imediato na conclusão')+'). Abra a aba Missões do CuidaGo e aceite ou recuse — é um profissional só.';
 }
 function missionEndsAtMs(m) {
   // Data/horário locais America/Sao_Paulo (UTC-3, sem horário de verão).
-  const t = Date.parse(m.date + 'T' + (m.endTime || '23:59') + ':00-03:00');
+  let t = Date.parse(m.date + 'T' + (m.endTime || '23:59') + ':00-03:00');
+  if (Number.isFinite(t) && missionToMin(m.endTime) <= missionToMin(m.startTime)) t += 86400000; // vira a noite (ex.: 19h + 12h = 07h)
   return Number.isFinite(t) ? t : null;
 }
 function missionView(m, viewer) {
@@ -6635,7 +6664,7 @@ function missionView(m, viewer) {
   const out = {
     id: m.id, profession: m.profession, professionLabel: MISSION_PROFESSIONS[m.profession] || m.profession,
     title: m.title || '', description: m.description || '',
-    date: m.date, startTime: m.startTime, endTime: m.endTime, hoursLabel: missionHoursLabel(m),
+    date: m.date, startTime: m.startTime, endTime: m.endTime, hoursLabel: missionHoursLabel(m), workloadHours: missionWorkloadHours(m), workloadLabel: missionWorkloadLabel(m), workloads: MISSION_WORKLOADS,
     declinedByMe: !!(viewer && (m.declinedBy||[]).includes(viewer.id)),
     address: m.address || null, addressText: m.address ? managerAddrText(m.address) : '',
     companyId: m.companyId, companyName: (company && (company.companyName || company.name)) || 'Empresa',
@@ -8184,9 +8213,13 @@ async function handleApi(req, res, pathname, body) {
     if (s.rental && typeof s.rental === 'object' && typeof s.rental.commissionPct === 'number') {
       db.settings.rental = { commissionPct: Math.min(90, Math.max(0, s.rental.commissionPct)) };
     }
-    if (s.missions && typeof s.missions === 'object' && typeof s.missions.commissionPct === 'number') {
-      if (!(s.missions.commissionPct >= 0 && s.missions.commissionPct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
-      db.settings.missions = { commissionPct: s.missions.commissionPct, commission12V1: true };
+    if (s.missions && typeof s.missions === 'object' && (typeof s.missions.commissionPct === 'number' || typeof s.missions.minWorkerHourly === 'number')) {
+      const cur = missionsConfig();
+      const pct = typeof s.missions.commissionPct === 'number' ? s.missions.commissionPct : cur.commissionPct;
+      const floor = typeof s.missions.minWorkerHourly === 'number' ? s.missions.minWorkerHourly : cur.minWorkerHourly;
+      if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
+      if (!(floor >= 0 && floor <= 1000)) return sendErr(res, 400, 'Piso mínimo por hora do trabalhador inválido.');
+      db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor) };
     }
     if (typeof s.cancelFeePct === 'number') db.settings.cancelFeePct = Math.min(90, Math.max(0, s.cancelFeePct));
     if (typeof s.primePrice === 'number') db.settings.primePrice = Math.min(10000, Math.max(0, s.primePrice));
@@ -11263,10 +11296,17 @@ async function handleApi(req, res, pathname, body) {
   // Empresa lança e paga antes; trabalhador só vê/aceita missão paga.
   if (method === 'POST' && pathname === '/api/missions/preview') {
     const u = needRole(['company']); if (!u) return;
-    const amount = round2(Number((body||{}).amount));
+    const b = body || {};
+    const amount = round2(Number(b.amount));
     if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor da missão.');
     const workerAmount = round2(amount - round2(amount * missionsConfig().commissionPct / 100));
-    return sendJson(res, 200, { amount, workerAmount });
+    let hours = MISSION_WORKLOADS.includes(Number(b.workloadHours)) ? Number(b.workloadHours) : null;
+    if (!hours && b.startTime && b.endTime) { const d = missionDurationMin({ startTime: b.startTime, endTime: b.endTime }); if (d) hours = d / 60; }
+    const floorErr = hours ? missionFloorError(hours, workerAmount) : null;
+    const floor = hours ? missionFloor(hours) : null;
+    return sendJson(res, 200, { amount, workerAmount, hours, belowFloor: !!floorErr,
+      ...(floor ? { minAmount: floor.minAmount, minWorkerAmount: floor.minWorkerAmount, minWorkerHourly: floor.minWorkerHourly } : {}),
+      ...(floorErr ? { floorMessage: floorErr.message } : {}) });
   }
   if (method === 'POST' && pathname === '/api/missions') {
     const u = needRole(['company']); if (!u) return;
@@ -11278,8 +11318,16 @@ async function handleApi(req, res, pathname, body) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T12:00:00-03:00'))) return sendErr(res, 400, 'Informe o dia da missão.');
     const todaySp = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
     if (date < todaySp) return sendErr(res, 400, 'O dia da missão já passou. Escolha hoje ou um dia futuro.');
-    const startTime = String(b.startTime || ''), endTime = String(b.endTime || '');
-    if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || endTime <= startTime) return sendErr(res, 400, 'Informe horário de início e fim da missão (fim depois do início).');
+    const startTime = String(b.startTime || '');
+    let endTime = String(b.endTime || '');
+    // Carga horária 6h/8h/12h por dia (Bruno 2026-12-30): empresa escolhe,
+    // fim calculado do início (pode virar a noite); sem opção = personalizada início/fim.
+    const workloadHours = MISSION_WORKLOADS.includes(Number(b.workloadHours)) ? Number(b.workloadHours) : null;
+    if (!/^\d{2}:\d{2}$/.test(startTime)) return sendErr(res, 400, 'Informe o horário de início da missão.');
+    if (workloadHours) {
+      const endMin = (missionToMin(startTime) + workloadHours * 60) % 1440;
+      endTime = String(Math.floor(endMin / 60)).padStart(2, '0') + ':' + String(endMin % 60).padStart(2, '0');
+    } else if (!/^\d{2}:\d{2}$/.test(endTime) || endTime === startTime) return sendErr(res, 400, 'Escolha a carga horária: 6h, 8h, 10h ou 12h por dia — ou personalizada com início e fim diferentes.');
     const amount = round2(Number(b.amount));
     if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão (mínimo R$ 10,00). É o valor total que sua empresa paga; o trabalhador recebe o valor mostrado na tela ao lançar.');
     const address = cleanAddress(b.address) || (u.companyAddress ? { ...u.companyAddress } : null);
@@ -11290,12 +11338,15 @@ async function handleApi(req, res, pathname, body) {
     const commissionPct = missionsConfig().commissionPct;
     const commissionAmount = round2(amount * commissionPct / 100);
     const workerAmount = round2(amount - commissionAmount);
+    const durationMin = missionDurationMin({ startTime, endTime });
+    const floorErr = missionFloorError(durationMin / 60, workerAmount);
+    if (floorErr) return sendErr(res, 400, floorErr.message, { code: 'below_floor', minAmount: floorErr.minAmount, minWorkerAmount: floorErr.minWorkerAmount, hours: floorErr.hours });
     const credit = reserveAppCredit(u.id, amount, {});
     const mission = {
       id: nextId('ms'), companyId: u.id, profession,
       title: String(b.title || '').trim().slice(0, 140),
       description: String(b.description || '').trim().slice(0, 1000),
-      date, startTime, endTime, address,
+      date, startTime, endTime, workloadHours, address,
       amount, total: amount, commissionPct, commissionAmount, workerAmount,
       creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
       status: 'awaiting_payment', paymentMethod, payment: null,
@@ -11529,7 +11580,7 @@ async function handleApi(req, res, pathname, body) {
     };
     const missions = (db.missions || []).map(m => missionView(m, u)).sort((a, b) => b.createdAt - a.createdAt);
     return sendJson(res, 200, {
-      ...(u.role==='manager' ? { commissionPct: missionsConfig().commissionPct } : {}),
+      ...(u.role==='manager' ? { commissionPct: missionsConfig().commissionPct, minWorkerHourly: missionsConfig().minWorkerHourly } : {}),
       professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
       missions,
       companies: db.users.filter(x => x.role === 'company' && !x.deletedAt).map(person),
@@ -11546,11 +11597,14 @@ async function handleApi(req, res, pathname, body) {
   }
   if ((method === 'PUT' || method === 'PATCH') && pathname === '/api/manager/missions/config') {
     const u = needRole(['manager']); if (!u) return;
-    const pct = Number(body && body.commissionPct);
+    const cur = missionsConfig();
+    const pct = body && body.commissionPct != null ? Number(body.commissionPct) : cur.commissionPct;
+    const floor = body && body.minWorkerHourly != null ? Number(body.minWorkerHourly) : cur.minWorkerHourly;
     if (!(pct >= 0 && pct <= 90)) return sendErr(res, 400, 'Comissão das Missões Empresas deve ficar entre 0% e 90%.');
-    db.settings.missions = { commissionPct: pct, commission12V1: true };
+    if (!(floor >= 0 && floor <= 1000)) return sendErr(res, 400, 'Piso mínimo por hora do trabalhador inválido (0 a 1000).');
+    db.settings.missions = { commissionPct: pct, commission12V1: true, minWorkerHourly: round2(floor) };
     await saveDb();
-    return sendJson(res, 200, { commissionPct: pct, message: '✅ Comissão das Missões Empresas agora é ' + pct + '% para as PRÓXIMAS missões. Missão já lançada mantém a taxa travada dela.' });
+    return sendJson(res, 200, { commissionPct: pct, minWorkerHourly: round2(floor), message: '✅ Missões Empresas: comissão ' + pct + '% e piso do trabalhador R$ ' + round2(floor).toFixed(2).replace('.', ',') + '/h para as PRÓXIMAS missões. Missão já lançada mantém a taxa travada dela.' });
   }
   if (method === 'POST' && pathname === '/api/orders') {
     const u = needRole(['family']); if (!u) return;
