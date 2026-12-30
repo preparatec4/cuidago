@@ -1005,7 +1005,12 @@ async function handleGoogleReturn(){
   try {
     const params = new URLSearchParams(location.search);
     const gErr = params.get('google_erro'), gCode = params.get('google_code'), gSignup = params.get('google_signup');
-    if (!gErr && !gCode && !gSignup) return false;
+    if (!gErr && !gCode && !gSignup) {
+      try{ const saved=JSON.parse(sessionStorage.getItem('cuidago_google_signup')||'null');
+        if(saved && saved.code){ const d=await api('POST','/auth/google/exchange',{code:saved.code});
+          if(d.kind==='signup'){ A.googleSignup={code:saved.code,email:d.email||saved.email||'',name:d.name||saved.name||''}; A.authRole=d.role||saved.role||'family'; A.authMode='register'; A.screen='auth'; A.msg='✅ Conta Google confirmada! Complete as documentações abaixo — sem criar senha.'; A.termsText=''; loadTerms(A.authRole).then(()=>render()); render(); return true; } }
+      }catch(e){ try{sessionStorage.removeItem('cuidago_google_signup')}catch(_){} }
+      return false; }
     history.replaceState(null,'',location.pathname);
     if (gErr) {
       A.err = gErr==='nao_configurado' ? 'O "Entrar com Google" ainda está sendo ligado pela Prepara Téc. Entre com e-mail e senha por enquanto.'
@@ -1013,16 +1018,17 @@ async function handleGoogleReturn(){
         : gErr==='sessao_expirada' ? 'O acesso pelo Google demorou e venceu. Toque em Entrar com Google de novo.'
         : gErr==='conta_desativada' ? 'Esta conta Google está ligada a um cadastro desativado no CuidaGo. Fale com a Prepara Téc.'
         : 'Não consegui entrar pelo Google agora ('+gErr+'). Tente de novo ou entre com e-mail e senha.';
-      render(); return true;
+      A.screen='auth'; A.authMode='login'; A.termsText=''; loadTerms(A.authRole).then(()=>render()); render(); return true;
     }
     const data = await api('POST','/auth/google/exchange',{code:gCode||gSignup});
     if (data.kind==='login') { await afterLogin(data); A.msg='✅ Você entrou com sua conta Google.'; render(); return true; }
     A.googleSignup = { code:gSignup, email:data.email||'', name:data.name||'' };
+    try{ sessionStorage.setItem('cuidago_google_signup', JSON.stringify({code:gSignup,email:data.email||'',name:data.name||'',role:data.role||'family'})); }catch(e){}
     if (data.role) A.authRole = data.role;
-    A.authMode = 'register';
+    A.authMode = 'register'; A.screen='auth'; A.termsText=''; loadTerms(A.authRole).then(()=>render());
     A.msg = '✅ Conta Google confirmada! Escolha seu tipo e complete as documentações abaixo — sem criar senha.';
     render(); return true;
-  } catch(e){ A.err = e.message || 'Não consegui entrar pelo Google agora.'; render(); return true; }
+  } catch(e){ A.err = e.message || 'Não consegui entrar pelo Google agora.'; A.screen='auth'; A.termsText=''; loadTerms(A.authRole).then(()=>render()); render(); return true; }
 }
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
@@ -1226,7 +1232,7 @@ function viewAuth(){
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
-      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. O trabalhador recebe o valor mostrado na tela ao lançar a missão, repassado na conclusão. Ex.: missão de R$ 100,00 → trabalhador recebe R$ 88,00.</p>`
+      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. O trabalhador recebe o valor mostrado na tela ao lançar a missão, repassado na conclusão.</p>`
       : role==='worker' ? `
       <label>Sua profissão <span class="pill red">obrigatório</span></label><select name="workerProfession" required>
         <option value="">Selecione…</option>
@@ -1373,7 +1379,7 @@ A.submitRegister = async function(ev){
     body.origin = captureOrigin();
     if (A.googleSignup && A.googleSignup.code) body.googleSignupCode = A.googleSignup.code;
     const data = await api('POST','/auth/register', body);
-    A.registrationSelfie = null; A.googleSignup = null; A.googleSignupDraft = null;
+    A.registrationSelfie = null; A.googleSignup = null; A.googleSignupDraft = null; try{sessionStorage.removeItem('cuidago_google_signup')}catch(e){}
     await afterLogin(data);
     if (A.authRole==='caregiver') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber plantões.';
     if (A.authRole==='cleaner') A.msg = '✅ Cadastro criado e liberado na hora! Fique online para receber faxinas.';
@@ -1545,7 +1551,7 @@ async function loadCommon(){
     job(api('GET','/manager/monitoring'), v => { A.manager.monitoring = v; A.monitorSignature = monitoringSignature(v); });
     job(api('GET','/manager/orders'), v => { A.manager.orders = v; });
   }
-  await Promise.all(jobs);
+  await Promise.all(jobs); await googleReturnPromise;
   cachePublicData();
 }
 /* Presença p/ o mapa da Gestora (Bruno 2026-12-25): com o app aberto,
@@ -5848,7 +5854,7 @@ A.sendChat = async function(ev){
 /* ---------- Missões Empresas 5x2 (Bruno 2026-12-30) ----------
    Fluxo igual aos apps de missão: empresa lança e paga antes na
    plataforma, trabalhador aceita pelo celular, plataforma repassa na
-   conclusão confirmada. Comissão padrão 12% (editável na Gestora),
+   conclusão confirmada. Taxa da plataforma definida na Gestora (editável na Gestora),
    travada na missão no lançamento. */
 async function reloadMissions(){
   A.missionsData = await api('GET','/missions');
@@ -6238,7 +6244,7 @@ function viewManagerMissions(){
   if (!data) return h + `<div class="empty">Carregando missões, empresas e trabalhadores…</div><button class="btn btn-blue" onclick="A.refreshManagerMissions(true)">Atualizar agora</button>`;
   const t = data.totals || {};
   h += `<div class="card"><h3 style="margin-top:0">💰 Comissão do CuidaGo</h3>
-    <p class="small">Padrão <b>12%</b> — abaixo dos 20% iniciais da Workana para competir (Mission/Anthor não publicam taxa; GetNinjas cobra moedas sem comissão). Ex.: empresa paga R$ 100,00 → trabalhador <b>R$ 88,00</b>, CuidaGo <b>R$ 12,00</b> antes da taxa do Asaas. Mudar aqui vale só para as <b>próximas</b> missões: missão já lançada mantém a taxa travada dela.</p>
+    <p class="small">Taxa definida aqui na Gestora. Mudar aqui vale só para as <b>próximas</b> missões: missão já lançada mantém a taxa travada dela.</p>
     <form onsubmit="return A.saveMissionCommission(event)">
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
@@ -8982,7 +8988,7 @@ A.render = render; // exposed for debugging / automated checks
   handleDeepLink();
   render();
   registerVisit(); // contador real de visitas, sem travar a abertura
-  handleGoogleReturn(); // retorno do "Entrar com Google", se houver
+  const googleReturnPromise = handleGoogleReturn(); // retorno Google tem prioridade sobre sessão antiga
   registerSW(); // atualiza o cache da casca sem bloquear a abertura
   // 2) Confirmação no servidor em paralelo (nada em fila bloqueando a tela).
   const jobs = [];
@@ -8995,12 +9001,12 @@ A.render = render; // exposed for debugging / automated checks
       const fresh = me.user || me;
       A.user = fresh; meOk = true; A.lastSavedCardRefreshAt = Date.now();
       cacheUserSnapshot(fresh);
-      if (A.screen !== 'order' && A.screen !== 'chat') { A.screen = 'app'; if (!A.tab || A.tab==='home') A.tab = fresh.role === 'manager' ? 'dashboard' : 'home'; }
+      if (A.screen !== 'order' && A.screen !== 'chat' && A.screen !== 'auth') { A.screen = 'app'; if (!A.tab || A.tab==='home') A.tab = fresh.role === 'manager' ? 'dashboard' : 'home'; }
     }).catch(e => {
       if (e && (e.status === 401 || e.status === 403)) { saveToken(null); cacheUserSnapshot(null); A.user = null; A.screen = 'role'; }
     }));
   }
-  await Promise.all(jobs);
+  await Promise.all(jobs); await googleReturnPromise;
   cachePublicData();
   if (A.user && meOk) {
     render();

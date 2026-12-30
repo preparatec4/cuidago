@@ -1220,7 +1220,7 @@ function managerDashboardData() {
     : role === 'cleaner' ? users.filter(x => x.role === 'caregiver' && x.professionalType === 'cleaner')
     : role === 'caregiver' ? users.filter(x => x.role === 'caregiver' && x.professionalType !== 'cleaner')
     : users.filter(x => x.role === role);
-  for (const role of ['family','caregiver','cleaner','courier','driver','pharmacy','rental']) {
+  for (const role of ['family','caregiver','cleaner','courier','driver','pharmacy','rental','company','worker']) {
     const list = roleList(role);
     byRole[role] = { total:list.length, online:list.filter(x=>x.online).length,
       today:list.filter(x=>(x.createdAt||0)>=dayStart).length,
@@ -1269,7 +1269,7 @@ function managerDashboardData() {
       supportOpen:(db.supportTickets||[]).filter(t=>t.status==='open').length,
       withdrawalsPending:(db.withdrawRequests||[]).filter(t=>t.status==='pending').length,
       payoutsPending:(db.walletEntries||[]).filter(e=>e.type==='credit'&&e.status==='pending').length,
-      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')||(x.role==='rental'&&x.approvalStatus==='pending')).length,
+      documentsPending:users.filter(x=>(x.role==='caregiver'&&caregiverDocumentError(x))||(['courier','driver'].includes(x.role)&&transportBackgroundCheckError(x))||(x.role==='pharmacy'&&x.approvalStatus==='pending')||(x.role==='rental'&&x.approvalStatus==='pending')||(x.role==='company'&&x.approvalStatus==='pending')).length,
       passwordPending:passwordPendencyList().pending.length,
       rentalsPending:users.filter(x=>x.role==='rental'&&x.approvalStatus==='pending').length },
     rentals:{ owners:users.filter(x=>x.role==='rental').length,
@@ -4888,7 +4888,7 @@ function bonusForOrder(date, shift, duration, addr) {
 // Desligado = preco normal da tabela. Familia ve o preco final antes de
 // pagar; cuidador recebe sua parte sobre o valor dinamico (+ bonus).
 function dynamicWaitingCount() {
-  return db.orders.filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > now).length;
+  return db.orders.filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > Date.now()).length;
 }
 function easterSunday(year) {
   const a = year % 19, b = Math.floor(year / 100), c = year % 100;
@@ -6654,7 +6654,7 @@ function missionsConfig() {
   const c = (db.settings && db.settings.missions) || {};
   const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 12;
   const minAmounts = {};
-  for (const h of [6,8,10,12]) { const v = c.minAmounts && Number(c.minAmounts[String(h)]); minAmounts[String(h)] = v >= 0 && v <= 100000 ? round2(v) : MISSION_MIN_AMOUNTS_DEFAULT[String(h)]; }
+  for (const h of [6,8,10,12]) { const v = c.minAmounts && Number(c.minAmounts[String(h)]); minAmounts[String(h)] = v > 0 && v <= 100000 ? round2(v) : MISSION_MIN_AMOUNTS_DEFAULT[String(h)]; }
   return { commissionPct: pct, minAmounts };
 }
 function missionFloor(hours) {
@@ -6697,6 +6697,7 @@ function missionEndsAtMs(m) {
   if (Number.isFinite(t) && missionToMin(m.endTime) <= missionToMin(m.startTime)) t += 86400000; // vira a noite (ex.: 19h + 12h = 07h)
   return Number.isFinite(t) ? t : null;
 }
+function missionStartsAtMs(m){ const t=Date.parse(m.date+'T'+(m.startTime||'00:00')+':00-03:00'); return Number.isFinite(t)?t:null; }
 function missionView(m, viewer) {
   if (!m) return null;
   const company = findUserById(m.companyId);
@@ -7646,6 +7647,7 @@ async function handleApi(req, res, pathname, body) {
   }
   // ---- Webhook Asaas (confirmação de pagamento) ----------------------------
   if (method === 'POST' && pathname === '/api/webhooks/asaas') {
+    if (!pagamentoReal()) return sendJson(res, 200, { ok: true, ignored: 'pagamento-real-nao-configurado' });
     if (ASAAS_WEBHOOK_TOKEN && !timingSafeEqualText(req.headers['asaas-access-token'] || '', ASAAS_WEBHOOK_TOKEN)) {
       return sendErr(res, 401, 'webhook não autorizado');
     }
@@ -8112,7 +8114,7 @@ async function handleApi(req, res, pathname, body) {
   if (method === 'POST' && pathname === '/api/push/subscribe') {
     const u = needAuth(); if (!u) return;
     const sub = body && body.subscription;
-    if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
+    if (!sub || !sub.endpoint || !String(sub.endpoint).startsWith('https://') || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
       return sendErr(res, 400, 'inscricao de notificacao invalida');
     }
     db.pushSubs = db.pushSubs || [];
@@ -10084,6 +10086,7 @@ async function handleApi(req, res, pathname, body) {
     const dropoff = await ensureAddressGeo(cleanAddress(body && body.dropoffAddress));
     if (!pickup || !dropoff) return sendErr(res, 400, 'Informe endereço de coleta e de entrega com rua e cidade.');
     const distanceKm = deliveryDistanceKm(pickup, dropoff);
+    if (distanceKm != null && distanceKm > 80) return sendErr(res, 400, 'Endereço localizado muito longe (' + Math.round(distanceKm) + ' km). Confira rua, número, bairro e cidade — provavelmente o mapa achou outra cidade.');
     const suggestion = packageSuggestion([{ packageSize: body && body.packageSize, weightKg: body && body.weightKg, quantity: 1 }]);
     const vehicleType = body && ['car','moto'].includes(body.vehicleType) ? body.vehicleType : suggestion.suggestedVehicle;
     const baseFee = deliveryFeeFor(distanceKm, vehicleType);
@@ -11355,6 +11358,7 @@ async function handleApi(req, res, pathname, body) {
   // Empresa lança e paga antes; trabalhador só vê/aceita missão paga.
   if (method === 'POST' && pathname === '/api/missions/preview') {
     const u = needRole(['company']); if (!u) return;
+    if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Sua empresa ainda aguarda aprovação da Gestora.');
     const b = body || {};
     const amount = round2(Number(b.amount));
     if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor da missão.');
@@ -11373,7 +11377,7 @@ async function handleApi(req, res, pathname, body) {
     const profession = String(b.profession || '');
     if (!MISSION_PROFESSIONS[profession]) return sendErr(res, 400, 'Escolha a função da missão: empacotador, caixa, repositor, faxina, estoquista, cuidador ou outra.');
     const date = String(b.date || '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T12:00:00-03:00'))) return sendErr(res, 400, 'Informe o dia da missão.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date+'T12:00:00-03:00').toISOString().slice(0,10)!==date) return sendErr(res, 400, 'Informe o dia da missão.');
     const todaySp = new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 10);
     if (date < todaySp) return sendErr(res, 400, 'O dia da missão já passou. Escolha hoje ou um dia futuro.');
     const startTime = String(b.startTime || '');
@@ -11513,6 +11517,7 @@ async function handleApi(req, res, pathname, body) {
       if (needsFacePhoto(u)) return sendErr(res, 403, 'Coloque a foto do seu rosto ao vivo na aba Conta para aceitar missões.');
       // Aceite único e atômico: a checagem e a gravação são síncronas,
       // sem await no meio — o segundo trabalhador sempre recebe 409.
+      if (missionEndsAtMs(mission) && missionEndsAtMs(mission) <= Date.now()) return sendErr(res, 409, 'Esta missão já terminou o horário e não pode mais ser aceita.');
       if (mission.status !== 'open' || !mission.payment || mission.payment.status !== 'paid') {
         return sendErr(res, 409, mission.workerId && mission.workerId !== u.id
           ? 'Outro trabalhador já aceitou esta missão.'
@@ -11549,6 +11554,7 @@ async function handleApi(req, res, pathname, body) {
     if (action === 'worker-done') {
       if (!MISSION_PRO_ROLES.includes(u.role) || mission.workerId !== u.id) return sendErr(res, 403, 'Só o profissional que aceitou marca a missão como concluída.');
       if (mission.status !== 'accepted') return sendErr(res, 409, 'Esta missão não está em andamento para concluir.');
+      if (missionStartsAtMs(mission) && Date.now() < missionStartsAtMs(mission)) return sendErr(res, 409, 'Esta missão ainda não começou.');
       mission.status = 'awaiting_confirmation';
       mission.workerDoneAt = Date.now();
       mission.history = mission.history || [];
@@ -11562,6 +11568,7 @@ async function handleApi(req, res, pathname, body) {
     if (action === 'confirm') {
       if (!isOwner && u.role !== 'manager') return sendErr(res, 403, 'Só a empresa (ou a Gestora) confirma a conclusão e libera o repasse.');
       if (!['accepted', 'awaiting_confirmation'].includes(mission.status)) return sendErr(res, 409, 'Esta missão não está aguardando confirmação de conclusão.');
+      if (missionStartsAtMs(mission) && Date.now() < missionStartsAtMs(mission)) return sendErr(res, 409, 'Esta missão ainda não começou.');
       if (mission.paymentRefundedAt || (mission.payment && mission.payment.status === 'refunded')) return sendErr(res, 409, 'O pagamento desta missão foi estornado/contestado. Repasse bloqueado — fale com a Gestora.');
       mission.status = 'completed';
       mission.completedAt = Date.now();
@@ -12663,7 +12670,7 @@ async function handleApi(req, res, pathname, body) {
     // Mesmo critério do Painel: aguardando de verdade = pago buscando
     // profissional. Não pago/expirado/sem profissional ficam na aba Pedidos.
     const waitingOrders = db.orders
-      .filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > now)
+      .filter(o => o.status === 'pending' && !o.caregiverId && shiftEndsAt(o) > Date.now())
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(o => ({
         id: o.id, status: o.status, place: o.place, duration: o.duration,
