@@ -384,7 +384,7 @@ function setTabbar(){
     : A.user.role === 'caregiver'
     ? [['home','Início','⌂'],['missions','Missões','🛒'],['agenda','Agenda','▦'],['delivery','Entrega','🛵'],['tutorial','Tutorial','▶'],['prime','Plantão Prime','✦'],['shop','Loja','🛒'],['reports','Relatórios','▤'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'courier' || A.user.role === 'driver'
-    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
+    ? [['home','Corridas',A.user.role==='driver'?'🚗':'🛵'],['missions','Missões','🛒'],['tutorial','Tutorial','▶'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'pharmacy'
     ? [['home','Pedidos','🛵'],['products','Produtos','💊'],['messages','Mensagens','✉'],['wallet','Carteira','💰'],['account','Conta','⚙']]
     : A.user.role === 'rental'
@@ -419,7 +419,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if (tab==='missions' && A.user && A.user.role==='manager') A.refreshManagerMissions();
-  if (A.user && ['company','worker','caregiver'].includes(A.user.role) && ['home','new','wallet','professionals','missions'].includes(tab)) { if(tab==='professionals') A.loadProfessionals(); reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{}); }
+  if (A.user && ['company','worker','caregiver','driver','courier'].includes(A.user.role) && ['home','new','wallet','professionals','missions'].includes(tab)) { if(tab==='professionals') A.loadProfessionals(); reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{}); }
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
 };
@@ -2799,6 +2799,7 @@ function viewDeliveryCaregiver(){
   return h;
 }
 function viewCourier(){
+  if (A.tab==='missions') return viewWorker();
   if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='tutorial') return viewTutorialMotorista();
   const d = A.delivery || { available:[], myOrders:[], approvalStatus:'pending', online:false };
@@ -5866,12 +5867,14 @@ function missionCardHtml(m, viewerRole){
   let h = `<div class="card">
     <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
     <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
-    📅 ${missionDateLabel(m)}<br>📍 ${esc(m.addressText||'—')}</p>
+    📅 ${missionDateLabel(m)}${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
     ${m.description?`<p class="small muted">${esc(m.description)}</p>`:''}`;
   if (isWorker) {
     h += `<div class="price-big">${BRL(m.workerAmount)} <span class="small muted">você recebe · ${m.paymentMethod==='card'?'💳 cartão cai em até 2 dias úteis':'⚡ Pix cai imediato na conclusão'}</span></div>`;
-    if (m.status==='open') h += `<button class="btn btn-green" onclick="A.acceptMission('${m.id}')">✅ Aceitar esta missão</button>
-      <p class="small muted">Missão já paga pela empresa. É um trabalhador só — quem aceitar primeiro fica com ela.</p>`;
+    if (m.status==='open') h += `<p class="small"><b>Oi! Você tem um chamado para trabalhar de ${esc(m.professionLabel)}</b> na empresa <b>${esc(m.companyName)}</b>.</p>
+      <button class="btn btn-green" onclick="A.acceptMission('${m.id}')">✅ Aceitar esta missão</button>
+      <button class="btn btn-ghost" onclick="A.declineMission('${m.id}')">Recusar</button>
+      <p class="small muted">Missão já paga pela empresa. É um profissional só — quem aceitar primeiro fica com ela. Recusar some só da sua lista.</p>`;
     if (m.status==='accepted') h += `<button class="btn btn-blue" onclick="A.workerDoneMission('${m.id}')">🏁 Concluí a missão</button>
       <p class="small muted">Compareça no dia/horário/local acima. Ao terminar, toque em “Concluí” — a empresa confirma e o repasse cai na sua carteira.</p>`;
     if (m.status==='awaiting_confirmation') h += `<p class="small">🏁 Você marcou como concluída. Assim que a empresa confirmar, <b>${BRL(m.workerAmount)}</b> cai na sua carteira.</p>`;
@@ -5916,6 +5919,12 @@ A.acceptMission = async function(id){
   try { const r = await api('POST','/missions/'+id+'/accept',{}); A.msg=r.message||'✅ Missão aceita!'; await reloadMissions(); }
   catch(e){ A.err=e.message; try{ await reloadMissions(); }catch(_){} }
   render(); window.scrollTo({top:0,behavior:'smooth'});
+};
+A.declineMission = async function(id){
+  A.err=''; A.msg='';
+  try { const r = await api('POST','/missions/'+id+'/decline',{}); A.msg=r.message||'Missão recusada.'; await reloadMissions(); }
+  catch(e){ A.err=e.message; try{ await reloadMissions(); }catch(_){} }
+  render();
 };
 A.workerDoneMission = async function(id){
   if (!confirm('Você concluiu esta missão? A empresa vai confirmar e liberar seu repasse.')) return;
@@ -6073,8 +6082,9 @@ function viewWorker(){
     <div class="kv"><span>Profissão</span><b>${esc(({empacotador:'📦 Empacotador(a)',caixa:'🧾 Caixa',repositor:'🛒 Repositor(a)',faxina:'🧹 Faxina / limpeza',estoquista:'🏷️ Estoquista',cuidador:'💙 Cuidador(a)',outra:'🧺 Outra função'})[A.user.workerProfession]||'—')}</b></div>
     <div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div>`);
   const data = A.missionsData;
-  let h = `<h1>🧺 Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}
-  <p class="small muted">Aqui só aparece missão <b>já paga</b> pela empresa. Aceite pelo celular, compareça, conclua e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p>`;
+  const isWorkerTab = A.user.role==='worker';
+  let h = `<h1>${isWorkerTab?'🧺':'🛒'} Olá, ${esc((A.user.name||'').split(' ')[0])}</h1>${banner()}
+  <p class="small muted">${isWorkerTab?'Aqui só aparece missão <b>já paga</b> pela empresa.':'<b>Missões de empresas</b> (supermercado, padaria, casa de repouso…), separadas do pedido de família/corrida. Você pode pegar um bico de outra função: caixa, empacotador, repositor… Só aparece missão <b>já paga</b>.'} Aceite ou recuse pelo celular; compareça, conclua e o repasse cai na sua carteira (Pix imediato; cartão em até 2 dias úteis).</p>`;
   if (!data) return h + `<div class="empty">Carregando missões pagas…</div>`;
   const missions = data.missions || [];
   const mine = missions.filter(m=>m.mine);
@@ -6082,7 +6092,7 @@ function viewWorker(){
   if (mine.length) h += `<h2>Suas missões</h2>` + mine.map(m=>missionCardHtml(m,'worker')).join('');
   h += `<h2>Missões abertas e pagas</h2>`;
   h += open.length ? open.map(m=>missionCardHtml(m,'worker')).join('')
-    : `<div class="empty">Nenhuma missão paga aberta agora. Quando um supermercado ou padaria lançar e pagar, ela aparece aqui e você é avisado.</div>`;
+    : `<div class="empty">Nenhuma missão paga aberta agora. Quando uma empresa lançar e pagar, ela aparece aqui com função, valor, horas e local — e você é avisado.</div>`;
   return h;
 }
 /* Gestora: aba Missões Empresas — comissão editável, missões, empresas e

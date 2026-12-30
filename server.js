@@ -6602,6 +6602,22 @@ function missionsConfig() {
   const pct = typeof c.commissionPct === 'number' && c.commissionPct >= 0 && c.commissionPct <= 90 ? c.commissionPct : 12;
   return { commissionPct: pct };
 }
+const MISSION_PRO_ROLES = ['worker','caregiver','driver','courier'];
+function missionHoursLabel(m){
+  const toMin=x=>{const[a,b]=String(x||'').split(':').map(Number);return Number.isFinite(a)&&Number.isFinite(b)?a*60+b:null;};
+  const a=toMin(m.startTime),b=toMin(m.endTime); if(a==null||b==null||b<=a)return '';
+  const mins=b-a,h=Math.floor(mins/60),r=mins%60;
+  return (h?h+'h':'')+(r?(h?'':'')+r+'min':'')||'0min';
+}
+function missionCallText(mission,company){
+  return 'Oi! Você tem um chamado para trabalhar de '+(MISSION_PROFESSIONS[mission.profession]||mission.profession)
+    +' na empresa '+((company&&(company.companyName||company.name))||'empresa')
+    +' · '+mission.date.split('-').reverse().join('/')+' '+mission.startTime+'–'+mission.endTime
+    +' ('+missionHoursLabel(mission)+' de trabalho)'
+    +' · local: '+managerAddrText(mission.address)
+    +' · você recebe R$ '+Number(mission.workerAmount||0).toFixed(2).replace('.',',')
+    +' ('+(mission.paymentMethod==='card'?'cartão: cai em até 2 dias úteis':'Pix: cai imediato na conclusão')+'). Abra a aba Missões do CuidaGo e aceite ou recuse — é um profissional só.';
+}
 function missionEndsAtMs(m) {
   // Data/horário locais America/Sao_Paulo (UTC-3, sem horário de verão).
   const t = Date.parse(m.date + 'T' + (m.endTime || '23:59') + ':00-03:00');
@@ -6617,7 +6633,8 @@ function missionView(m, viewer) {
   const out = {
     id: m.id, profession: m.profession, professionLabel: MISSION_PROFESSIONS[m.profession] || m.profession,
     title: m.title || '', description: m.description || '',
-    date: m.date, startTime: m.startTime, endTime: m.endTime,
+    date: m.date, startTime: m.startTime, endTime: m.endTime, hoursLabel: missionHoursLabel(m),
+    declinedByMe: !!(viewer && (m.declinedBy||[]).includes(viewer.id)),
     address: m.address || null, addressText: m.address ? managerAddrText(m.address) : '',
     companyId: m.companyId, companyName: (company && (company.companyName || company.name)) || 'Empresa',
     companyType: company ? company.companyType || null : null,
@@ -6705,14 +6722,14 @@ function markMissionPaid(mission, via) {
     missionNotify(mission, [mission.companyId],
       '✅ Pagamento confirmado! Sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' (' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + ') já está visível para os trabalhadores. Você será avisado quando alguém aceitar.',
       '🛒 Missão paga e aberta');
+    // Bruno 2026-12-30: cuidador, motorista e motoqueiro JÁ cadastrados
+    // também recebem QUALQUER missão de empresa (bico diferente), além do
+    // trabalhador de missões. Pedido de família continua separado.
     const workerIds = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
       && ((x.role === 'worker' && (x.workerProfession === mission.profession || x.workerProfession === 'outra'))
-        || (mission.profession === 'cuidador' && x.role === 'caregiver' && x.professionalType !== 'cleaner'))).map(x => x.id);
-    missionNotify(mission, workerIds,
-      '🧺 MISSÃO PAGA nova: ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' em ' + ((company && (company.companyName || company.name)) || 'empresa')
-      + ' · ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime
-      + ' · você recebe R$ ' + Number(mission.workerAmount || 0).toFixed(2).replace('.', ',') + ' (' + (mission.paymentMethod === 'card' ? 'cartão: cai em até 2 dias úteis' : 'Pix: cai imediato na conclusão') + '). Abra o app e aceite — é um trabalhador só.',
-      '🧺 Nova missão paga — aceite no app');
+        || ['caregiver','driver','courier'].includes(x.role))).map(x => x.id);
+    missionNotify(mission, workerIds, missionCallText(mission, company),
+      '📣 Chamado de missão — ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession));
     missionNotify(mission, managerIds(),
       '🛒 MISSÃO PAGA: ' + ((company && (company.companyName || company.name)) || 'Empresa') + ' lançou ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
       + ' ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime
@@ -11302,7 +11319,7 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 201, { mission: missionView(mission, u) });
   }
   if (method === 'GET' && pathname === '/api/missions') {
-    const u = needRole(['company', 'worker', 'caregiver', 'manager']); if (!u) return;
+    const u = needRole(['company', 'worker', 'caregiver', 'driver', 'courier', 'manager']); if (!u) return;
     let changed = expireMissions();
     if (await expireOpenMissions()) changed = true;
     const all = db.missions || [];
@@ -11317,14 +11334,14 @@ async function handleApi(req, res, pathname, body) {
     else if (u.role === 'company') list = all.filter(m => m.companyId === u.id);
     else list = all.filter(m => m.workerId === u.id
       || (m.status === 'open' && m.payment && m.payment.status === 'paid'
-        && (u.role !== 'caregiver' || m.profession === 'cuidador'))); // não paga = invisível; cuidador família separado, só missão cuidador
+        && !(m.declinedBy || []).includes(u.id))); // não paga = invisível; cuidador/motorista/motoqueiro/trabalhador veem qualquer função; recusada some só p/ quem recusou
     return sendJson(res, 200, {
       missions: list.map(m => missionView(m, u)).sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime) || b.createdAt - a.createdAt),
       commissionPct: missionsConfig().commissionPct,
       professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
     });
   }
-  const mMission = pathname.match(/^\/api\/missions\/([^/]+)\/(payment-check|payment-retry|accept|worker-done|confirm|cancel)$/);
+  const mMission = pathname.match(/^\/api\/missions\/([^/]+)\/(payment-check|payment-retry|accept|decline|worker-done|confirm|cancel)$/);
   if (method === 'POST' && mMission) {
     const u = needAuth(); if (!u) return;
     const mission = (db.missions || []).find(m => m.id === mMission[1]);
@@ -11374,7 +11391,7 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { mission: missionView(mission, u) });
     }
     if (action === 'accept') {
-      if (!(u.role === 'worker' || (u.role === 'caregiver' && mission.profession === 'cuidador' && u.professionalType !== 'cleaner'))) return sendErr(res, 403, 'Só trabalhador cadastrado aceita missão (missão de cuidador: cuidador cadastrado).');
+      if (!MISSION_PRO_ROLES.includes(u.role)) return sendErr(res, 403, 'Só profissional cadastrado aceita missão: trabalhador, cuidador, motorista ou motoqueiro.');
       if (u.approvalStatus !== 'approved' || u.disabledAt) return sendErr(res, 403, 'Seu cadastro de trabalhador não está liberado para aceitar missões. Fale com a Prepara Téc.');
       if (needsFacePhoto(u)) return sendErr(res, 403, 'Coloque a foto do seu rosto ao vivo na aba Conta para aceitar missões.');
       // Aceite único e atômico: a checagem e a gravação são síncronas,
@@ -11392,7 +11409,7 @@ async function handleApi(req, res, pathname, body) {
       mission.status = 'accepted';
       mission.acceptedAt = Date.now();
       mission.history = mission.history || [];
-      mission.history.push({ status: 'accepted', at: Date.now(), note: 'Aceita por ' + u.name + ' (' + (MISSION_PROFESSIONS[u.workerProfession] || u.workerProfession || 'trabalhador') + ').' });
+      mission.history.push({ status: 'accepted', at: Date.now(), note: 'Aceita por ' + u.name + ' (' + (u.role === 'worker' ? (MISSION_PROFESSIONS[u.workerProfession] || u.workerProfession || 'trabalhador') : u.role === 'caregiver' ? 'cuidador cadastrado' : u.role === 'driver' ? 'motorista cadastrado' : 'motoqueiro cadastrado') + ').' });
       const company = findUserById(mission.companyId);
       missionNotify(mission, [mission.companyId],
         '✅ ' + u.name + ' aceitou sua missão de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession)
@@ -11405,8 +11422,15 @@ async function handleApi(req, res, pathname, body) {
       await saveDb();
       return sendJson(res, 200, { mission: missionView(mission, u), message: '✅ Missão aceita! Compareça ' + mission.date.split('-').reverse().join('/') + ' às ' + mission.startTime + ' em ' + managerAddrText(mission.address) + '. Você recebe ' + 'R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + ' ao concluir.' });
     }
+    if (action === 'decline') {
+      if (!MISSION_PRO_ROLES.includes(u.role)) return sendErr(res, 403, 'Só profissional cadastrado recusa missão.');
+      if (mission.status !== 'open' || mission.workerId === u.id) return sendErr(res, 409, 'Esta missão não está aberta para recusar.');
+      mission.declinedBy = [...new Set([...(mission.declinedBy || []), u.id])];
+      await saveDb();
+      return sendJson(res, 200, { ok: true, message: 'Missão recusada. Ela sumiu da sua lista; os outros profissionais continuam podendo aceitar.' });
+    }
     if (action === 'worker-done') {
-      if (!['worker','caregiver'].includes(u.role) || mission.workerId !== u.id) return sendErr(res, 403, 'Só o profissional que aceitou marca a missão como concluída.');
+      if (!MISSION_PRO_ROLES.includes(u.role) || mission.workerId !== u.id) return sendErr(res, 403, 'Só o profissional que aceitou marca a missão como concluída.');
       if (mission.status !== 'accepted') return sendErr(res, 409, 'Esta missão não está em andamento para concluir.');
       mission.status = 'awaiting_confirmation';
       mission.workerDoneAt = Date.now();
@@ -11465,10 +11489,10 @@ async function handleApi(req, res, pathname, body) {
     const q = new URL(req.url, 'http://localhost').searchParams;
     const prof = String(q.get('profession') || ''), city = String(q.get('city') || '').trim().toLowerCase();
     const list = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
-      && ((x.role === 'worker') || (x.role === 'caregiver' && x.professionalType !== 'cleaner')))
-      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'caregiver' ? 'cuidador' : (x.workerProfession || 'outra'),
-        professionLabel: x.role === 'caregiver' ? MISSION_PROFESSIONS.cuidador : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
-        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'cuidador cadastrado' : 'trabalhador de missões' }))
+      && MISSION_PRO_ROLES.includes(x.role))
+      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'caregiver' ? 'cuidador' : x.role === 'worker' ? (x.workerProfession || 'outra') : 'outra',
+        professionLabel: x.role === 'caregiver' ? MISSION_PROFESSIONS.cuidador : x.role === 'driver' ? '🚗 Motorista' : x.role === 'courier' ? '🛵 Motoqueiro' : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
+        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'cuidador cadastrado' : x.role === 'driver' ? 'motorista cadastrado' : x.role === 'courier' ? 'motoqueiro cadastrado' : 'trabalhador de missões' }))
       .filter(x => (!prof || x.profession === prof) && (!city || String(x.city).toLowerCase().includes(city)));
     return sendJson(res, 200, { professionals: list, professions: MISSION_PROFESSIONS });
   }
@@ -11479,9 +11503,10 @@ async function handleApi(req, res, pathname, body) {
     if (!mission) return sendErr(res, 404, 'Missão não encontrada.');
     if (mission.status !== 'open') return sendErr(res, 409, 'Só missão paga e aberta pode chamar profissional. Lance e pague primeiro.');
     const pro = findUserById(String((body || {}).professionalId || ''));
-    if (!pro || pro.disabledAt || pro.approvalStatus !== 'approved') return sendErr(res, 404, 'Profissional não encontrado ou não aprovado.');
+    if (!pro || pro.disabledAt || pro.approvalStatus !== 'approved' || !MISSION_PRO_ROLES.includes(pro.role)) return sendErr(res, 404, 'Profissional não encontrado ou não aprovado.');
     mission.invitedIds = [...new Set([...(mission.invitedIds || []), pro.id])];
-    missionNotify(mission, [pro.id], '📣 ' + (u.companyName || u.name) + ' chamou você para uma missão paga de ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession) + ' em ' + mission.date.split('-').reverse().join('/') + ' ' + mission.startTime + '–' + mission.endTime + '. Você recebe R$ ' + Number(mission.workerAmount).toFixed(2).replace('.', ',') + '. Abra o CuidaGo e aceite — é um profissional só.', '📣 Empresa chamou você para missão');
+    mission.declinedBy = (mission.declinedBy || []).filter(id => id !== pro.id);
+    missionNotify(mission, [pro.id], missionCallText(mission, u), '📣 Empresa chamou você para missão');
     await saveDb();
     return sendJson(res, 200, { ok: true, message: '📣 Chamada enviada para ' + pro.name + '. Ele aceita pelo app; quem aceitar primeiro fica com a missão.' });
   }
