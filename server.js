@@ -6708,7 +6708,7 @@ function missionView(m, viewer) {
   const out = {
     id: m.id, profession: m.profession, professionLabel: MISSION_PROFESSIONS[m.profession] || m.profession,
     title: m.title || '', description: m.description || '',
-    date: m.date, startTime: m.startTime, endTime: m.endTime, hoursLabel: missionHoursLabel(m), workloadHours: missionWorkloadHours(m), workloadLabel: missionWorkloadLabel(m), workloads: MISSION_WORKLOADS,
+    date: m.date, startTime: m.startTime, endTime: m.endTime, schedulingMode: m.schedulingMode || (m.date===new Date(Date.now()-3*3600000).toISOString().slice(0,10)?'today':'scheduled'), schedulingLabel: (m.schedulingMode==='today'?'⚡ Para hoje':'📅 Agendada'), remindersSent: m.remindersSent||{}, hoursLabel: missionHoursLabel(m), workloadHours: missionWorkloadHours(m), workloadLabel: missionWorkloadLabel(m), workloads: MISSION_WORKLOADS,
     declinedByMe: !!(viewer && (m.declinedBy||[]).includes(viewer.id)),
     address: m.address || null, addressText: m.address ? managerAddrText(m.address) : '',
     companyId: m.companyId, companyName: (company && (company.companyName || company.name)) || 'Empresa',
@@ -6862,6 +6862,27 @@ async function refundMissionToCompany(mission, note) {
   mission.history = mission.history || [];
   mission.history.push({ status: mission.status, at: Date.now(), note: mission.refundNote });
   return mission.refundNote;
+}
+function processMissionReminders(){
+  let changed=false; const now=Date.now();
+  for(const m of (db.missions||[])){
+    if(m.status!=='accepted'||!m.workerId) continue;
+    const starts=missionStartsAtMs(m); if(!starts||starts<=now) continue;
+    m.remindersSent=m.remindersSent||{};
+    const company=findUserById(m.companyId);
+    const when=m.date.split('-').reverse().join('/')+' às '+m.startTime;
+    const place=managerAddrText(m.address);
+    if(starts-now<=24*3600000 && !m.remindersSent.dayBefore){
+      m.remindersSent.dayBefore=now; changed=true;
+      missionNotify(m,[m.workerId],'⏰ Lembrete: amanhã/hoje você tem missão de '+(MISSION_PROFESSIONS[m.profession]||m.profession)+' em '+((company&&(company.companyName||company.name))||'empresa')+', '+when+', em '+place+'. Chegue no horário combinado.','⏰ Lembrete da missão agendada');
+      missionNotify(m,[m.companyId],'⏰ Lembrete: sua missão agendada de '+(MISSION_PROFESSIONS[m.profession]||m.profession)+' é '+when+'. O trabalhador já aceitou e foi lembrado.','⏰ Missão agendada chegando');
+    }
+    if(starts-now<=2*3600000 && !m.remindersSent.twoHours){
+      m.remindersSent.twoHours=now; changed=true;
+      missionNotify(m,[m.workerId],'⏰ Faltam menos de 2 horas: missão de '+(MISSION_PROFESSIONS[m.profession]||m.profession)+' '+when+' em '+place+'. Abra a aba Missões para ver a rota.','⏰ Sua missão começa em breve');
+    }
+  }
+  return changed;
 }
 function expireMissions() {
   let changed = false;
@@ -11390,6 +11411,10 @@ async function handleApi(req, res, pathname, body) {
       const endMin = (missionToMin(startTime) + workloadHours * 60) % 1440;
       endTime = String(Math.floor(endMin / 60)).padStart(2, '0') + ':' + String(endMin % 60).padStart(2, '0');
     } else if (!/^\d{2}:\d{2}$/.test(endTime) || endTime === startTime) return sendErr(res, 400, 'Escolha a carga horária: 6h, 8h, 10h ou 12h por dia — ou personalizada com início e fim diferentes.');
+    const schedulingMode = b.schedulingMode === 'today' ? 'today' : 'scheduled';
+    if (schedulingMode === 'today' && date !== todaySp) return sendErr(res, 400, 'Para pedir para hoje, a data precisa ser hoje. Para outro dia, escolha Agendar.');
+    const startsMs = missionStartsAtMs({ date, startTime });
+    if (!startsMs || startsMs <= Date.now()) return sendErr(res, 400, schedulingMode==='today' ? 'Escolha um horário de início ainda hoje, depois de agora.' : 'Escolha um dia e horário futuros para agendar a missão.');
     const amount = round2(Number(b.amount));
     if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão. É o valor total que sua empresa paga; o trabalhador recebe o valor mostrado na tela ao lançar.');
     const address = cleanAddress(b.address) || (u.companyAddress ? { ...u.companyAddress } : null);
@@ -11408,7 +11433,7 @@ async function handleApi(req, res, pathname, body) {
       id: nextId('ms'), companyId: u.id, profession,
       title: String(b.title || '').trim().slice(0, 140),
       description: String(b.description || '').trim().slice(0, 1000),
-      date, startTime, endTime, workloadHours, address,
+      date, startTime, endTime, workloadHours, schedulingMode, remindersSent: {}, address,
       amount, total: amount, commissionPct, commissionAmount, workerAmount,
       creditApplied: credit.creditApplied, chargeAmount: credit.chargeAmount, creditRestored: false,
       status: 'awaiting_payment', paymentMethod, payment: null,
@@ -11441,7 +11466,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'GET' && pathname === '/api/missions') {
     const u = needRole(['company', 'worker', 'caregiver', 'driver', 'courier', 'manager']); if (!u) return;
-    let changed = expireMissions();
+    let changed = expireMissions(); if (processMissionReminders()) changed = true;
     if (await expireOpenMissions()) changed = true;
     const all = db.missions || [];
     if (u.role === 'company') {
@@ -13395,7 +13420,7 @@ initDb()
     ensureAutomaticAnticipation(true).then(cfg => { ensureAsaasWebhookEvents(true).catch(() => {});
       if (cfg) console.log('Antecipacao automatica Asaas:', cfg.enabled ? 'LIGADA' : 'nao ligou: ' + cfg.error);
     }).catch(() => {});
-    setInterval(() => { try { if (processOrderAutomations()) saveDb(); } catch(e){} materializeRecurrences().catch(() => {}); }, 30000);
+    setInterval(() => { try { let ch=false; if (processOrderAutomations()) ch=true; if (processMissionReminders()) ch=true; if(ch) saveDb(); } catch(e){} materializeRecurrences().catch(() => {}); }, 30000);
     materializeRecurrences().catch(() => {});
     server.listen(PORT, () => {
       console.log(`CuidaGo server rodando em http://localhost:${PORT} (dados: ${where})`);

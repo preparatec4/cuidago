@@ -5883,7 +5883,7 @@ function missionCardHtml(m, viewerRole){
     <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
     ${m.companyPhoto?`<img src="${m.companyPhoto}" alt="Foto da empresa" style="width:100%;max-height:180px;object-fit:cover;border-radius:12px;margin:6px 0">`:''}
     <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
-    📅 ${missionDateLabel(m)}<br>⏱️ <b>Carga horária: ${esc(m.workloadLabel||((m.hoursLabel||'')+' de trabalho'))}</b>${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
+    📅 <b>${esc(m.schedulingLabel||'')}</b> · ${missionDateLabel(m)}<br>⏱️ <b>Carga horária: ${esc(m.workloadLabel||((m.hoursLabel||'')+' de trabalho'))}</b>${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
     ${isWorker&&m.addressText?`<a class="btn btn-blue btn-sm" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m.addressText)}" target="_blank" rel="noopener">🧭 Como chegar — abrir rota</a>`:''}
     ${m.description?`<p class="small muted">${esc(m.description)}</p>`:''}`;
   if (isWorker) {
@@ -5893,7 +5893,7 @@ function missionCardHtml(m, viewerRole){
       <button class="btn btn-ghost" onclick="A.declineMission('${m.id}')">Recusar</button>
       <p class="small muted">Missão já paga pela empresa. É um profissional só — quem aceitar primeiro fica com ela. Recusar some só da sua lista.</p>`;
     if (m.status==='accepted') h += `<button class="btn btn-blue" onclick="A.workerDoneMission('${m.id}')">🏁 Concluí a missão</button>
-      <p class="small muted">Compareça no dia/horário/local acima. Ao terminar, toque em “Concluí” — a empresa confirma e o repasse cai na sua carteira.</p>`;
+      <p class="small muted">Compareça no dia/horário/local acima. Você recebe lembrete 1 dia antes e 2 horas antes. Ao terminar, toque em “Concluí” — a empresa confirma e o repasse cai na sua carteira.</p>`;
     if (m.status==='awaiting_confirmation') h += `<p class="small">🏁 Você marcou como concluída. Assim que a empresa confirmar, <b>${BRL(m.workerAmount)}</b> cai na sua carteira.</p>`;
     if (m.status==='completed') h += `<p class="small">✔️ Concluída e repassada: <b>${BRL(m.workerAmount)}</b> na sua carteira (aba Carteira).</p>`;
   }
@@ -5972,6 +5972,12 @@ function viewCompanyNew(){
   return `<h1>＋ Lançar missão 5x2</h1>${banner()}
   <div class="card">
     <p class="small">Você define <b>função, dia, carga horária (6h, 8h, 10h ou 12h por dia), local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular.</p>
+    <label>Quando você precisa?</label>
+    <div class="row">
+      <button type="button" class="btn ${A.missionWhen!=='scheduled'?'btn-blue':'btn-ghost'}" onclick="A.missionWhen='today';render(true)">⚡ Pedir para hoje<br><span class="small">profissional para ainda hoje</span></button>
+      <button type="button" class="btn ${A.missionWhen==='scheduled'?'btn-blue':'btn-ghost'}" onclick="A.missionWhen='scheduled';render(true)">📅 Agendar dia<br><span class="small">escolha o dia que precisar</span></button>
+    </div>
+    <p class="small muted">${A.missionWhen==='scheduled'?'📅 <b>Agendado:</b> fica marcado para o dia escolhido. O trabalhador aceita agora e vai no dia agendado — ele recebe lembrete 1 dia antes e 2 horas antes.':'⚡ <b>Para hoje:</b> escolha o horário de início ainda hoje. O trabalhador aceita pelo celular e vai hoje.'}</p>
     <form onsubmit="return A.submitMission(event)">
       <label>Função</label><select name="profession" required>
         <option value="empacotador">📦 Empacotador(a)</option>
@@ -5980,7 +5986,7 @@ function viewCompanyNew(){
         <option value="faxina">🧹 Faxina / limpeza</option>
         <option value="estoquista">🏷️ Estoquista</option><option value="cuidador">💙 Cuidador(a) de idosos</option><option value="outra">🧺 Outra função</option></select>
       <label>Título (opcional)</label><input name="title" maxlength="140" placeholder="Ex.: Empacotador sábado de manhã">
-      <label>Dia da missão</label><input name="date" type="date" required min="${today}" value="${today}">
+      ${A.missionWhen==='scheduled'?`<label>Dia agendado da missão</label><input name="date" type="date" required min="${today}" value="${today}">`:`<input name="date" type="hidden" value="${today}"><p class="small"><b>Dia: hoje</b> (${today.split('-').reverse().join('/')})</p>`}
       <label>Carga horária por dia</label>
       <select name="workloadHours" id="mission-workload" onchange="A.missionWorkload()">
         <option value="6">⏱️ 6 horas por dia</option>
@@ -6070,7 +6076,7 @@ A.submitMission = async function(ev){
   if (btn) { btn.disabled=true; btn.textContent='⏳ Lançando missão…'; }
   try {
     const r = await api('POST','/missions',{
-      profession:f.get('profession'), title:f.get('title'), date:f.get('date'),
+      profession:f.get('profession'), title:f.get('title'), date:f.get('date'), schedulingMode:A.missionWhen==='scheduled'?'scheduled':'today',
       startTime:f.get('startTime'), endTime:f.get('endTime'), workloadHours:f.get('workloadHours')?Number(f.get('workloadHours')):null,
       amount:Number(String(f.get('amount')||'').replace(',','.')),
       description:f.get('description'), paymentMethod:A.missionMethod||'pix',
