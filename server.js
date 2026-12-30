@@ -6632,9 +6632,9 @@ function missionFloor(hours) {
 function missionFloorError(hours, amount) {
   const f = missionFloor(hours);
   if (amount >= f.minAmount - 0.001) return null;
-  const hLabel = Number.isInteger(f.hours) ? f.hours + 'h' : f.hours.toFixed(2).replace('.', ',') + 'h';
-  const brl = v => 'R$ ' + Number(v).toFixed(2).replace('.', ',');
-  return { ...f, message: '⚠️ Valor abaixo do piso mínimo: corrija para no mínimo ' + brl(f.minAmount) + ' para ' + hLabel + '. Abaixo disso não publica nem paga.' };
+  // Bruno 2026-12-30: empresa/funcionário NUNCA veem o valor do piso
+  // nem a taxa — só este aviso. Piso/taxa só na Gestora.
+  return { message: '⚠️ Valor menor que o piso.' };
 }
 const MISSION_PRO_ROLES = ['worker','caregiver','driver','courier'];
 const MISSION_WORKLOADS=[6,8,10,12]; // carga horária por dia (Bruno 2026-12-30)
@@ -11312,10 +11312,8 @@ async function handleApi(req, res, pathname, body) {
     let hours = MISSION_WORKLOADS.includes(Number(b.workloadHours)) ? Number(b.workloadHours) : null;
     if (!hours && b.startTime && b.endTime) { const d = missionDurationMin({ startTime: b.startTime, endTime: b.endTime }); if (d) hours = d / 60; }
     const floorErr = hours ? missionFloorError(hours, amount) : null;
-    const floor = hours ? missionFloor(hours) : null;
-    return sendJson(res, 200, { amount, workerAmount, hours, belowFloor: !!floorErr,
-      ...(floorErr ? { minAmount: floor.minAmount, minWorkerAmount: floor.minWorkerAmount } : {}),
-      ...(floorErr ? { floorMessage: floorErr.message } : {}) });
+    if (floorErr) return sendJson(res, 200, { amount, hours, belowFloor: true, floorMessage: floorErr.message });
+    return sendJson(res, 200, { amount, workerAmount, hours, belowFloor: false });
   }
   if (method === 'POST' && pathname === '/api/missions') {
     const u = needRole(['company']); if (!u) return;
@@ -11338,7 +11336,7 @@ async function handleApi(req, res, pathname, body) {
       endTime = String(Math.floor(endMin / 60)).padStart(2, '0') + ':' + String(endMin % 60).padStart(2, '0');
     } else if (!/^\d{2}:\d{2}$/.test(endTime) || endTime === startTime) return sendErr(res, 400, 'Escolha a carga horária: 6h, 8h, 10h ou 12h por dia — ou personalizada com início e fim diferentes.');
     const amount = round2(Number(b.amount));
-    if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão (mínimo R$ 10,00). É o valor total que sua empresa paga; o trabalhador recebe o valor mostrado na tela ao lançar.');
+    if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão. É o valor total que sua empresa paga; o trabalhador recebe o valor mostrado na tela ao lançar.');
     const address = cleanAddress(b.address) || (u.companyAddress ? { ...u.companyAddress } : null);
     if (!address) return sendErr(res, 400, 'Informe o local da missão: rua e cidade (pode ser o endereço da empresa).');
     const paymentMethod = b.paymentMethod === 'card' ? 'card' : 'pix';
@@ -11349,7 +11347,7 @@ async function handleApi(req, res, pathname, body) {
     const workerAmount = round2(amount - commissionAmount);
     const durationMin = missionDurationMin({ startTime, endTime });
     const floorErr = missionFloorError(durationMin / 60, amount);
-    if (floorErr) return sendErr(res, 400, floorErr.message, { code: 'below_floor', minAmount: floorErr.minAmount, minWorkerAmount: floorErr.minWorkerAmount, hours: floorErr.hours });
+    if (floorErr) return sendErr(res, 400, floorErr.message, { code: 'below_floor' });
     const credit = reserveAppCredit(u.id, amount, {});
     const mission = {
       id: nextId('ms'), companyId: u.id, profession,

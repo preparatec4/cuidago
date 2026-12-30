@@ -5952,19 +5952,12 @@ A.cancelMission = async function(id){
   } catch(e){ A.err=e.message; }
   render(); window.scrollTo({top:0,behavior:'smooth'});
 };
-function missionCommissionPct(){
-  const fromData = A.missionsData && A.missionsData.commissionPct;
-  const fromSettings = A.settings && A.settings.missions && A.settings.missions.commissionPct;
-  const pct = fromData!=null ? fromData : fromSettings;
-  return pct!=null ? Number(pct) : 12;
-}
 function viewCompanyNew(){
-  const pct = missionCommissionPct();
   const addr = A.user.companyAddress || {};
   const today = new Date(Date.now()-3*3600000).toISOString().slice(0,10);
   return `<h1>＋ Lançar missão 5x2</h1>${banner()}
   <div class="card">
-    <p class="small">Você define <b>função, dia, carga horária (6h, 8h, 10h ou 12h por dia), local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Ex.: missão 8h de R$ 150,00 → trabalhador recebe <b>R$ 132,00</b>.</p>
+    <p class="small">Você define <b>função, dia, carga horária (6h, 8h, 10h ou 12h por dia), local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular.</p>
     <form onsubmit="return A.submitMission(event)">
       <label>Função</label><select name="profession" required>
         <option value="empacotador">📦 Empacotador(a)</option>
@@ -6045,8 +6038,8 @@ A.missionPreview = function(){
       if(r.belowFloor){
         if(el2){ el2.style.border='2px solid #dc2626'; el2.style.background='#fef2f2'; el2.style.color='#991b1b'; }
         b2.style.background='#fef2f2'; b2.style.border='1px solid #dc2626';
-        b2.innerHTML='⚠️ <b>Valor abaixo do piso mínimo.</b> Corrija para no mínimo <b>'+BRL(r.minAmount)+'</b> para <b>'+esc(r.hours)+'h</b> Abaixo disso <b>não publica nem paga</b>.';
-        if(btn2){ btn2.disabled=true; btn2.textContent='⚠️ Corrija o valor mínimo para publicar'; }
+        b2.innerHTML='⚠️ <b>Valor menor que o piso.</b>';
+        if(btn2){ btn2.disabled=true; btn2.textContent='⚠️ Valor menor que o piso'; }
       } else {
         if(el2){ el2.style.border=''; el2.style.background=''; el2.style.color=''; }
         b2.style.background='#eef6ff'; b2.style.border='1px solid #93c5fd';
@@ -6236,11 +6229,11 @@ function viewManagerMissions(){
     <form onsubmit="return A.saveMissionCommission(event)">
       <label>Comissão das próximas missões (%)</label>
       <input name="commissionPct" type="number" min="0" max="90" step="0.5" required value="${esc(data.commissionPct)}">
-      <label>Piso mínimo que a empresa paga — 6h (R$)</label><input name="min6" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['6']!=null?(data.minAmounts||{})['6']:70)}">
-      <label>Piso mínimo que a empresa paga — 8h (R$)</label><input name="min8" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['8']!=null?(data.minAmounts||{})['8']:100)}">
-      <label>Piso mínimo que a empresa paga — 10h (R$)</label><input name="min10" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['10']!=null?(data.minAmounts||{})['10']:120)}">
-      <label>Piso mínimo que a empresa paga — 12h (R$)</label><input name="min12" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['12']!=null?(data.minAmounts||{})['12']:150)}">
-      <p class="small muted">Empresa não vê piso antes: campo valor vazio. Se lançar abaixo, fica <b style="color:#dc2626">vermelho</b>, mostra mínimo e <b>não publica nem paga</b> até corrigir.</p>
+      <label>Piso mínimo que a empresa paga — 6h (R$)</label><input name="min6" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['6']!=null?(data.minAmounts||{})['6']:'')}">
+      <label>Piso mínimo que a empresa paga — 8h (R$)</label><input name="min8" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['8']!=null?(data.minAmounts||{})['8']:'')}">
+      <label>Piso mínimo que a empresa paga — 10h (R$)</label><input name="min10" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['10']!=null?(data.minAmounts||{})['10']:'')}">
+      <label>Piso mínimo que a empresa paga — 12h (R$)</label><input name="min12" type="number" min="0" step="0.01" required value="${esc((data.minAmounts||{})['12']!=null?(data.minAmounts||{})['12']:'')}">
+      <p class="small muted">Empresa não vê piso antes: campo valor vazio. Se lançar abaixo, fica <b style="color:#dc2626">vermelho</b>, mostra só “valor menor que o piso” (sem revelar o piso) e <b>não publica nem paga</b> até corrigir.</p>
       <button class="btn btn-green" type="submit">Salvar comissão e piso</button>
     </form></div>
   <div class="card"><div class="kv"><span>Missões</span><b>${t.missions||0}</b></div>
