@@ -1063,6 +1063,10 @@ function visitCounterData() {
   if (!v.byPage || typeof v.byPage !== 'object') v.byPage = {};
   if (!v.byRolePage || typeof v.byRolePage !== 'object') v.byRolePage = {};
   if (!('rolePageStartedAt' in v)) v.rolePageStartedAt = null;
+  if (!v.rolePageByDay || typeof v.rolePageByDay !== 'object') v.rolePageByDay = {};
+  if (!v.rolePageOrigin || typeof v.rolePageOrigin !== 'object') v.rolePageOrigin = {};
+  if (!Array.isArray(v.missionVisitsRecent)) v.missionVisitsRecent = [];
+  if (!('missionVisitsStartedAt' in v)) v.missionVisitsStartedAt = null;
   return v;
 }
 function visitDayKey(at) {
@@ -1155,11 +1159,35 @@ function recordVisit(page, origin, extra) {
 // pagina do perfil (1x por sessao no navegador); nao soma no total de
 // aberturas do site, pra nao inflar. Gestora nao conta (e o proprio Bruno).
 const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'];
-function recordRolePageVisit(role) {
+function recordRolePageVisit(role, extra) {
   if (!VISIT_ROLE_PAGES.includes(role)) return null;
   const v = visitCounterData();
-  if (!v.rolePageStartedAt) v.rolePageStartedAt = Date.now();
+  const now = Date.now();
+  if (!v.rolePageStartedAt) v.rolePageStartedAt = now;
   v.byRolePage[role] = (v.byRolePage[role] || 0) + 1;
+  const day = visitDayKey(now);
+  if (!v.rolePageByDay[day]) v.rolePageByDay[day] = {};
+  v.rolePageByDay[day][role] = (v.rolePageByDay[day][role] || 0) + 1;
+  const days = Object.keys(v.rolePageByDay).sort();
+  while (days.length > 400) delete v.rolePageByDay[days.shift()];
+  const cls = classifyVisitOrigin(extra && extra.origin, extra && extra.referrer, extra && extra.ua);
+  if (!v.rolePageOrigin[role]) v.rolePageOrigin[role] = {};
+  v.rolePageOrigin[role][cls.bucket] = (v.rolePageOrigin[role][cls.bucket] || 0) + 1;
+  // Missoes (Bruno 2026-12-30): quem visitou trabalhar/empregador. Nome so
+  // quando a pessoa estava LOGADA (token valido); anonimo fica anonimo,
+  // sem inventar identidade. Gestora nao conta (e o proprio Bruno).
+  if ((role === 'company' || role === 'worker') && !(extra && extra.user && extra.user.role === 'manager')) {
+    if (!v.missionVisitsStartedAt) v.missionVisitsStartedAt = now;
+    const u = extra && extra.user;
+    v.missionVisitsRecent.unshift({
+      role, at: now, origin: cls.bucket,
+      page: (extra && extra.page === 'missions-tab') ? 'aba Missões (logado)' : 'página inicial — cartão ' + (role === 'company' ? 'Mercados/Empresas' : 'Sou trabalhador(a)'),
+      name: u ? String(u.companyName || u.name || '').slice(0, 120) || null : null,
+      userRole: u ? u.role : null,
+      city: u ? String(u.city || '').slice(0, 80) || null : null,
+    });
+    v.missionVisitsRecent = v.missionVisitsRecent.slice(0, 100);
+  }
   return v;
 }
 function visitSummary() {
@@ -1172,6 +1200,8 @@ function visitSummary() {
     today: (v.byDay[today] && v.byDay[today].total) || 0, week,
     byOrigin: v.byOrigin, byPage: v.byPage, byRolePage: v.byRolePage, rolePageStartedAt: v.rolePageStartedAt,
     byOriginDetail: v.byOriginDetail || {}, originDetailStartedAt: v.originDetailStartedAt || null,
+    rolePageToday: v.rolePageByDay[today] || {}, rolePageOrigin: v.rolePageOrigin || {},
+    missionVisitsRecent: v.missionVisitsRecent || [], missionVisitsStartedAt: v.missionVisitsStartedAt || null,
     todayByOrigin: (v.byDay[today] && v.byDay[today].byOrigin) || {} };
 }
 function managerDashboardData() {
@@ -7091,7 +7121,9 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/visits/role') {
     if (authRateLimited(req, 'visits-role', 240, 15 * 60000, true)) return sendJson(res, 200, { counted: false });
-    const ok = recordRolePageVisit(body && body.role);
+    const ok = recordRolePageVisit(body && body.role, { origin: body && body.origin, page: body && body.page,
+      referrer: (body && body.referrer) || req.headers.referer || '', ua: req.headers['user-agent'] || '',
+      user: authUser(req) });
     if (ok) await saveDb();
     return sendJson(res, 200, { counted: !!ok, byRolePage: visitSummary().byRolePage });
   }

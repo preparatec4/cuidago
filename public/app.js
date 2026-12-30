@@ -419,6 +419,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if (tab==='missions' && A.user && A.user.role==='manager') A.refreshManagerMissions();
+  if (tab==='missions' && A.user && A.user.role!=='manager') registerRolePageVisit(A.user.role==='company' ? 'company' : 'worker', 'missions-tab');
   if (A.user && ['company','worker','caregiver','driver','courier'].includes(A.user.role) && ['home','new','wallet','professionals','missions'].includes(tab)) { if(tab==='professionals') A.loadProfessionals(); reloadMissions().then(()=>{ if (!isEditing()) render(); }).catch(()=>{}); }
   if ((tab==='rentals' || tab==='items' || (tab==='home' && A.user && A.user.role==='rental')) && A.user && ['family','rental'].includes(A.user.role)) reloadRentals().then(()=>{ if (!isEditing()) render(); }).catch(()=>{});
   if (A.user && A.user.role==='manager' && tab==='ads') api('GET','/manager/ads').then(v=>{ A.manager.ads=v.ads||[]; A.managerAdsConfig=v.config||{}; if (A.tab==='ads' && !isEditing()) render(); }).catch(()=>{});
@@ -876,12 +877,12 @@ async function registerVisit(){
 /* Entrada na pagina de cada perfil (Bruno 2026-12-23): conta 1x por sessao
    em cada pagina (cliente, cuidador, faxineiro, motoqueiro/motorista,
    loja/farmacia) pra Gestora mostrar de onde vem o interesse. */
-async function registerRolePageVisit(role){
-  if (!['family','caregiver','cleaner','transport','pharmacy'].includes(role)) return;
+async function registerRolePageVisit(role, page){
+  if (!['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'].includes(role)) return;
   try {
-    const key = 'cuidago_role_visit_' + role;
+    const key = 'cuidago_role_visit_' + role + (page ? '_' + page : '');
     try { if (sessionStorage.getItem(key) === '1') return; sessionStorage.setItem(key,'1'); } catch(e){}
-    await api('POST','/visits/role',{ role });
+    await api('POST','/visits/role',{ role, page: page || 'role-card', origin: visitOriginNow(), referrer: visitReferrerHost() });
   } catch(e){}
 }
 /* Origem em linguagem clara pra Gestora (Bruno 2026-12-23): nada de codigo
@@ -6543,13 +6544,22 @@ function viewManagerDashboard(){
     .map(([k,v])=>{ const p=k.split('|'); const what=p[0]==='outro site'?'clicou no site':'link com a marca';
       return `<div class="kv"><span style="padding-left:18px">↳ ${what} “${esc(p.slice(1).join('|'))}”</span><b>${Number(v).toLocaleString('pt-BR')}</b></div>`; }).join('');
   const visRole=vis.byRolePage||{};
-  const visRoleRows=[['family','👵 Página do cliente'],['caregiver','💙 Página dos cuidadores'],['cleaner','🧹 Página do faxineiro'],['transport','🛵🚗 Página dos motoqueiros e motoristas'],['pharmacy','💊 Página da loja / farmácia']]
-    .map(([k,label])=>`<div class="kv"><span>${label}</span><b>${(visRole[k]||0).toLocaleString('pt-BR')}</b></div>`).join('');
+  const visRoleToday=vis.rolePageToday||{}, visRoleOrigin=vis.rolePageOrigin||{};
+  const visRoleRows=[['family','👵 Página do cliente'],['caregiver','💙 Página dos cuidadores'],['cleaner','🧹 Página do faxineiro'],['transport','🛵🚗 Página dos motoqueiros e motoristas'],['pharmacy','💊 Página da loja / farmácia'],['rental','🛏️ Página de locações'],['worker','🧺 Missões — quem quer TRABALHAR (Sou trabalhador)'],['company','🛒 Missões — EMPREGADORES/empresas (Mercados/Empresas)']]
+    .map(([k,label])=>`<div class="kv"><span>${label}</span><b>${(visRole[k]||0).toLocaleString('pt-BR')} <span class="small muted">(hoje: ${(visRoleToday[k]||0).toLocaleString('pt-BR')})</span></b></div>`).join('');
+  const missionOriginRows=['worker','company'].map(k=>{
+    const o=visRoleOrigin[k]||{}; const parts=Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([ok,ov])=>`${visitOriginLabel(ok)}: ${Number(ov).toLocaleString('pt-BR')}`).join(' · ');
+    return parts?`<p class="small" style="margin:4px 0">${k==='worker'?'🧺 Trabalhador':'🛒 Empregador'} veio de — ${parts}</p>`:'';}).join('');
+  const missionRecent=(vis.missionVisitsRecent||[]).slice(0,30).map(x=>`<div class="kv"><span>${x.role==='company'?'🛒 Empregador':'🧺 Trabalhador'} — ${x.name?esc(x.name)+(x.city?' ('+esc(x.city)+')':''):'visitante sem login (não dá pra saber quem é)'}<br><span class="small muted">${esc(x.page||'')} · veio de ${esc(visitOriginLabel(x.origin))}</span></span><b class="small">${dt(x.at)}</b></div>`).join('');
   h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
     <div class="kv"><span><b>Total de visitas (todas as páginas)</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
     <h4 style="margin:12px 0 4px">Quantas entraram em cada página</h4>
     ${visRoleRows}
     <p class="small muted">A quebra por página conta desde ${vis.rolePageStartedAt?dt(vis.rolePageStartedAt):'agora'} (antes não era separada). A mesma pessoa pode abrir mais de uma página, então a soma das páginas pode passar do total de visitas.</p>
+    <h4 style="margin:12px 0 4px">🛒🧺 Visitas das Missões — quem entrou</h4>
+    ${missionOriginRows||'<p class="small muted">Origem das visitas de missões conta a partir de agora.</p>'}
+    ${missionRecent||'<p class="small muted">Nenhuma visita de missões registrada ainda nesta lista (conta a partir de agora; visita antiga não foi gravada com nome/origem).</p>'}
+    <p class="small muted">Nome só aparece quando a pessoa estava logada. Quem só abriu sem login aparece como visitante sem login — não tem como saber quem é, e não se inventa. Lista das últimas 30 visitas de missões desde ${vis.missionVisitsStartedAt?dt(vis.missionVisitsStartedAt):'agora'}.</p>
     <h4 style="margin:12px 0 4px">De onde as visitas vieram</h4>
     ${visOriginRows}
     ${visOriginDetail?`<p class="small muted" style="margin:8px 0 2px">Detalhe do que veio sem marca de canal, desde ${vis.originDetailStartedAt?dt(vis.originDetailStartedAt):'agora'}:</p>${visOriginDetail}`:''}
