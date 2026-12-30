@@ -6422,6 +6422,7 @@ function viewManagerDashboard(){
   if(!d)return h+`<div class="empty">Carregando cadastros, pedidos, dinheiro e alertas…</div><button class="btn btn-blue" onclick="A.refreshManagerDashboard(true)">Atualizar agora</button>`;
   const r=d.registrations||{}, o=d.orders||{}, at=d.attention||{}, m=d.money||{}, by=d.byRole||{};
   h+=`<p class="muted small">Atualizado ${ageText(d.generatedAt)} · todo cadastro novo vibra neste celular e fica registrado aqui.</p>`;
+  h+=`<div class="card" style="border:3px solid var(--blue)"><h3 style="margin-top:0">🛒 Missões Empresas 5x2</h3><p class="small">Supermercados, padarias e empresas lançam missão; trabalhador aceita. Aqui você edita comissão, missões, empresas e trabalhadores.</p><button class="btn btn-blue" onclick="A.goTab('missions')">Abrir Missões Empresas</button></div>`;
   if(!(d.push&&d.push.managerDevices))h+=`<div class="cert-banner" style="background:#fee2e2;border:1px solid #ef4444"><b>⚠️ Notificação da Gestora ainda não ativada neste celular.</b><br>Toque em Permitir quando o celular pedir. Sem isso, o cadastro aparece no Painel, mas pode não vibrar com o app fechado.</div>`;
   const rent=d.rentals||{}; const rentBy=by.rental||{};
   /* Locacoes no Painel (Bruno 2026-12-23): so o numero de locadores se
@@ -6465,7 +6466,7 @@ function viewManagerDashboard(){
     <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
     <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
-    ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
+    ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama'],['company','🛒 empresas missões'],['worker','🧺 trabalhadores missões']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
   </div>${by.transportBoth?`<p class="small muted">${by.transportBoth} pessoa(s) com moto e carro contam nos dois: motoqueiros e motoristas.</p>`:''}`;
   h+=`<div class="card"><h3 style="margin-top:0">💰 Dinheiro</h3>
