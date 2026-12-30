@@ -1217,10 +1217,12 @@ function viewAuth(){
       <label>Rua da empresa</label><input name="coStreet" required placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="coNumber"></div><div><label>Bairro</label><input name="coNeighborhood"></div></div>
       <label>Cidade</label><input name="coCity" required placeholder="Cidade" list="cuidago-cidades">
+      <div class="row"><div><label>UF</label><input name="coState" maxlength="2" value="MG"></div><div><label>CEP</label><input name="coZip" placeholder="00000-000"></div></div>
+      <label>Complemento / referência</label><input name="coComplement" placeholder="Ex.: portaria principal">
       <label>Comprovante/cartão do CNPJ ou alvará <span class="pill red">obrigatório</span></label>
       <input name="cnpjDocument" type="file" accept="image/*,application/pdf,.pdf" required>
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
-      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 12%) e repassa o resto ao trabalhador na conclusão. Ex.: missão de R$ 100,00 → trabalhador R$ 88,00, CuidaGo R$ 12,00.</p>`
+      <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. O trabalhador recebe o valor mostrado na tela ao lançar a missão, repassado na conclusão. Ex.: missão de R$ 100,00 → trabalhador recebe R$ 88,00.</p>`
       : role==='worker' ? `
       <label>Sua profissão <span class="pill red">obrigatório</span></label><select name="workerProfession" required>
         <option value="">Selecione…</option>
@@ -1253,7 +1255,7 @@ function termsSummary(role){
   if(role==='transport') return base+'Sei que Pix cai imediato no fim da corrida e cartão cai em até 2 dias úteis. Envio o atestado de bons antecedentes obrigatório e respondo pela minha condução, documentos, multas e acidente causado por mim, e pela mercadoria sob minha guarda da coleta à entrega (extravio, queda ou dano).';
   if(role==='rental') return base+'Sei que cadastro quanto quero receber por mês e o app embute a taxa no preço da família, sem descontar do meu valor. A família paga antes (Pix imediato na entrega confirmada; cartão em até 2 dias úteis) e só depois recebo o pedido e o contato. Entrega, montagem, higiene, manutenção e retirada são minha responsabilidade, e meu cadastro passa pela aprovação da Gestora.';
   if(role==='pharmacy') return base+'Sei que Pix cai imediato na conclusão do pedido e cartão cai em até 2 dias úteis. Cadastro quanto quero receber e o app embute a comissão no preço do cliente, sem descontar do meu valor. Minha loja responde pelo produto, validade, embalagem e nota, e por entregar ao condutor certo conferindo nome/placa/código; depois da coleta, a guarda é do condutor.';
-  if(role==='company') return base+'Sei que lanço a missão com o valor que minha empresa define e pago antes (Pix ou cartão); o trabalhador só vê/aceita depois do pagamento confirmado. Do valor pago, o CuidaGo retém a comissão mostrada na tela (padrão 12%, travada na missão) e repassa o resto ao trabalhador na conclusão. Se minha empresa usar a mesma pessoa de forma contínua e direta, a responsabilidade trabalhista dessa contratação é da empresa.';
+  if(role==='company') return base+'Sei que lanço a missão com o valor que minha empresa define e pago antes (Pix ou cartão); o trabalhador só vê/aceita depois do pagamento confirmado. O trabalhador recebe o valor mostrado ao lançar a missão, repassado na conclusão. Se minha empresa usar a mesma pessoa de forma contínua e direta, a responsabilidade trabalhista dessa contratação é da empresa.';
   if(role==='worker') return base+'Sei que só vejo missão já paga pela empresa, aceito ou recuso livremente pelo celular e recebo o valor mostrado na missão na carteira ao concluir (Pix imediato; cartão em até 2 dias úteis). Sou profissional autônomo, sem vínculo com a Prepara Téc.';
   if(role==='cleaner') return base+'Sei que Pix cai imediato no fim da faxina e cartão cai em até 2 dias úteis. Respondo pela faxina que eu prestar. Transporte até o local é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
   if(role==='caregiver') return base+'Sei que Pix cai imediato no fim do plantão e cartão cai em até 2 dias úteis. Respondo pelo cuidado que eu prestar. Transporte até o plantão é opcional e escolhido por mim; quem conduz é o motorista/motoqueiro.';
@@ -1345,7 +1347,7 @@ A.submitRegister = async function(ev){
     } else if (A.authRole === 'company') {
       body.companyName = f.get('companyName'); body.companyType = f.get('companyType');
       body.cnpj = f.get('cnpj'); body.responsible = f.get('responsible');
-      body.companyAddress = { street:f.get('coStreet'), number:f.get('coNumber'), neighborhood:f.get('coNeighborhood'), city:f.get('coCity') };
+      body.companyAddress = { street:f.get('coStreet'), number:f.get('coNumber'), neighborhood:f.get('coNeighborhood'), city:f.get('coCity'), state:f.get('coState'), zip:f.get('coZip'), complement:f.get('coComplement') };
       const cnpjDocument = f.get('cnpjDocument');
       if (!cnpjDocument || !cnpjDocument.size) throw new Error('Envie o comprovante/cartão do CNPJ ou alvará para concluir o cadastro.');
       body.cnpjDocument = await documentFileToDataURL(cnpjDocument,'comprovante do CNPJ ou alvará');
@@ -5868,6 +5870,7 @@ function missionCardHtml(m, viewerRole){
     <div class="kv"><span><b>${esc(m.professionLabel)}</b>${m.title?' — '+esc(m.title):''}</span><span class="pill ${m.status==='open'?'green':m.status==='completed'?'green':m.status==='awaiting_payment'?'red':m.status==='accepted'||m.status==='awaiting_confirmation'?'blue':'grey'}">${esc(m.statusLabel)}</span></div>
     <p class="small" style="margin:6px 0">🏢 <b>${esc(m.companyName)}</b>${m.companyTypeLabel?' · '+esc(m.companyTypeLabel):''}<br>
     📅 ${missionDateLabel(m)}${m.hoursLabel?' ('+esc(m.hoursLabel)+' de trabalho)':''}<br>📍 ${esc(m.addressText||'—')}</p>
+    ${isWorker&&m.addressText?`<a class="btn btn-blue btn-sm" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m.addressText)}" target="_blank" rel="noopener">🧭 Como chegar — abrir rota</a>`:''}
     ${m.description?`<p class="small muted">${esc(m.description)}</p>`:''}`;
   if (isWorker) {
     h += `<div class="price-big">${BRL(m.workerAmount)} <span class="small muted">você recebe · ${m.paymentMethod==='card'?'💳 cartão cai em até 2 dias úteis':'⚡ Pix cai imediato na conclusão'}</span></div>`;
@@ -5883,7 +5886,7 @@ function missionCardHtml(m, viewerRole){
   if (isCompany || isManager) {
     h += `<div class="kv"><span>Empresa paga</span><b>${BRL(m.amount)}</b></div>
     <div class="kv"><span>Trabalhador recebe</span><b>${BRL(m.workerAmount)}</b></div>
-    <div class="kv"><span>CuidaGo (${esc(m.commissionPct)}% travado na missão)</span><b>${BRL(m.commissionAmount)}</b></div>
+    ${isManager?`<div class="kv"><span>CuidaGo (${esc(m.commissionPct)}% travado na missão)</span><b>${BRL(m.commissionAmount)}</b></div>`:''}
     ${m.creditApplied>0?`<div class="kv"><span>Crédito no app abatido</span><b>− ${BRL(m.creditApplied)}</b></div><div class="kv"><span>A pagar Pix/cartão</span><b>${BRL(m.chargeAmount)}</b></div>`:''}
     ${m.workerName?`<div class="kv"><span>Trabalhador</span><b>${esc(m.workerName)}</b></div>`:''}
     ${m.refundNote?`<p class="small muted">↩️ ${esc(m.refundNote)}</p>`:''}`;
@@ -5961,7 +5964,7 @@ function viewCompanyNew(){
   const today = new Date(Date.now()-3*3600000).toISOString().slice(0,10);
   return `<h1>＋ Lançar missão 5x2</h1>${banner()}
   <div class="card">
-    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Comissão do CuidaGo: <b>${pct}%</b> do valor (travada nesta missão). Ex.: R$ 100,00 → trabalhador R$ 88,00 e CuidaGo R$ 12,00 com 12%.</p>
+    <p class="small">Você define <b>função, dia, horário, local e o valor</b> — e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. Ex.: missão de R$ 100,00 → trabalhador recebe <b>R$ 88,00</b>.</p>
     <form onsubmit="return A.submitMission(event)">
       <label>Função</label><select name="profession" required>
         <option value="empacotador">📦 Empacotador(a)</option>
@@ -5975,11 +5978,15 @@ function viewCompanyNew(){
       <div><label>Fim</label><input name="endTime" type="time" required value="17:00"></div></div>
       <label>Valor total que sua empresa paga (R$) <span class="pill red">você define</span></label>
       <input name="amount" id="mission-amount" type="number" min="10" step="0.01" required placeholder="Ex.: 100" oninput="A.missionPreview()">
-      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe e quanto fica para o CuidaGo (${pct}%).</div>
+      <div id="mission-preview" class="cert-banner" style="background:#eef6ff;border:1px solid #93c5fd">Digite o valor para ver quanto o trabalhador recebe.</div>
       <label>Local — rua</label><input name="street" required value="${esc(addr.street||'')}" placeholder="Rua">
       <div class="row"><div><label>Número</label><input name="number" value="${esc(addr.number||'')}"></div>
       <div><label>Bairro</label><input name="neighborhood" value="${esc(addr.neighborhood||'')}"></div></div>
       <label>Cidade</label><input name="city" required value="${esc(addr.city||'')}" list="cuidago-cidades">
+      <div class="row"><div><label>UF</label><input name="state" maxlength="2" value="${esc(addr.state||'MG')}"></div>
+      <div><label>CEP</label><input name="zip" value="${esc(addr.zip||'')}" placeholder="00000-000"></div></div>
+      <label>Complemento / ponto de referência</label><input name="complement" value="${esc(addr.complement||'')}" placeholder="Ex.: entrada pela portaria, procurar o gerente">
+      <p class="small muted">📍 Endereço completo: o trabalhador vê este endereço e o botão de rota para chegar.</p>
       <label>Descrição / tarefas (opcional)</label><textarea name="description" rows="3" maxlength="1000" placeholder="Ex.: Empacotar compras no caixa 3, uniforme preto, procurar o gerente na chegada."></textarea>
       <label>Forma de pagamento</label>
       <div class="row">
@@ -5991,14 +5998,19 @@ function viewCompanyNew(){
     </form>
   </div>`;
 }
+let missionPreviewTimer=null;
 A.missionPreview = function(){
   const el = document.getElementById('mission-amount'); const box = document.getElementById('mission-preview');
   if (!el || !box) return;
   const amount = Number(String(el.value||'').replace(',','.')) || 0;
-  const pct = missionCommissionPct();
-  if (!(amount>0)) { box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe e quanto fica para o CuidaGo ('+pct+'%).'; return; }
-  const commission = Math.round(amount*pct)/100;
-  box.innerHTML = 'Sua empresa paga <b>'+BRL(amount)+'</b> → trabalhador recebe <b>'+BRL(amount-commission)+'</b> · CuidaGo fica com <b>'+BRL(commission)+'</b> ('+pct+'%, travado nesta missão).';
+  if (!(amount>0)) { box.innerHTML = 'Digite o valor para ver quanto o trabalhador recebe.'; return; }
+  box.innerHTML = 'Sua empresa paga <b>'+BRL(amount)+'</b> · calculando quanto o trabalhador recebe…';
+  clearTimeout(missionPreviewTimer);
+  missionPreviewTimer=setTimeout(async()=>{
+    try{ const r=await api('POST','/missions/preview',{amount});
+      const b2=document.getElementById('mission-preview'); if(b2) b2.innerHTML='Sua empresa paga <b>'+BRL(r.amount)+'</b> → trabalhador recebe <b>'+BRL(r.workerAmount)+'</b>.';
+    }catch(e){}
+  },350);
 };
 A.submitMission = async function(ev){
   ev.preventDefault(); A.err=''; A.msg='';
@@ -6011,7 +6023,7 @@ A.submitMission = async function(ev){
       startTime:f.get('startTime'), endTime:f.get('endTime'),
       amount:Number(String(f.get('amount')||'').replace(',','.')),
       description:f.get('description'), paymentMethod:A.missionMethod||'pix',
-      address:{ street:f.get('street'), number:f.get('number'), neighborhood:f.get('neighborhood'), city:f.get('city') },
+      address:{ street:f.get('street'), number:f.get('number'), neighborhood:f.get('neighborhood'), city:f.get('city'), state:f.get('state'), zip:f.get('zip'), complement:f.get('complement') },
     });
     await reloadMissions();
     A.tab='home';
@@ -6068,7 +6080,7 @@ function viewCompany(){
   let h = `<h1>🛒 Olá, ${esc(A.user.companyName||(A.user.name||'').split(' ')[0])}</h1>${banner()}`;
   if (A.user.approvalStatus!=='approved') h += `<div class="cert-banner" style="background:#fef3c7;border:1px solid #f59e0b">⏳ <b>Cadastro aguardando aprovação da Gestora.</b> Depois de aprovado, toque em “Lançar missão”, pague antes e o trabalhador aceita pelo celular.</div>`;
   else h += `<button class="btn btn-green" onclick="A.goTab('new')">＋ Lançar missão 5x2</button>
-  <p class="small muted">Comissão do CuidaGo nas próximas missões: <b>${missionCommissionPct()}%</b> do valor que sua empresa definir (travada em cada missão). Trabalhador só vê missão já paga.</p>`;
+  <p class="small muted">Trabalhador só vê missão já paga e recebe o valor mostrado ao lançar.</p>`;
   if (!data) return h + `<div class="empty">Carregando suas missões…</div>`;
   const missions = data.missions || [];
   if (!missions.length) return h + `<div class="empty">Nenhuma missão ainda. Lance a primeira: função, dia, horário, local e o valor que sua empresa define.</div>`;

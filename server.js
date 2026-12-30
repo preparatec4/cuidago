@@ -338,7 +338,7 @@ function managerOrderStatus(o) {
 }
 function managerAddrText(a) {
   if (!a) return '';
-  return [a.street, a.number, a.neighborhood, a.city].filter(Boolean).join(', ');
+  return [a.street, a.number, a.complement, a.neighborhood, a.city, a.state, a.zip].filter(Boolean).join(', ');
 }
 function managerAllOrdersData() {
   const nameOf = id => { const u = id ? findUserById(id) : null; return u ? u.name : null; };
@@ -5668,6 +5668,8 @@ function cleanAddress(a) {
   if (!street || !city) return null;
   return { street, number: String(a.number || '').trim().slice(0, 30),
     neighborhood: String(a.neighborhood || '').trim().slice(0, 100), city,
+    state: String(a.state || '').trim().toUpperCase().slice(0, 2),
+    zip: String(a.zip || '').trim().slice(0, 12),
     complement: String(a.complement || '').trim().slice(0, 120),
     // Coordenada do cliente nunca precifica: servidor geocodifica o texto.
     lat: null, lng: null };
@@ -6654,7 +6656,7 @@ function missionView(m, viewer) {
   // repasse; trabalhador vê só quanto ele recebe (padrão do app).
   if (isCompany || isManager) {
     out.amount = m.amount; out.total = m.amount;
-    out.commissionPct = m.commissionPct; out.commissionAmount = m.commissionAmount;
+    if (isManager) { out.commissionPct = m.commissionPct; out.commissionAmount = m.commissionAmount; }
     out.chargeAmount = m.chargeAmount != null ? m.chargeAmount : m.amount;
     out.creditApplied = m.creditApplied || 0;
     out.payment = m.payment || null;
@@ -8137,7 +8139,6 @@ async function handleApi(req, res, pathname, body) {
       dynamicDemandWaiting: st.dynamicPricing && st.dynamicPricing.enabled ? dynamicWaitingCount() : 0,
       insurance: st.insurance && st.insurance.enabled ? { enabled: true, text: st.insurance.text || '' } : { enabled: false, text: '' },
       cardInstallments: st.cardInstallments, nearbyCaregivers: st.nearbyCaregivers,
-      missions: missionsConfig(),
       shop: st.shop ? { enabled: !!st.shop.enabled, pickupAddress: st.shop.pickupAddress, pickupEnabled: st.shop.pickupEnabled, deliveryEnabled: st.shop.deliveryEnabled, deliveryFee: st.shop.deliveryFee, deliveryPerKm: st.shop.deliveryPerKm, freeAbove: st.shop.freeAbove } : null,
       identityDocumentCheckV1: true, liveSelfieRequired: true, documentOcrRequired: true,
     };
@@ -11260,6 +11261,13 @@ async function handleApi(req, res, pathname, body) {
   // ---- Orders ---------------------------------------------------------------
   // ---- Missões Empresas 5x2 (Bruno 2026-12-30) ---------------------------
   // Empresa lança e paga antes; trabalhador só vê/aceita missão paga.
+  if (method === 'POST' && pathname === '/api/missions/preview') {
+    const u = needRole(['company']); if (!u) return;
+    const amount = round2(Number((body||{}).amount));
+    if (!(amount > 0)) return sendErr(res, 400, 'Informe o valor da missão.');
+    const workerAmount = round2(amount - round2(amount * missionsConfig().commissionPct / 100));
+    return sendJson(res, 200, { amount, workerAmount });
+  }
   if (method === 'POST' && pathname === '/api/missions') {
     const u = needRole(['company']); if (!u) return;
     if (u.approvalStatus !== 'approved') return sendErr(res, 403, 'Sua empresa ainda aguarda aprovação da Gestora para lançar missões. Assim que aprovar, você lança e paga aqui mesmo.');
@@ -11273,7 +11281,7 @@ async function handleApi(req, res, pathname, body) {
     const startTime = String(b.startTime || ''), endTime = String(b.endTime || '');
     if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || endTime <= startTime) return sendErr(res, 400, 'Informe horário de início e fim da missão (fim depois do início).');
     const amount = round2(Number(b.amount));
-    if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão (mínimo R$ 10,00). É o valor total que sua empresa paga; o trabalhador recebe esse valor menos a comissão do CuidaGo mostrada na tela.');
+    if (!(amount >= 10 && amount <= 100000)) return sendErr(res, 400, 'Informe o valor da missão (mínimo R$ 10,00). É o valor total que sua empresa paga; o trabalhador recebe o valor mostrado na tela ao lançar.');
     const address = cleanAddress(b.address) || (u.companyAddress ? { ...u.companyAddress } : null);
     if (!address) return sendErr(res, 400, 'Informe o local da missão: rua e cidade (pode ser o endereço da empresa).');
     const paymentMethod = b.paymentMethod === 'card' ? 'card' : 'pix';
@@ -11337,7 +11345,7 @@ async function handleApi(req, res, pathname, body) {
         && !(m.declinedBy || []).includes(u.id))); // não paga = invisível; cuidador/motorista/motoqueiro/trabalhador veem qualquer função; recusada some só p/ quem recusou
     return sendJson(res, 200, {
       missions: list.map(m => missionView(m, u)).sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime) || b.createdAt - a.createdAt),
-      commissionPct: missionsConfig().commissionPct,
+      ...(u.role==='manager' ? { commissionPct: missionsConfig().commissionPct } : {}),
       professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
     });
   }
@@ -11521,7 +11529,7 @@ async function handleApi(req, res, pathname, body) {
     };
     const missions = (db.missions || []).map(m => missionView(m, u)).sort((a, b) => b.createdAt - a.createdAt);
     return sendJson(res, 200, {
-      commissionPct: missionsConfig().commissionPct,
+      ...(u.role==='manager' ? { commissionPct: missionsConfig().commissionPct } : {}),
       professions: MISSION_PROFESSIONS, companyTypes: COMPANY_TYPES,
       missions,
       companies: db.users.filter(x => x.role === 'company' && !x.deletedAt).map(person),
