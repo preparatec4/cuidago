@@ -6639,7 +6639,7 @@ const MISSION_PROFESSIONS = {
   empacotador: '📦 Empacotador(a)', caixa: '🧾 Caixa', repositor: '🛒 Repositor(a)',
   faxina: '🧹 Faxina / limpeza', estoquista: '🏷️ Estoquista', outra: '🧺 Outra função',
 };
-const COMPANY_TYPES = { supermercado: '🛒 Supermercado / mercado', padaria: '🥖 Padaria', casa_repouso: '🏡 Casa de repouso / ILPI', clinica: '🏥 Clínica / hospital', farmacia: '💊 Farmácia', restaurante: '🍽️ Restaurante / lanchonete', varejo: '🏪 Loja / varejo', shopping: '🛍️ Shopping', hotel: '🏨 Hotel', distribuidora: '📦 Distribuidora / depósito', pet_shop: '🐾 Pet shop', academia: '🏋️ Academia', outra: '🏢 Outra empresa' };
+const COMPANY_TYPES = { supermercado: '🛒 Supermercado / atacarejo', padaria: '🥖 Padaria', casa_repouso: '🏡 Casa de repouso / ILPI', clinica: '🏥 Clínica / hospital', farmacia: '💊 Farmácia', restaurante: '🍽️ Restaurante / bar / lanchonete', varejo: '🏪 Loja / varejo', shopping: '🛍️ Shopping', hotel: '🏨 Hotel', distribuidora: '📦 Distribuidora / depósito', pet_shop: '🐾 Pet shop', academia: '🏋️ Academia', posto_combustivel: '⛽ Posto de combustível', acougue: '🥩 Açougue', empresa_limpeza: '🧹 Empresa de limpeza', outra: '🏢 Outra empresa' };
 const MISSION_STATUS_LABEL = {
   awaiting_payment: '💳 Aguardando pagamento da empresa', expired_unpaid: '⌛ Não paga (expirou)',
   open: '🟢 Aberta — paga, aguardando trabalhador', accepted: '✅ Aceita por um trabalhador',
