@@ -6660,26 +6660,14 @@ function viewManagerDashboard(){
   const missionOriginRows=['worker','company'].map(k=>{
     const o=visRoleOrigin[k]||{}; const parts=Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([ok,ov])=>`${visitOriginLabel(ok)}: ${Number(ov).toLocaleString('pt-BR')}`).join(' · ');
     return parts?`<p class="small" style="margin:4px 0">${k==='worker'?'🧺 Trabalhador':'🛒 Empregador'} veio de — ${parts}</p>`:'';}).join('');
-  const missionRecent=(vis.missionVisitsRecent||[]).slice(0,30).map(x=>`<div class="kv"><span>${x.role==='company'?'🛒 Empregador':'🧺 Trabalhador'} — ${x.name?esc(x.name)+(x.city?' ('+esc(x.city)+')':''):'visitante sem login (não dá pra saber quem é)'}<br><span class="small muted">${esc(x.page||'')} · veio de ${esc(visitOriginLabel(x.origin))}</span></span><b class="small">${dt(x.at)}</b></div>`).join('');
   h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
-    <div class="kv"><span><b>Total de visitas (todas as páginas)</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
-    <h4 style="margin:12px 0 4px">Quantas entraram em cada página</h4>
+    <div class="kv"><span><b>Total de visitas</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
+    <div class="kv"><span>Visitas hoje</span><b>${(vis.today||0).toLocaleString('pt-BR')}</b></div>
+    <div class="kv"><span>Visitas nos últimos 7 dias</span><b>${(vis.week||0).toLocaleString('pt-BR')}</b></div>
+    <h4 style="margin:12px 0 4px">Entraram em cada página (total · hoje)</h4>
     ${visRoleRows}
-    <p class="small muted">A quebra por página conta desde ${vis.rolePageStartedAt?dt(vis.rolePageStartedAt):'agora'} (antes não era separada). A mesma pessoa pode abrir mais de uma página, então a soma das páginas pode passar do total de visitas.</p>
-    <h4 style="margin:12px 0 4px">🛒🧺 Visitas das Missões — quem entrou</h4>
-    ${missionOriginRows||'<p class="small muted">Origem das visitas de missões conta a partir de agora.</p>'}
-    ${missionRecent||'<p class="small muted">Nenhuma visita de missões registrada ainda nesta lista (conta a partir de agora; visita antiga não foi gravada com nome/origem).</p>'}
-    <p class="small muted">Nome só aparece quando a pessoa estava logada. Quem só abriu sem login aparece como visitante sem login — não tem como saber quem é, e não se inventa. Lista das últimas 30 visitas de missões desde ${vis.missionVisitsStartedAt?dt(vis.missionVisitsStartedAt):'agora'}.</p>
-    <h4 style="margin:12px 0 4px">De onde as visitas vieram</h4>
-    ${visOriginRows}
-    ${visOriginDetail?`<p class="small muted" style="margin:8px 0 2px">Detalhe do que veio sem marca de canal, desde ${vis.originDetailStartedAt?dt(vis.originDetailStartedAt):'agora'}:</p>${visOriginDetail}`:''}
-    <p class="small muted">Instagram, Google, Facebook e WhatsApp agora se separam sozinhos pelo site de onde a pessoa clicou e pelo navegador dentro do aplicativo. Visita antiga que entrou só como “link compartilhado” não tem como separar depois — não foi gravado de onde ela veio. Para marcar certinho, compartilhe assim: cuidagoapp.com.br/baixar?ref=instagram no Instagram, ?ref=google no Google, ?ref=whatsapp no WhatsApp, ?ref=panfleto no panfleto.</p>
-    <div class="kv"><span>Visitas hoje</span><b>${vis.today||0}</b></div>
-    <div class="kv"><span>Visitas nos últimos 7 dias</span><b>${vis.week||0}</b></div>
-    <div class="kv"><span>Aberturas da primeira página do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
-    <div class="kv"><span>Aberturas da página de baixar o app</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
-    <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
-    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
+    <h4 style="margin:12px 0 4px">De onde vieram (total · hoje)</h4>
+    ${visOriginRows}</div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama'],['company','🛒 empresas missões'],['worker','🧺 trabalhadores missões']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
