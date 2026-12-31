@@ -7068,7 +7068,7 @@ function serveStatic(req, res, pathname, search) {
   if (DIRECT_OG[seoSlug] && (req.method === 'GET' || req.method === 'HEAD')) {
     try {
       const og = DIRECT_OG[seoSlug];
-      let html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+      let html = fs.readFileSync(path.join(PUBLIC_DIR, seoSlug === 'sou-empresa' ? 'missoes-empresas.html' : 'index.html'), 'utf8');
       html = html.replace(/<title>[^<]*<\/title>/, '<title>' + og.title + '</title>')
         .replace(/(<meta property="og:title" content=")[^"]*(")/, '$1' + og.title + '$2')
         .replace(/(<meta property="og:description" content=")[^"]*(")/, '$1' + og.desc + '$2')

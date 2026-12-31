@@ -8992,7 +8992,7 @@ function handleDeepLink(){
     // pela escolha de perfil. ?ref=/?utm_ já foi guardado por captureOrigin().
     const abrirParam = params.get('abrir');
     const directRole = (location.pathname.replace(/\/+$/,'') === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') ? 'worker'
-      : (location.pathname.replace(/\/+$/,'') === '/sou-empresa' || abrirParam === 'empresa-cadastro') ? 'company' : '';
+      : (abrirParam === 'empresa-cadastro') ? 'company' : '';
     if (directRole && !A.user) {
       registerRolePageVisit(directRole, directRole === 'worker' ? 'sou-trabalhador' : 'sou-empresa');
       A.authRole = directRole; A.authMode = 'register'; A.screen = 'auth'; A.err = ''; A.msg = '';
