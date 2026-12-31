@@ -6654,20 +6654,24 @@ function viewManagerDashboard(){
     .map(([k,v])=>{ const p=k.split('|'); const what=p[0]==='outro site'?'clicou no site':'link com a marca';
       return `<div class="kv"><span style="padding-left:18px">↳ ${what} “${esc(p.slice(1).join('|'))}”</span><b>${Number(v).toLocaleString('pt-BR')}</b></div>`; }).join('');
   const visRole=vis.byRolePage||{};
-  const visRoleToday=vis.rolePageToday||{}, visRoleOrigin=vis.rolePageOrigin||{};
+  const visRoleToday=vis.rolePageToday||{};
   const visRoleRows=[['family','👵 Página do cliente'],['caregiver','💙 Página dos cuidadores'],['cleaner','🧹 Página do faxineiro'],['transport','🛵🚗 Página dos motoqueiros e motoristas'],['pharmacy','💊 Página da loja / farmácia'],['rental','🛏️ Página de locações'],['worker','🧺 Missões — quem quer TRABALHAR (Sou trabalhador)'],['company','🛒 Missões — EMPREGADORES/empresas (Mercados/Empresas)']]
     .map(([k,label])=>`<div class="kv"><span>${label}</span><b>${(visRole[k]||0).toLocaleString('pt-BR')} <span class="small muted">(hoje: ${(visRoleToday[k]||0).toLocaleString('pt-BR')})</span></b></div>`).join('');
-  const missionOriginRows=['worker','company'].map(k=>{
-    const o=visRoleOrigin[k]||{}; const parts=Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([ok,ov])=>`${visitOriginLabel(ok)}: ${Number(ov).toLocaleString('pt-BR')}`).join(' · ');
-    return parts?`<p class="small" style="margin:4px 0">${k==='worker'?'🧺 Trabalhador':'🛒 Empregador'} veio de — ${parts}</p>`:'';}).join('');
   h+=`<div class="card"><h3 style="margin-top:0">👀 Visitas ao CuidaGo</h3>
-    <div class="kv"><span><b>Total de visitas</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
-    <div class="kv"><span>Visitas hoje</span><b>${(vis.today||0).toLocaleString('pt-BR')}</b></div>
-    <div class="kv"><span>Visitas nos últimos 7 dias</span><b>${(vis.week||0).toLocaleString('pt-BR')}</b></div>
-    <h4 style="margin:12px 0 4px">Entraram em cada página (total · hoje)</h4>
+    <div class="kv"><span><b>Total de visitas (todas as páginas)</b></span><b style="font-size:1.25em">${(vis.total||0).toLocaleString('pt-BR')}</b></div>
+    <h4 style="margin:12px 0 4px">Quantas entraram em cada página</h4>
     ${visRoleRows}
-    <h4 style="margin:12px 0 4px">De onde vieram (total · hoje)</h4>
-    ${visOriginRows}</div>`;
+    <p class="small muted">A quebra por página conta desde ${vis.rolePageStartedAt?dt(vis.rolePageStartedAt):'agora'} (antes não era separada). A mesma pessoa pode abrir mais de uma página, então a soma das páginas pode passar do total de visitas.</p>
+    <h4 style="margin:12px 0 4px">De onde as visitas vieram</h4>
+    ${visOriginRows}
+    ${visOriginDetail?`<p class="small muted" style="margin:8px 0 2px">Detalhe do que veio sem marca de canal, desde ${vis.originDetailStartedAt?dt(vis.originDetailStartedAt):'agora'}:</p>${visOriginDetail}`:''}
+    <p class="small muted">Instagram, Google, Facebook e WhatsApp agora se separam sozinhos pelo site de onde a pessoa clicou e pelo navegador dentro do aplicativo. Visita antiga que entrou só como “link compartilhado” não tem como separar depois — não foi gravado de onde ela veio. Para marcar certinho, compartilhe assim: cuidagoapp.com.br/baixar?ref=instagram no Instagram, ?ref=google no Google, ?ref=whatsapp no WhatsApp, ?ref=panfleto no panfleto.</p>
+    <div class="kv"><span>Visitas hoje</span><b>${vis.today||0}</b></div>
+    <div class="kv"><span>Visitas nos últimos 7 dias</span><b>${vis.week||0}</b></div>
+    <div class="kv"><span>Aberturas da primeira página do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
+    <div class="kv"><span>Aberturas da página de baixar o app</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
+    <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama'],['company','🛒 empresas missões'],['worker','🧺 trabalhadores missões']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
