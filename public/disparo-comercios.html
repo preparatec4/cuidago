@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
-<title>Disparo Comércios — CuidaGo Gestora</title>
+<title>Disparo Comércios — CuidaGo</title>
 <style>
   *{box-sizing:border-box} body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#eef3fb;color:#10233f}
   header{background:#0b3d91;color:#fff;padding:18px 16px 14px;position:sticky;top:0;z-index:5;box-shadow:0 2px 10px rgba(0,0,0,.18)}
@@ -33,20 +33,9 @@
 </style>
 </head>
 <body>
-<header><h1>📣 Disparo Comércios</h1><p>CuidaGo · só Gestora · marcações sincronizadas em qualquer telefone</p></header>
+<header><h1>📣 Disparo Comércios</h1><p>CuidaGo · entrada direta · marcações sincronizadas em qualquer telefone</p></header>
 <main>
-  <section id="login" class="card hidden">
-    <h2>Entrar como Gestora</h2>
-    <p class="muted">Use o mesmo e-mail e senha da Gestora do CuidaGo. Depois de entrar uma vez neste telefone, a fila abre direto.</p>
-    <form id="loginForm">
-      <label>E-mail da Gestora</label><input name="email" type="email" autocomplete="username" required>
-      <label>Senha</label><input name="password" type="password" autocomplete="current-password" required>
-      <div style="height:12px"></div><button class="wa" type="submit">Entrar</button>
-    </form>
-    <p id="loginErr" class="err hidden"></p>
-  </section>
-
-  <section id="app" class="hidden">
+  <section id="app">
     <div class="tabs">
       <button class="tab" id="tabMissoes">1 · Missões<br><small>contratar freelancer</small></button>
       <button class="tab" id="tabDelivery">2 · Delivery / Vendas<br><small>vender produtos</small></button>
@@ -76,34 +65,23 @@
     <p id="feedback" class="ok hidden"></p>
     <div id="list"></div>
     <button id="more" class="tab hidden" style="width:100%">Mostrar mais</button>
-    <div class="card"><button class="small danger" id="logout" style="width:100%">Sair da Gestora neste telefone</button></div>
   </section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let token=localStorage.getItem('cuidago_token')||'';
 let state=null,campaign='missoes',page='fila',shown=60;
 const DELIVERY_TYPES=['Supermercados','Farmácias','Padarias'];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path,opts={}){
-  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});
   const data=await r.json().catch(()=>({}));
   if(!r.ok) throw Object.assign(new Error(data.error||'Não deu certo. Tente de novo.'),{status:r.status});
   return data;
 }
-function showLogin(msg){$('app').classList.add('hidden');$('login').classList.remove('hidden');
-  if(msg){$('loginErr').textContent=msg;$('loginErr').classList.remove('hidden');}}
 async function load(){
-  if(!token) return showLogin();
-  try{ state=await api('/api/disparo-comercios'); $('login').classList.add('hidden'); $('app').classList.remove('hidden'); buildFilters(); render(); }
-  catch(e){ if(e.status===401||e.status===403) showLogin('Entre com a conta da Gestora para abrir a fila.'); else showLogin(e.message); }
+  try{ state=await api('/api/disparo-comercios'); buildFilters(); render(); }
+  catch(e){ $('list').innerHTML='<div class="card err">Não carregou a fila: '+esc(e.message)+'</div>'; }
 }
-$('loginForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);
-  try{const d=await api('/api/manager/login',{method:'POST',body:JSON.stringify({email:f.get('email'),password:f.get('password')})});
-    token=d.token;localStorage.setItem('cuidago_token',token);await load();}
-  catch(err){showLogin(err.message);}};
-$('logout').onclick=()=>{fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+token}}).catch(()=>{});
-  token='';localStorage.removeItem('cuidago_token');showLogin();};
 function campaignContacts(){return state.contacts.filter(c=>campaign==='missoes'||DELIVERY_TYPES.includes(c.type));}
 function sentField(){return campaign==='delivery'?'deliverySentAt':'sentAt';}
 function message(){return campaign==='delivery'?state.deliveryMessage:state.message;}

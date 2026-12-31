@@ -2506,8 +2506,8 @@ function loadFamilyLeadSeed() {
 }
 // Disparo Comércios (Bruno 2026-12-31): fila importada do Space
 // chamar-comercios-whatsapp para dentro do CuidaGo, com link próprio
-// /disparo-comercios só da Gestora e marcações sincronizadas no servidor
-// (abre em qualquer telefone logado como Gestora, sem divergir).
+// /disparo-comercios com entrada direta (Bruno 2026-12-31: sem login/senha)
+// e marcações sincronizadas no servidor (abre em qualquer telefone).
 function loadDisparoComerciosSeed() {
   try {
     const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'disparo-comercios-seed.json'), 'utf8'));
@@ -8072,12 +8072,11 @@ async function handleApi(req, res, pathname, body) {
 
 
 
-  // ---- Disparo Comércios (só Gestora) -------------------------------------
+  // ---- Disparo Comércios (entrada direta, sem login — Bruno 2026-12-31) --
   // Fila de chamar comércios no WhatsApp/Telegram dentro do CuidaGo:
   // contatos, campanhas (Missões/Delivery), mensagens e marcações ficam
-  // no servidor — qualquer telefone logado como Gestora vê o mesmo estado.
+  // no servidor — qualquer telefone que abrir o link vê o mesmo estado.
   if (pathname.startsWith('/api/disparo-comercios')) {
-    const u = needRole(['manager']); if (!u) return;
     if (!db.disparoComercios || !Array.isArray(db.disparoComercios.contacts)) {
       db.disparoComercios = loadDisparoComerciosSeed(); db.disparoComerciosImportV1 = true;
     }
