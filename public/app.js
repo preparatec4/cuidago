@@ -8987,7 +8987,18 @@ function handleDeepLink(){
       return;
     }
     try { const saved = sessionStorage.getItem('cuidago_push_password'); if (saved && !A.user) A.pushPassword = JSON.parse(saved); } catch(e){}
-    const abrir = params.get('abrir');
+    // Link direto de divulgação (Bruno 2026-12-31): /sou-trabalhador cai
+    // direto no cadastro "Sou trabalhador(a)" — Missões 5x2, sem passar
+    // pela escolha de perfil. ?ref=/?utm_ já foi guardado por captureOrigin().
+    const abrirParam = params.get('abrir');
+    if ((location.pathname.replace(/\/+$/,'') === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') && !A.user) {
+      registerRolePageVisit('worker', 'sou-trabalhador');
+      A.authRole = 'worker'; A.authMode = 'register'; A.screen = 'auth'; A.err = ''; A.msg = '';
+      A.termsText = ''; loadTerms('worker').then(() => { if (A.screen==='auth' && A.authRole==='worker') render(); });
+      try { document.title = 'Sou trabalhador(a) — cadastro CuidaGo'; } catch(e){}
+      return;
+    }
+    const abrir = abrirParam;
     if (!abrir) { if (acomp || A.installFromQr || params.get('origem') === 'icone') history.replaceState(null,'',location.pathname); return; }
     A.pendingDeepLink = abrir;
     history.replaceState(null,'',location.pathname);
