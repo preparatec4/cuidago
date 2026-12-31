@@ -7059,6 +7059,28 @@ function staticEntry(file) {
 function serveStatic(req, res, pathname, search) {
   const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
+  // Links diretos de cadastro (Bruno 2026-12-31): preview WhatsApp com o
+  // flyer certo; o app.js abre direto no cadastro do papel.
+  const DIRECT_OG = {
+    'sou-empresa': { title: 'Faltou funcionário? Peça um profissional freelancer por app — CuidaGo', desc: 'Menor taxa do aplicativo: 12%. Supermercado, padaria, farmácia, restaurante, loja, shopping, hotel e mais. Cadastre sua empresa e peça pelo celular, sem vínculo empregatício, salvando a escala 5x2.', img: 'https://cuidagoapp.com.br/empresa-og.jpg?v=1', url: 'https://cuidagoapp.com.br/sou-empresa' },
+    'sou-trabalhador': { title: 'Quer trabalhar na folga do 5x2? Faça uma renda extra — CuidaGo', desc: 'Cadastre-se e receba pedidos pelo celular para trabalhar em supermercado, padaria, farmácia, restaurante, loja, shopping, hotel e mais. Aceite só quando quiser.', img: 'https://cuidagoapp.com.br/trabalhador-og.jpg?v=1', url: 'https://cuidagoapp.com.br/sou-trabalhador' },
+  };
+  if (DIRECT_OG[seoSlug] && (req.method === 'GET' || req.method === 'HEAD')) {
+    try {
+      const og = DIRECT_OG[seoSlug];
+      let html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
+      html = html.replace(/<title>[^<]*<\/title>/, '<title>' + og.title + '</title>')
+        .replace(/(<meta property="og:title" content=")[^"]*(")/, '$1' + og.title + '$2')
+        .replace(/(<meta property="og:description" content=")[^"]*(")/, '$1' + og.desc + '$2')
+        .replace(/(<meta name="description" content=")[^"]*(")/, '$1' + og.desc + '$2')
+        .replace(/(<meta property="og:url" content=")[^"]*(")/, '$1' + og.url + '$2')
+        .replace(/(<meta property="og:image" content=")[^"]*(")/, '$1' + og.img + '$2')
+        .replace(/(<link rel="canonical" href=")[^"]*(")/, '$1' + og.url + '$2');
+      const data = Buffer.from(html, 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Length': data.length });
+      return res.end(req.method === 'HEAD' ? undefined : data);
+    } catch (e) { /* cai no fluxo normal */ }
+  }
   let decodedPath = cleanPath;
   try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
   let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');

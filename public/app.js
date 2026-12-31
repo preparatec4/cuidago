@@ -8991,11 +8991,13 @@ function handleDeepLink(){
     // direto no cadastro "Sou trabalhador(a)" — Missões 5x2, sem passar
     // pela escolha de perfil. ?ref=/?utm_ já foi guardado por captureOrigin().
     const abrirParam = params.get('abrir');
-    if ((location.pathname.replace(/\/+$/,'') === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') && !A.user) {
-      registerRolePageVisit('worker', 'sou-trabalhador');
-      A.authRole = 'worker'; A.authMode = 'register'; A.screen = 'auth'; A.err = ''; A.msg = '';
-      A.termsText = ''; loadTerms('worker').then(() => { if (A.screen==='auth' && A.authRole==='worker') render(); });
-      try { document.title = 'Sou trabalhador(a) — cadastro CuidaGo'; } catch(e){}
+    const directRole = (location.pathname.replace(/\/+$/,'') === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') ? 'worker'
+      : (location.pathname.replace(/\/+$/,'') === '/sou-empresa' || abrirParam === 'empresa-cadastro') ? 'company' : '';
+    if (directRole && !A.user) {
+      registerRolePageVisit(directRole, directRole === 'worker' ? 'sou-trabalhador' : 'sou-empresa');
+      A.authRole = directRole; A.authMode = 'register'; A.screen = 'auth'; A.err = ''; A.msg = '';
+      A.termsText = ''; loadTerms(directRole).then(() => { if (A.screen==='auth' && A.authRole===directRole) render(); });
+      try { document.title = directRole === 'worker' ? 'Sou trabalhador(a) — cadastro CuidaGo' : 'Sou empresa — cadastro CuidaGo'; } catch(e){}
       return;
     }
     const abrir = abrirParam;
