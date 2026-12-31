@@ -6657,6 +6657,11 @@ const WORKER_PLACES = {
   outro_local: '🏢 Outro local',
 };
 function cleanWorkerPlaces(v){ return Array.isArray(v) ? [...new Set(v.filter(x=>WORKER_PLACES[x]))] : []; }
+// Profissional pode fazer mais de uma função (Bruno 2026-12-31): marca várias
+// profissões no cadastro e aparece no filtro da empresa em todas elas.
+// workerProfession (singular) continua = primeira marcada, p/ compatibilidade.
+function cleanWorkerProfessions(v, fallback){ const a = Array.isArray(v) ? [...new Set(v.filter(x=>MISSION_PROFESSIONS[x]))] : []; if (!a.length && MISSION_PROFESSIONS[fallback]) a.push(fallback); return a; }
+function workerProfessionsOf(u){ return (u && Array.isArray(u.workerProfessions) && u.workerProfessions.length) ? u.workerProfessions.filter(x=>MISSION_PROFESSIONS[x]) : (u && MISSION_PROFESSIONS[u.workerProfession] ? [u.workerProfession] : []); }
 const COMPANY_TYPES = { supermercado: '🛒 Supermercado / atacarejo', padaria: '🥖 Padaria', casa_repouso: '🏡 Casa de repouso / ILPI', clinica: '🏥 Clínica / hospital', farmacia: '💊 Farmácia', restaurante: '🍽️ Restaurante / bar / lanchonete', varejo: '🏪 Loja / varejo', shopping: '🛍️ Shopping', hotel: '🏨 Hotel', distribuidora: '📦 Distribuidora / depósito', pet_shop: '🐾 Pet shop', academia: '🏋️ Academia', posto_combustivel: '⛽ Posto de combustível', acougue: '🥩 Açougue', empresa_limpeza: '🧹 Empresa de limpeza', outra: '🏢 Outra empresa' };
 const MISSION_STATUS_LABEL = {
   awaiting_payment: '💳 Aguardando pagamento da empresa', expired_unpaid: '⌛ Não paga (expirou)',
@@ -6836,7 +6841,7 @@ function markMissionPaid(mission, via) {
     // também recebem QUALQUER missão de empresa (bico diferente), além do
     // trabalhador de missões. Pedido de família continua separado.
     const workerIds = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
-      && ((x.role === 'worker' && (x.workerProfession === mission.profession || x.workerProfession === 'outra'))
+      && ((x.role === 'worker' && (workerProfessionsOf(x).includes(mission.profession) || workerProfessionsOf(x).includes('outra')))
         || ['caregiver','driver','courier'].includes(x.role))).map(x => x.id);
     missionNotify(mission, workerIds, missionCallText(mission, company),
       '📣 Chamado de missão — ' + (MISSION_PROFESSIONS[mission.profession] || mission.profession));
@@ -7258,7 +7263,7 @@ async function handleApi(req, res, pathname, body) {
   }
   if (method === 'POST' && pathname === '/api/auth/register') {
     if (authRateLimited(req, 'register', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente de novo.');
-    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, companyName, companyType, companyAddress, companyPhoto, workerProfession, workerPlaces: rawWorkerPlaces, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, sex: rawSex, experienceYears, certPhoto, backgroundCheck, backgroundCheckName, docPhoto, photo, termsAccepted, termsVersion, referralCode, cnh, plate, city, motoPhoto, vehicle, cnpj, pharmacyName, storeType, storeLogo, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVehicleTypes, motoPlate, carPlate, cnhPhoto, cnpjDocument, cnpjDocumentName, identityCapture, rentalName, rentalAreas, companyName, companyType, companyAddress, companyPhoto, workerProfession, workerProfessions: rawWorkerProfessions, workerPlaces: rawWorkerPlaces, origin: rawOrigin, securityQuestion, securityAnswer, googleSignupCode } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -7301,7 +7306,8 @@ async function handleApi(req, res, pathname, body) {
     if (role === 'pharmacy' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da loja e tente de novo.');
     if (role === 'company' && !validCnpj(cnpj)) return sendErr(res, 400, 'CNPJ inválido. Confira o número do CNPJ da empresa e tente de novo.');
     if (role === 'company' && !COMPANY_TYPES[companyType]) return sendErr(res, 400, 'Informe o tipo da empresa: supermercado, padaria, casa de repouso ou outra.');
-    if (role === 'worker' && !MISSION_PROFESSIONS[workerProfession]) return sendErr(res, 400, 'Informe sua função/profissão para concluir o cadastro.');
+    const workerProfessions = cleanWorkerProfessions(rawWorkerProfessions, workerProfession);
+    if (role === 'worker' && !workerProfessions.length) return sendErr(res, 400, 'Marque pelo menos uma função/profissão que você faz para concluir o cadastro.');
     const workerPlaces = cleanWorkerPlaces(rawWorkerPlaces);
     if (role === 'worker' && !workerPlaces.length) return sendErr(res, 400, 'Marque pelo menos um local onde você quer trabalhar: supermercado, padaria, restaurante, farmácia, hotel, posto, lanchonete, açougue, loja de shopping ou empresa de limpeza.');
     // Loja não tira foto do rosto: a imagem dela é o logotipo (Bruno 22/12).
@@ -7387,7 +7393,8 @@ async function handleApi(req, res, pathname, body) {
       companyType: role === 'company' ? companyType : null,
       companyAddress: role === 'company' ? cleanAddress(companyAddress) : null,
       responsible: role === 'company' ? String(responsible || name).trim().slice(0, 160) : null,
-      workerProfession: role === 'worker' ? workerProfession : null,
+      workerProfession: role === 'worker' ? workerProfessions[0] : null,
+      workerProfessions: role === 'worker' ? workerProfessions : [],
       workerPlaces: role === 'worker' ? workerPlaces : [],
       companyPhoto: role === 'company' ? cleanCompanyPhoto : null,
     };
@@ -11771,10 +11778,11 @@ async function handleApi(req, res, pathname, body) {
     const prof = String(q.get('profession') || ''), city = String(q.get('city') || '').trim().toLowerCase();
     const list = db.users.filter(x => !x.deletedAt && !x.disabledAt && x.approvalStatus === 'approved'
       && MISSION_PRO_ROLES.includes(x.role))
-      .map(x => ({ id: x.id, name: x.name, profession: x.role === 'worker' ? (MISSION_PROFESSIONS[x.workerProfession] ? x.workerProfession : 'outra') : 'outra',
-        professionLabel: x.role === 'caregiver' ? '🧺 Profissional cadastrado' : x.role === 'driver' ? '🚗 Motorista' : x.role === 'courier' ? '🛵 Motoqueiro' : (MISSION_PROFESSIONS[x.workerProfession] || x.workerProfession || 'Outra'),
-        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'profissional cadastrado' : x.role === 'driver' ? 'motorista cadastrado' : x.role === 'courier' ? 'motoqueiro cadastrado' : 'trabalhador de missões' }))
-      .filter(x => (!prof || x.profession === prof) && (!city || String(x.city).toLowerCase().includes(city)));
+      .map(x => { const profs = x.role === 'worker' ? (workerProfessionsOf(x).length ? workerProfessionsOf(x) : ['outra']) : ['outra'];
+        return { id: x.id, name: x.name, profession: profs[0], professions: profs,
+        professionLabel: x.role === 'caregiver' ? '🧺 Profissional cadastrado' : x.role === 'driver' ? '🚗 Motorista' : x.role === 'courier' ? '🛵 Motoqueiro' : profs.map(v=>MISSION_PROFESSIONS[v]||v).join(' · '),
+        city: x.city || '', online: !!x.online, kind: x.role === 'caregiver' ? 'profissional cadastrado' : x.role === 'driver' ? 'motorista cadastrado' : x.role === 'courier' ? 'motoqueiro cadastrado' : 'trabalhador de missões' }; })
+      .filter(x => (!prof || x.professions.includes(prof)) && (!city || String(x.city).toLowerCase().includes(city)));
     return sendJson(res, 200, { professionals: list, professions: MISSION_PROFESSIONS });
   }
   const mInvite = pathname.match(/^\/api\/missions\/([^/]+)\/invite$/);
@@ -13216,7 +13224,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
   // pela Gestora, que passa para a pessoa entrar e trocar depois.
   if (method === 'POST' && pathname === '/api/manager/people') {
     const u = needRole(['manager']); if (!u) return;
-    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate, rentalName, rentalAreas, companyName, companyType, companyAddress, workerProfession, workerPlaces: rawWorkerPlaces } = body || {};
+    const { role: rawRole, name, email, phone, cpf, password, experienceYears, backgroundCheck, backgroundCheckName, cnh, plate, city, vehicle, cnpj, pharmacyName, pharmacyAddress, responsible, ownDelivery, motoDelivery, vehicleTypes: rawVT, motoPlate, carPlate, rentalName, rentalAreas, companyName, companyType, companyAddress, workerProfession, workerProfessions: rawWorkerProfessions, workerPlaces: rawWorkerPlaces } = body || {};
     let role = rawRole;
     const professionalType = rawRole === 'cleaner' ? 'cleaner' : null;
     if (role === 'cleaner') role = 'caregiver';
@@ -13274,7 +13282,8 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       companyType: role === 'company' ? (COMPANY_TYPES[companyType] ? companyType : 'outra') : null,
       companyAddress: role === 'company' ? (cleanAddress(companyAddress) || { street: 'Endereço a completar', number: '', neighborhood: '', city: city || 'Contagem', complement: '', lat: null, lng: null }) : null,
       responsible: role === 'company' ? String(responsible || name).slice(0, 160) : null,
-      workerProfession: role === 'worker' ? (MISSION_PROFESSIONS[workerProfession] ? workerProfession : 'outra') : null,
+      workerProfession: role === 'worker' ? (cleanWorkerProfessions(rawWorkerProfessions, workerProfession)[0] || 'outra') : null,
+      workerProfessions: role === 'worker' ? (cleanWorkerProfessions(rawWorkerProfessions, workerProfession).length ? cleanWorkerProfessions(rawWorkerProfessions, workerProfession) : ['outra']) : [],
       workerPlaces: role === 'worker' ? cleanWorkerPlaces(rawWorkerPlaces) : [],
     };
     ensureUserExtras(user);
@@ -13338,7 +13347,8 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
       if (b.companyAddress) { const addr = cleanAddress(b.companyAddress); if (!addr) return sendErr(res, 400, 'Endereço da empresa: informe rua e cidade.'); target.companyAddress = addr; }
     }
     if (target.role === 'worker') {
-      if (b.workerProfession != null && MISSION_PROFESSIONS[b.workerProfession]) target.workerProfession = b.workerProfession;
+      if (b.workerProfessions != null) { const profs = cleanWorkerProfessions(b.workerProfessions, b.workerProfession); if (!profs.length) return sendErr(res, 400, 'Marque pelo menos uma profissão do trabalhador.'); target.workerProfessions = profs; target.workerProfession = profs[0]; }
+      else if (b.workerProfession != null && MISSION_PROFESSIONS[b.workerProfession]) { target.workerProfession = b.workerProfession; target.workerProfessions = [b.workerProfession]; }
       if (b.workerPlaces != null) target.workerPlaces = cleanWorkerPlaces(b.workerPlaces);
       if (b.city != null) target.city = String(b.city).slice(0, 100);
     }

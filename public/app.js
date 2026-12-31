@@ -5,6 +5,8 @@
 const WORKER_PROFESSIONS = [['empacotador','📦 Empacotador(a)'],['caixa','🧾 Caixa'],['repositor','🛒 Repositor(a)'],['faxina','🧹 Faxina / limpeza'],['estoquista','🏷️ Estoquista'],['atendente','🙋 Atendente / balconista'],['garcom','🍽️ Garçom / garçonete'],['auxiliar_cozinha','👨‍🍳 Auxiliar de cozinha'],['chapeiro','🍔 Chapeiro(a)'],['padeiro','🥖 Padeiro(a) / confeiteiro(a)'],['acougueiro','🥩 Açougueiro(a)'],['frentista','⛽ Frentista'],['balconista_farmacia','💊 Balconista de farmácia'],['camareira','🛏️ Camareira / arrumadeira'],['recepcionista','🛎️ Recepcionista'],['vendedor','🛍️ Vendedor(a) de loja'],['porteiro','🚪 Porteiro / vigia'],['auxiliar_servicos_gerais','🧽 Auxiliar de serviços gerais'],['outra','🧺 Outra função']];
 const WORKER_PLACES = [['supermercado_atacarejo','🛒 Supermercados e atacarejos'],['padaria','🥖 Padarias'],['restaurante_bar','🍽️ Restaurantes e bares'],['farmacia','💊 Farmácias'],['hotel_motel','🏨 Hotéis e motéis'],['posto_combustivel','⛽ Postos de combustíveis'],['lanchonete_hamburgueria','🍔 Lanchonetes e hamburguerias'],['acougue','🥩 Açougues'],['loja_shopping','🛍️ Lojas de shopping'],['empresa_limpeza','🧹 Empresas de limpeza'],['outro_local','🏢 Outro local']];
 const workerProfessionLabel = v => (Object.fromEntries(WORKER_PROFESSIONS)[v] || v || '—');
+const workerProfessionsOf = u => (u && Array.isArray(u.workerProfessions) && u.workerProfessions.length) ? u.workerProfessions : (u && u.workerProfession ? [u.workerProfession] : []);
+const workerProfessionsLabel = u => { const a=workerProfessionsOf(u); return a.length ? a.map(workerProfessionLabel).join(' · ') : '—'; };
 const workerPlacesLabel = arr => (Array.isArray(arr)&&arr.length) ? arr.map(v=>Object.fromEntries(WORKER_PLACES)[v]||v).join(' · ') : '—';
 
 const A = {
@@ -1242,9 +1244,9 @@ function viewAuth(){
       <p class="small muted">O app confere na hora se o documento é do CNPJ digitado; documento errado bloqueia o cadastro. Sua empresa ainda passa pela aprovação da Gestora antes de lançar missões.</p>
       <p class="small muted">🛒 <b>Como funciona:</b> você lança a missão (função, dia, horário, local e o <b>valor que sua empresa define</b>) e <b>paga antes</b> por Pix ou cartão. Só depois do pagamento o trabalhador vê e aceita pelo celular. O trabalhador recebe o valor mostrado na tela ao lançar a missão, repassado na conclusão.</p>`
       : role==='worker' ? `
-      <label>Sua função / profissão <span class="pill red">obrigatório</span></label><select name="workerProfession" required>
-        <option value="">Selecione…</option>
-        ${WORKER_PROFESSIONS.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>
+      <label>Suas funções / profissões — marque todas que você faz <span class="pill red">obrigatório</span></label>
+      <div class="card" style="margin:4px 0 10px">${WORKER_PROFESSIONS.map(([v,l])=>`<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="workerProfessions" value="${v}" style="width:auto"> <span>${l}</span></label>`).join('')}</div>
+      <p class="small muted">Pode marcar mais de uma: quem faz caixa e repositor, por exemplo, aparece para a empresa nas duas funções.</p>
       <label>Onde você quer trabalhar? Marque todos os locais <span class="pill red">obrigatório</span></label>
       <div class="card" style="margin:4px 0 10px">${WORKER_PLACES.map(([v,l])=>`<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="workerPlaces" value="${v}" style="width:auto"> <span>${l}</span></label>`).join('')}</div>
       <label>Cidade onde você trabalha</label><input name="city" placeholder="Ex.: Contagem" list="cuidago-cidades">
@@ -1372,8 +1374,8 @@ A.submitRegister = async function(ev){
       if (!companyPhoto || !companyPhoto.size) throw new Error('Envie a foto da empresa (logotipo ou fachada) para concluir o cadastro.');
       body.companyPhoto = await fileToDataURL(companyPhoto, 900, 0.85);
     } else if (A.authRole === 'worker') {
-      body.workerProfession = f.get('workerProfession'); body.city = f.get('city'); body.workerPlaces = f.getAll('workerPlaces');
-      if (!body.workerProfession) throw new Error('Selecione sua função/profissão para concluir o cadastro.');
+      body.workerProfessions = f.getAll('workerProfessions'); body.workerProfession = body.workerProfessions[0] || ''; body.city = f.get('city'); body.workerPlaces = f.getAll('workerPlaces');
+      if (!body.workerProfessions.length) throw new Error('Marque pelo menos uma função/profissão que você faz para concluir o cadastro.');
       if (!body.workerPlaces.length) throw new Error('Marque pelo menos um local onde você quer trabalhar.');
       const doc = f.get('docPhoto');
       if (!doc || !doc.size) throw new Error('Envie a foto/PDF do seu documento para concluir o cadastro.');
@@ -6239,7 +6241,7 @@ function viewWorker(){
   if (A.tab==='messages') return viewMessagesList();
   if (A.tab==='wallet') return viewWalletGeneric('Trabalhador(a)');
   if (A.tab==='account') return viewAccountGeneric('Trabalhador(a)', `
-    <div class="kv"><span>Função</span><b>${esc(workerProfessionLabel(A.user.workerProfession))}</b></div>
+    <div class="kv"><span>Funções que você faz</span><b>${esc(workerProfessionsLabel(A.user))}</b></div>
     <div class="kv"><span>Locais onde quer trabalhar</span><b>${esc(workerPlacesLabel(A.user.workerPlaces))}</b></div>
     <div class="kv"><span>Cidade</span><b>${esc(A.user.city||'—')}</b></div>`);
   const data = A.missionsData;
@@ -6281,8 +6283,10 @@ A.mgrMissionPersonSave = async function(id){
     body.companyName=val('companyName'); body.companyType=val('companyType');
     body.cnpj=val('cnpj'); body.responsible=val('responsible');
   }
-  if (document.getElementById('mp-'+id+'-workerProfession')) {
-    body.workerProfession=val('workerProfession'); body.city=val('city');
+  if (document.querySelector('input[name="mp-'+id+'-workerProfessions"]')) {
+    body.workerProfessions=[...document.querySelectorAll('input[name="mp-'+id+'-workerProfessions"]:checked')].map(el=>el.value);
+    if (!body.workerProfessions.length) { A.err='Marque pelo menos uma profissão do trabalhador.'; render(); return; }
+    body.workerProfession=body.workerProfessions[0]; body.city=val('city');
   }
   A.err=''; A.msg='';
   try { await api('PATCH','/manager/people/'+id,body); A.msg='✅ Cadastro atualizado.'; await A.refreshManagerMissions(false); }
@@ -6309,7 +6313,7 @@ function mgrMissionPersonHtml(u){
     <div class="kv"><span><b>${esc(isCompany?(u.companyName||u.name):u.name)}</b> <span class="small muted">${esc(u.email||'')}</span></span><span class="pill ${u.disabledAt||u.approvalStatus==='rejected'?'red':u.approvalStatus==='approved'?'green':'amber'}">${status}</span></div>
     <p class="small muted" style="margin:4px 0">${isCompany
       ? esc(({supermercado:'🛒 Supermercado / atacarejo',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante / bar / lanchonete',varejo:'🏪 Loja / varejo',shopping:'🛍️ Shopping',hotel:'🏨 Hotel / motel',distribuidora:'📦 Distribuidora / depósito',pet_shop:'🐾 Pet shop',academia:'🏋️ Academia',posto_combustivel:'⛽ Posto de combustível',acougue:'🥩 Açougue',empresa_limpeza:'🧹 Empresa de limpeza',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
-      : esc(workerProfessionLabel(u.workerProfession)) + (u.city?' · '+esc(u.city):'') + '<br>📍 Quer trabalhar em: ' + esc(workerPlacesLabel(u.workerPlaces))}
+      : esc(workerProfessionsLabel(u)) + (u.city?' · '+esc(u.city):'') + '<br>📍 Quer trabalhar em: ' + esc(workerPlacesLabel(u.workerPlaces))}
       · ${u.missionsCount||0} missão(ões) · cadastro ${dt(u.createdAt)}<br>📜 Termos: ${u.termsVersion?('aceitos · versão '+esc(u.termsVersion)+(u.termsAcceptedAt?' · '+dt(u.termsAcceptedAt):'')):'sem registro de aceite (cadastro antigo)'}</p>
     <div class="row"><div><label>Nome</label><input id="mp-${u.id}-name" value="${esc(u.name||'')}"></div>
     <div><label>Telefone</label><input id="mp-${u.id}-phone" value="${esc(u.phone||'')}"></div></div>
@@ -6320,10 +6324,9 @@ function mgrMissionPersonHtml(u){
       <option value="padaria" ${u.companyType==='padaria'?'selected':''}>🥖 Padaria</option><option value="casa_repouso" ${u.companyType==='casa_repouso'?'selected':''}>🏡 Casa de repouso / ILPI</option><option value="clinica" ${u.companyType==='clinica'?'selected':''}>🏥 Clínica / hospital</option><option value="farmacia" ${u.companyType==='farmacia'?'selected':''}>💊 Farmácia</option><option value="restaurante" ${u.companyType==='restaurante'?'selected':''}>🍽️ Restaurante / bar / lanchonete</option><option value="varejo" ${u.companyType==='varejo'?'selected':''}>🏪 Loja / varejo</option><option value="shopping" ${u.companyType==='shopping'?'selected':''}>🛍️ Shopping</option><option value="hotel" ${u.companyType==='hotel'?'selected':''}>🏨 Hotel / motel</option><option value="distribuidora" ${u.companyType==='distribuidora'?'selected':''}>📦 Distribuidora / depósito</option><option value="pet_shop" ${u.companyType==='pet_shop'?'selected':''}>🐾 Pet shop</option><option value="academia" ${u.companyType==='academia'?'selected':''}>🏋️ Academia</option><option value="posto_combustivel" ${u.companyType==='posto_combustivel'?'selected':''}>⛽ Posto de combustível</option><option value="acougue" ${u.companyType==='acougue'?'selected':''}>🥩 Açougue</option><option value="empresa_limpeza" ${u.companyType==='empresa_limpeza'?'selected':''}>🧹 Empresa de limpeza</option><option value="outra" ${u.companyType==='outra'?'selected':''}>🏢 Outra empresa</option></select></div></div>
     <div class="row"><div><label>CNPJ</label><input id="mp-${u.id}-cnpj" value="${esc(u.cnpj||'')}"></div>
     <div><label>Responsável</label><input id="mp-${u.id}-responsible" value="${esc(u.responsible||'')}"></div></div>`
-    :`<div class="row"><div><label>Profissão</label><select id="mp-${u.id}-workerProfession">
-      ${WORKER_PROFESSIONS.map(([v,l])=>`<option value="${v}" ${u.workerProfession===v?'selected':''}>${l}</option>`).join('')}
-      </select></div>
-    <div><label>Cidade</label><input id="mp-${u.id}-city" value="${esc(u.city||'')}"></div></div>`}
+    :`<label>Profissões que faz — pode marcar várias</label>
+    <div class="card" style="margin:4px 0 10px">${WORKER_PROFESSIONS.map(([v,l])=>`<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" name="mp-${u.id}-workerProfessions" value="${v}" ${workerProfessionsOf(u).includes(v)?'checked':''} style="width:auto"> <span>${l}</span></label>`).join('')}</div>
+    <label>Cidade</label><input id="mp-${u.id}-city" value="${esc(u.city||'')}">`}
     <div class="row" style="gap:8px;margin-top:8px">
       <button class="btn btn-blue btn-sm" onclick="A.mgrMissionPersonSave('${u.id}')">Salvar</button>
       ${u.approvalStatus!=='approved' && !u.disabledAt ? `<button class="btn btn-green btn-sm" onclick="A.mgrMissionPersonToggle('${u.id}','approve')">✅ Aprovar / ativar</button>`:''}
