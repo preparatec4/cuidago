@@ -7087,6 +7087,7 @@ function serveStatic(req, res, pathname, search) {
   const DIRECT_OG = {
     'sou-empresa': { title: 'Faltou funcionário? Peça um profissional freelancer por app — CuidaGo', desc: 'Menor taxa do aplicativo: 12%. Supermercado, padaria, farmácia, restaurante, loja, shopping, hotel e mais. Cadastre sua empresa e peça pelo celular, sem vínculo empregatício, salvando a escala 5x2.', img: 'https://cuidagoapp.com.br/empresa-og.jpg?v=1', url: 'https://cuidagoapp.com.br/sou-empresa' },
     'sou-trabalhador': { title: 'Quer trabalhar na folga do 5x2? Faça uma renda extra — CuidaGo', desc: 'Cadastre-se e receba pedidos pelo celular para trabalhar em supermercado, padaria, farmácia, restaurante, loja, shopping, hotel e mais. Aceite só quando quiser.', img: 'https://cuidagoapp.com.br/trabalhador-og.jpg?v=1', url: 'https://cuidagoapp.com.br/sou-trabalhador' },
+    'sou-loja-delivery': { title: 'Venda pelo app: farmácia, mercado e padaria — CuidaGo', desc: 'Cadastre sua loja para vender pelo CuidaGo, aplicativo voltado ao idoso e à família. O cliente paga antes pelo app e o motoboy entrega.', img: 'https://cuidagoapp.com.br/loja-delivery-og.jpg?v=1', url: 'https://cuidagoapp.com.br/sou-loja-delivery' },
   };
   if (DIRECT_OG[seoSlug] && (req.method === 'GET' || req.method === 'HEAD')) {
     try {

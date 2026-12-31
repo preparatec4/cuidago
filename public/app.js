@@ -8985,17 +8985,21 @@ function handleDeepLink(){
       return;
     }
     try { const saved = sessionStorage.getItem('cuidago_push_password'); if (saved && !A.user) A.pushPassword = JSON.parse(saved); } catch(e){}
-    // Link direto de divulgação (Bruno 2026-12-31): /sou-trabalhador cai
-    // direto no cadastro "Sou trabalhador(a)" — Missões 5x2, sem passar
-    // pela escolha de perfil. ?ref=/?utm_ já foi guardado por captureOrigin().
+    // Links diretos de divulgação (Bruno 2026-12-31): caem direto no
+    // cadastro do papel, sem passar pela escolha de perfil.
+    // /sou-trabalhador = Missões 5x2; /sou-loja-delivery = loja/farmácia
+    // para VENDER produtos com delivery (não é contratar trabalhador).
+    // ?ref=/?utm_ já foi guardado por captureOrigin().
     const abrirParam = params.get('abrir');
-    const directRole = (location.pathname.replace(/\/+$/,'') === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') ? 'worker'
-      : (abrirParam === 'empresa-cadastro') ? 'company' : '';
+    const directPath = location.pathname.replace(/\/+$/,'');
+    const directRole = (directPath === '/sou-trabalhador' || abrirParam === 'trabalhador-cadastro') ? 'worker'
+      : (abrirParam === 'empresa-cadastro') ? 'company'
+      : (directPath === '/sou-loja-delivery' || abrirParam === 'loja-cadastro') ? 'pharmacy' : '';
     if (directRole && !A.user) {
-      registerRolePageVisit(directRole, directRole === 'worker' ? 'sou-trabalhador' : 'sou-empresa');
+      registerRolePageVisit(directRole, directRole === 'worker' ? 'sou-trabalhador' : directRole === 'pharmacy' ? 'sou-loja-delivery' : 'sou-empresa');
       A.authRole = directRole; A.authMode = 'register'; A.screen = 'auth'; A.err = ''; A.msg = '';
       A.termsText = ''; loadTerms(directRole).then(() => { if (A.screen==='auth' && A.authRole===directRole) render(); });
-      try { document.title = directRole === 'worker' ? 'Sou trabalhador(a) — cadastro CuidaGo' : 'Sou empresa — cadastro CuidaGo'; } catch(e){}
+      try { document.title = directRole === 'worker' ? 'Sou trabalhador(a) — cadastro CuidaGo' : directRole === 'pharmacy' ? 'Sou loja / farmácia — venda pelo CuidaGo' : 'Sou empresa — cadastro CuidaGo'; } catch(e){}
       return;
     }
     const abrir = abrirParam;
