@@ -2504,6 +2504,19 @@ function loadFamilyLeadSeed() {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'family-leads-seed.json'), 'utf8')); }
   catch (e) { console.error('Radar famílias seed:', e.message); return []; }
 }
+// Disparo Comércios (Bruno 2026-12-31): fila importada do Space
+// chamar-comercios-whatsapp para dentro do CuidaGo, com link próprio
+// /disparo-comercios só da Gestora e marcações sincronizadas no servidor
+// (abre em qualquer telefone logado como Gestora, sem divergir).
+function loadDisparoComerciosSeed() {
+  try {
+    const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'disparo-comercios-seed.json'), 'utf8'));
+    return { version: seed.version || 'space-2026-12-31-v1', importedFrom: seed.importedFrom || 'Space chamar-comercios-whatsapp',
+      message: seed.message || '', deliveryMessage: seed.deliveryMessage || '',
+      contacts: Array.isArray(seed.contacts) ? seed.contacts : [], deletedPhones: [] };
+  } catch (e) { console.error('Disparo Comércios seed:', e.message);
+    return { version: 'vazio', importedFrom: '', message: '', deliveryMessage: '', contacts: [], deletedPhones: [] }; }
+}
 // Bruno 2026-12-17: lead excluído no Radar NÃO volta ao buscar de novo,
 // nem em migração/seed de rodada futura. Exclusão permanente: guardamos
 // as chaves de identidade (id, telefone, e-mail, Instagram, Threads,
@@ -2612,6 +2625,8 @@ function seedData() {
     managerLeads: loadFamilyLeadSeed(), // Radar Gestora: só famílias precisando de cuidador (contatos públicos)
     managerLeadsSeedV1: true,
     managerLeadsDeleted: [],
+    disparoComercios: loadDisparoComerciosSeed(),
+    disparoComerciosImportV1: true,
     // Buscador de Clientes (Bruno 2026-12-23): gestao de pacotes e
     // assinantes DENTRO da Gestora. Preco nasce vazio (null = a definir
     // pela Gestora na aba) — nenhum valor inventado.
@@ -2883,6 +2898,14 @@ function normalizeDb(parsed) {
   }
   if (!Array.isArray(out.managerLeads)) out.managerLeads = [];
   if (!Array.isArray(out.managerLeadsDeleted)) out.managerLeadsDeleted = [];
+  // Disparo Comércios: importa uma vez a fila do Space (987 contatos com
+  // marcações/mensagens de 2026-12-31); depois as marcações do servidor
+  // mandam e o seed nunca sobrescreve o que a Gestora já chamou.
+  if (out.disparoComerciosImportV1 !== true || !out.disparoComercios || !Array.isArray(out.disparoComercios.contacts) || !out.disparoComercios.contacts.length) {
+    out.disparoComercios = loadDisparoComerciosSeed();
+    out.disparoComerciosImportV1 = true;
+  }
+  if (!Array.isArray(out.disparoComercios.deletedPhones)) out.disparoComercios.deletedPhones = [];
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
   // permanente de excluídos (id/telefone/e-mail/nome etc.).
   out.managerLeads = out.managerLeads.filter(lead => !isDeletedLead(out.managerLeadsDeleted, lead));
@@ -7107,7 +7130,7 @@ function serveStatic(req, res, pathname, search) {
   }
   let decodedPath = cleanPath;
   try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
-  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : seoSlug === 'disparo-comercios' ? 'disparo-comercios.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -7119,7 +7142,7 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'alertas.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'alertas.html' || rel === 'disparo-comercios.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
@@ -8047,6 +8070,64 @@ async function handleApi(req, res, pathname, body) {
     return sendJson(res, 200, { token, user: sanitizeUser(u) });
   }
 
+
+
+  // ---- Disparo Comércios (só Gestora) -------------------------------------
+  // Fila de chamar comércios no WhatsApp/Telegram dentro do CuidaGo:
+  // contatos, campanhas (Missões/Delivery), mensagens e marcações ficam
+  // no servidor — qualquer telefone logado como Gestora vê o mesmo estado.
+  if (pathname.startsWith('/api/disparo-comercios')) {
+    const u = needRole(['manager']); if (!u) return;
+    if (!db.disparoComercios || !Array.isArray(db.disparoComercios.contacts)) {
+      db.disparoComercios = loadDisparoComerciosSeed(); db.disparoComerciosImportV1 = true;
+    }
+    const dc = db.disparoComercios;
+    if (!Array.isArray(dc.deletedPhones)) dc.deletedPhones = [];
+    const dcState = () => {
+      const contacts = dc.contacts.filter(c => !c.deletedAt);
+      return { ok: true, version: dc.version || '', message: dc.message || '', deliveryMessage: dc.deliveryMessage || '',
+        contacts, counts: { total: contacts.length,
+          missoesSent: contacts.filter(c => c.sentAt).length,
+          deliveryTotal: contacts.filter(c => ['Supermercados','Farmácias','Padarias'].includes(c.type)).length,
+          deliverySent: contacts.filter(c => c.deliverySentAt).length,
+          telegramConfirmed: contacts.filter(c => c.telegramStatus === 'confirmed').length } };
+    };
+    if (method === 'GET' && pathname === '/api/disparo-comercios') return sendJson(res, 200, dcState());
+    if (method === 'POST' && pathname === '/api/disparo-comercios/sent') {
+      const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
+      if (!c) return sendErr(res, 404, 'Contato não encontrado.');
+      const field = body.campaign === 'delivery' ? 'deliverySentAt' : 'sentAt';
+      c[field] = body.sent ? new Date().toISOString() : null;
+      await saveDb();
+      return sendJson(res, 200, { ok: true, contact: c, counts: dcState().counts });
+    }
+    if (method === 'POST' && pathname === '/api/disparo-comercios/telegram') {
+      const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
+      if (!c) return sendErr(res, 404, 'Contato não encontrado.');
+      if (!['unknown','confirmed','not_found'].includes(body.status)) return sendErr(res, 400, 'Situação do Telegram inválida.');
+      c.telegramStatus = body.status;
+      c.telegramCheckedAt = body.status === 'unknown' ? null : new Date().toISOString();
+      await saveDb();
+      return sendJson(res, 200, { ok: true, contact: c, counts: dcState().counts });
+    }
+    if (method === 'POST' && pathname === '/api/disparo-comercios/message') {
+      const text = String((body && body.message) || '').trim().slice(0, 2000);
+      if (!text) return sendErr(res, 400, 'Mensagem vazia.');
+      if (body.campaign === 'delivery') dc.deliveryMessage = text; else dc.message = text;
+      await saveDb();
+      return sendJson(res, 200, { ok: true, message: dc.message, deliveryMessage: dc.deliveryMessage });
+    }
+    if (method === 'POST' && pathname === '/api/disparo-comercios/delete') {
+      const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
+      if (!c) return sendErr(res, 404, 'Contato não encontrado.');
+      c.deletedAt = new Date().toISOString();
+      const phone = String(c.phone || '').replace(/\D/g, '');
+      if (phone && !dc.deletedPhones.includes(phone)) dc.deletedPhones.push(phone);
+      await saveDb();
+      return sendJson(res, 200, { ok: true, counts: dcState().counts });
+    }
+    return sendErr(res, 404, 'Rota do disparo não encontrada.');
+  }
 
   if (method === 'POST' && pathname === '/api/card-payments') {
     const u = needAuth(); if (!u) return;

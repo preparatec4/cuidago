@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Disparo Comércios — CuidaGo Gestora</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#eef3fb;color:#10233f}
+  header{background:#0b3d91;color:#fff;padding:18px 16px 14px;position:sticky;top:0;z-index:5;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+  header h1{margin:0;font-size:22px} header p{margin:4px 0 0;opacity:.92;font-size:14px}
+  main{max-width:760px;margin:0 auto;padding:14px 12px 90px}
+  .card{background:#fff;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 1px 5px rgba(16,35,63,.10)}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+  button,.btn{border:0;border-radius:12px;padding:12px 14px;font-size:15px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;text-align:center}
+  .tab{background:#dbe7fa;color:#0b3d91;flex:1;min-width:150px}.tab.on{background:#0b3d91;color:#fff}
+  .sub{background:#eef3fb;color:#0b3d91;flex:1;min-width:105px;padding:10px 8px;font-size:14px}.sub.on{background:#229ed9;color:#fff}
+  label{font-size:13px;font-weight:700;color:#405a7d;display:block;margin:10px 0 5px}
+  input,select,textarea{width:100%;border:1px solid #b9cbe6;border-radius:12px;padding:12px;font-size:16px;background:#fff;color:#10233f}
+  textarea{min-height:110px;line-height:1.4}
+  .row{display:flex;gap:8px}.row>*{flex:1}
+  .count{font-size:17px;font-weight:800}.muted{color:#5a718f;font-size:14px;line-height:1.45}
+  .contact h2{font-size:18px;margin:0 0 4px}.meta{color:#5a718f;font-size:14px;margin-bottom:12px;line-height:1.45}
+  .wa{background:#25d366;color:#063b1c;width:100%;font-size:17px;padding:15px}
+  .tg{background:#229ed9;color:#fff;width:100%;margin-top:8px;padding:13px}
+  .small{background:#eef3fb;color:#0b3d91;padding:10px 8px;font-size:14px}
+  .danger{background:#fde8e8;color:#a11}
+  .done{opacity:.72}.badge{display:inline-block;background:#e7f7ee;color:#08733a;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:800;margin-left:6px}
+  .badge.tg2{background:#e3f2fd;color:#075985}.badge.no{background:#fff3d6;color:#8a5a00}
+  #msg{white-space:pre-wrap;background:#f6f9ff;border:1px solid #dbe7fa;border-radius:12px;padding:12px;line-height:1.45}
+  .hidden{display:none!important}.err{background:#fde8e8;color:#8f1d1d;border-radius:12px;padding:12px;font-weight:700}
+  .ok{background:#e7f7ee;color:#075e31;border-radius:12px;padding:12px;font-weight:700}
+</style>
+</head>
+<body>
+<header><h1>📣 Disparo Comércios</h1><p>CuidaGo · só Gestora · marcações sincronizadas em qualquer telefone</p></header>
+<main>
+  <section id="login" class="card hidden">
+    <h2>Entrar como Gestora</h2>
+    <p class="muted">Use o mesmo e-mail e senha da Gestora do CuidaGo. Depois de entrar uma vez neste telefone, a fila abre direto.</p>
+    <form id="loginForm">
+      <label>E-mail da Gestora</label><input name="email" type="email" autocomplete="username" required>
+      <label>Senha</label><input name="password" type="password" autocomplete="current-password" required>
+      <div style="height:12px"></div><button class="wa" type="submit">Entrar</button>
+    </form>
+    <p id="loginErr" class="err hidden"></p>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="tabs">
+      <button class="tab" id="tabMissoes">1 · Missões<br><small>contratar freelancer</small></button>
+      <button class="tab" id="tabDelivery">2 · Delivery / Vendas<br><small>vender produtos</small></button>
+    </div>
+    <div class="card">
+      <div class="count" id="count"></div>
+      <p class="muted" id="hint"></p>
+      <label>Mensagem pronta desta campanha</label>
+      <div id="msg"></div>
+      <details><summary style="margin-top:10px;font-weight:800;color:#0b3d91">Editar mensagem</summary>
+        <textarea id="msgEdit"></textarea><div style="height:8px"></div>
+        <button class="small" id="saveMsg" style="width:100%">Salvar mensagem</button>
+      </details>
+    </div>
+    <div class="tabs">
+      <button class="sub" data-page="fila">Fila completa</button>
+      <button class="sub" data-page="telegram">Telegram confirmado ✓</button>
+      <button class="sub" data-page="testar">Testar Telegram</button>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div><label>Tipo</label><select id="typeFilter"><option value="">Todos</option></select></div>
+        <div><label>Cidade</label><select id="cityFilter"><option value="">Todas</option></select></div>
+      </div>
+      <label>Buscar nome ou telefone</label><input id="search" placeholder="Ex.: supermercado, farmácia, 3199...">
+    </div>
+    <p id="feedback" class="ok hidden"></p>
+    <div id="list"></div>
+    <button id="more" class="tab hidden" style="width:100%">Mostrar mais</button>
+    <div class="card"><button class="small danger" id="logout" style="width:100%">Sair da Gestora neste telefone</button></div>
+  </section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let token=localStorage.getItem('cuidago_token')||'';
+let state=null,campaign='missoes',page='fila',shown=60;
+const DELIVERY_TYPES=['Supermercados','Farmácias','Padarias'];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path,opts={}){
+  const r=await fetch(path,{...opts,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});
+  const data=await r.json().catch(()=>({}));
+  if(!r.ok) throw Object.assign(new Error(data.error||'Não deu certo. Tente de novo.'),{status:r.status});
+  return data;
+}
+function showLogin(msg){$('app').classList.add('hidden');$('login').classList.remove('hidden');
+  if(msg){$('loginErr').textContent=msg;$('loginErr').classList.remove('hidden');}}
+async function load(){
+  if(!token) return showLogin();
+  try{ state=await api('/api/disparo-comercios'); $('login').classList.add('hidden'); $('app').classList.remove('hidden'); buildFilters(); render(); }
+  catch(e){ if(e.status===401||e.status===403) showLogin('Entre com a conta da Gestora para abrir a fila.'); else showLogin(e.message); }
+}
+$('loginForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);
+  try{const d=await api('/api/manager/login',{method:'POST',body:JSON.stringify({email:f.get('email'),password:f.get('password')})});
+    token=d.token;localStorage.setItem('cuidago_token',token);await load();}
+  catch(err){showLogin(err.message);}};
+$('logout').onclick=()=>{fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+token}}).catch(()=>{});
+  token='';localStorage.removeItem('cuidago_token');showLogin();};
+function campaignContacts(){return state.contacts.filter(c=>campaign==='missoes'||DELIVERY_TYPES.includes(c.type));}
+function sentField(){return campaign==='delivery'?'deliverySentAt':'sentAt';}
+function message(){return campaign==='delivery'?state.deliveryMessage:state.message;}
+function buildFilters(){
+  const cs=campaignContacts();
+  const fill=(id,vals)=>{const el=$(id),cur=el.value;el.innerHTML='<option value="">'+(id==='typeFilter'?'Todos':'Todas')+'</option>'+
+    [...new Set(vals)].sort((a,b)=>a.localeCompare(b,'pt-BR')).map(v=>`<option ${v===cur?'selected':''}>${esc(v)}</option>`).join('');};
+  fill('typeFilter',cs.map(c=>c.type)); fill('cityFilter',cs.map(c=>c.city));
+}
+function visible(){
+  const q=$('search').value.trim().toLowerCase(),t=$('typeFilter').value,city=$('cityFilter').value,f=sentField();
+  return campaignContacts()
+    .filter(c=>page==='fila'||(page==='telegram'?c.telegramStatus==='confirmed':c.telegramStatus==='unknown'))
+    .filter(c=>(!t||c.type===t)&&(!city||c.city===city)&&(!q||(c.name+' '+c.phone+' '+c.city+' '+c.type).toLowerCase().includes(q)))
+    .sort((a,b)=>(a[f]?1:0)-(b[f]?1:0));
+}
+function render(){
+  $('tabMissoes').classList.toggle('on',campaign==='missoes');
+  $('tabDelivery').classList.toggle('on',campaign==='delivery');
+  document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('on',b.dataset.page===page));
+  const cs=campaignContacts(),f=sentField(),sent=cs.filter(c=>c[f]).length;
+  $('count').textContent=`${sent} já chamados · faltam ${cs.length-sent} de ${cs.length}`;
+  $('hint').textContent=campaign==='missoes'
+    ?'Convite para a empresa pedir profissional freelancer e salvar a escala 5x2. Toque em Chamar, escolha o WhatsApp Business e envie. Não mande rápido demais para não restringir o número.'
+    :'Convite para farmácia, supermercado e padaria venderem pelo delivery do CuidaGo. Toque em Chamar, escolha o WhatsApp Business e envie devagar.';
+  $('msg').textContent=message(); $('msgEdit').value=message();
+  const list=visible(),slice=list.slice(0,shown);
+  $('list').innerHTML=slice.length?slice.map(card).join(''):'<div class="card"><b>Nenhum contato aqui.</b><p class="muted">'+
+    (page==='telegram'?'Ainda não há Telegram confirmado nesta campanha. Use “Testar Telegram” para conferir.':'Mude o filtro ou a busca.')+'</p></div>';
+  $('more').classList.toggle('hidden',list.length<=shown);
+  $('more').textContent=`Mostrar mais (${list.length-shown} restantes nesta página)`;
+}
+function card(c){
+  const f=sentField(),done=!!c[f],phone=String(c.phone).replace(/\D/g,'');
+  const wa=`https://wa.me/55${phone}?text=${encodeURIComponent(message())}`;
+  const tg=`https://t.me/+55${phone}?text=${encodeURIComponent(message())}`;
+  const badge=done?'<span class="badge">já chamado ✓</span>':'';
+  const tb=c.telegramStatus==='confirmed'?'<span class="badge tg2">Telegram ✓</span>':c.telegramStatus==='not_found'?'<span class="badge no">Telegram não achado</span>':'';
+  return `<article class="card contact ${done?'done':''}">
+    <h2>${esc(c.name)}${badge}${tb}</h2>
+    <div class="meta">${esc(c.type)} · ${esc(c.city)}<br>${esc(c.phone)}</div>
+    <a class="btn wa" target="_blank" rel="noopener" href="${wa}" onclick="markSent(${c.id},true)">Chamar no WhatsApp</a>
+    <a class="btn tg" target="_blank" rel="noopener" href="${tg}">Enviar pelo Telegram</a>
+    <div class="row" style="margin-top:8px">
+      <button class="small" onclick="markSent(${c.id},${done?'false':'true'})">${done?'Desmarcar':'Já enviei ✓'}</button>
+      <button class="small" onclick="markTelegram(${c.id},'confirmed')">Tem Telegram ✓</button>
+      <button class="small" onclick="markTelegram(${c.id},'not_found')">Não achei</button>
+    </div>
+    <button class="small danger" style="width:100%;margin-top:8px" onclick="removeContact(${c.id})">Apagar — sem WhatsApp</button>
+  </article>`;
+}
+function feedback(t){const el=$('feedback');el.textContent=t;el.classList.remove('hidden');setTimeout(()=>el.classList.add('hidden'),3500);}
+async function refreshCounts(d){if(d&&d.counts&&state)state.counts=d.counts;}
+window.markSent=async(id,sent)=>{
+  const c=state.contacts.find(x=>x.id===id); if(!c)return;
+  c[sentField()]=sent?new Date().toISOString():null; render();
+  try{await api('/api/disparo-comercios/sent',{method:'POST',body:JSON.stringify({id,campaign,sent})});}
+  catch(e){feedback('Não salvou a marcação: '+e.message);await load();}
+};
+window.markTelegram=async(id,status)=>{
+  const c=state.contacts.find(x=>x.id===id); if(!c)return; c.telegramStatus=status; render();
+  try{await api('/api/disparo-comercios/telegram',{method:'POST',body:JSON.stringify({id,status})});
+    feedback(status==='confirmed'?'Confirmado: foi para Telegram confirmado ✓':'Saiu da fila de teste do Telegram.');}
+  catch(e){feedback('Não salvou: '+e.message);await load();}
+};
+window.removeContact=async id=>{
+  if(!confirm('Apagar este número para sempre da fila?'))return;
+  try{await api('/api/disparo-comercios/delete',{method:'POST',body:JSON.stringify({id})});
+    state.contacts=state.contacts.filter(c=>c.id!==id);buildFilters();render();feedback('Número apagado.');}
+  catch(e){feedback('Não apagou: '+e.message);}
+};
+$('tabMissoes').onclick=()=>{campaign='missoes';shown=60;buildFilters();render();};
+$('tabDelivery').onclick=()=>{campaign='delivery';shown=60;buildFilters();render();};
+document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;shown=60;render();});
+['typeFilter','cityFilter'].forEach(id=>$(id).onchange=()=>{shown=60;render();});
+$('search').oninput=()=>{shown=60;render();};
+$('more').onclick=()=>{shown+=60;render();};
+$('saveMsg').onclick=async()=>{
+  try{const d=await api('/api/disparo-comercios/message',{method:'POST',body:JSON.stringify({campaign,message:$('msgEdit').value})});
+    state.message=d.message;state.deliveryMessage=d.deliveryMessage;render();feedback('Mensagem salva para todos os telefones.');}
+  catch(e){feedback('Não salvou a mensagem: '+e.message);}
+};
+load();
+</script>
+</body>
+</html>
