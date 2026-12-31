@@ -836,14 +836,20 @@ const cleaningPrices = () => (A.settings && A.settings.cleaning) || {small:200,m
 /* Contador de visitas (Bruno 2026-12-22): numero REAL contado pelo servidor
    desde a instalacao do contador. Nada de numero inventado/inflado.
    Conta 1 visita por abertura (sessao do navegador). Na pagina publica o
-   numero so aparece depois de passar de 500 visitas reais (metrica combinada
+   numero so aparece ao chegar a 500 visitas reais (metrica combinada
    com Bruno); ate la ele fica so na Gestora, pra numero baixo nao espantar
    cliente nem parecer app parado. */
 function visitCounterHtml(){
-  if (A.visitTotal == null) return '';
   const n = Number(A.visitTotal) || 0;
-  if (n <= 500) return '';
-  return `<p class="small muted" style="text-align:center;margin:14px 0 0">👀 <b>${n.toLocaleString('pt-BR')}</b> ${n===1?'visita':'visitas'} ao CuidaGo</p>`;
+  const show = n >= 500;
+  return `<p class="small muted visit-counter-slot" style="text-align:center;margin:14px 0;${show?'':'display:none'}">${show?`👀 <b>${n.toLocaleString('pt-BR')}</b> visitas ao CuidaGo`:''}</p>`;
+}
+function paintVisitCounters(){
+  const n = Number(A.visitTotal) || 0;
+  document.querySelectorAll('.visit-counter-slot').forEach(el=>{
+    if (n >= 500) { el.innerHTML = `👀 <b>${n.toLocaleString('pt-BR')}</b> visitas ao CuidaGo`; el.style.display=''; }
+    else { el.innerHTML=''; el.style.display='none'; }
+  });
 }
 /* Origem DESTA visita (Bruno 2026-12-23): sinal fresco primeiro — marca no
    link, depois site de onde clicou (Google/Instagram/Facebook), so entao a
@@ -880,7 +886,7 @@ async function registerVisit(){
       ? await api('GET','/visits')
       : await api('POST','/visits',{ page:'app', origin, referrer: visitReferrerHost() });
     if (!counted) { try { sessionStorage.setItem('cuidago_visit_counted','1'); } catch(e){} }
-    if (data && typeof data.total === 'number') { A.visitTotal = data.total; if (A.screen==='role') render(); }
+    if (data && typeof data.total === 'number') { A.visitTotal = data.total; paintVisitCounters(); }
   } catch(e){}
 }
 
@@ -919,6 +925,7 @@ function viewRole(){
   <p class="muted">Cuidador de idosos, faxina e missões para supermercados e padarias. Escolha como você vai entrar:</p></div>
   <button class="gear-btn" onclick="A.goRole('manager')" aria-label="Configurações" title="Configurações">⚙️</button></div>
   ${installButtonHtml()}
+  ${visitCounterHtml()}
   <div class="role-grid">
     ${card('family','👵','Sou cliente / família','Peça cuidador ou faxina, compre na loja e chame carro.')}
     ${card('caregiver','💙','Sou cuidador(a)','Receba pedidos de plantão e ganhe por plantão.')}
@@ -928,7 +935,7 @@ function viewRole(){
     ${card('rental','🛏️','Locações — camas e utensílios','Alugue cama hospitalar, cadeira de rodas e utensílios. Você põe seu preço; a família paga antes.') }
     ${card('company','🛒','Mercados / Empresas','Supermercado, padaria, farmácia, restaurante ou outra empresa: lance missão (empacotador, caixa, repositor…), veja profissionais cadastrados, pague antes e chame pelo celular.') }
     ${card('worker','🧺','Sou trabalhador(a)','Aceite missões já pagas de supermercados e padarias: empacotador, caixa, repositor, faxina, estoquista.') }
-  </div>${visitCounterHtml()}`;
+  </div>`;
 }
 
 /* Troca obrigatória após senha provisória (Bruno 2026-12-22): entrou com
@@ -1043,7 +1050,7 @@ async function handleGoogleReturn(){
 function viewAuth(){
   const role = A.authRole, mode = A.authMode;
   const title = ({family:'Cliente / família',caregiver:'Cuidador(a)',cleaner:'Faxineiro(a)',transport:'Motorista / motoqueiro',courier:'Motorista / motoqueiro',driver:'Motorista / motoqueiro',pharmacy:'Loja / farmácia',rental:'Locações — camas e utensílios',company:'Mercados / Empresas — Missões 5x2',worker:'Trabalhador(a) — Missões 5x2',manager:'Gestora'})[role] || 'Gestora';
-  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}${visitCounterHtml()}`;
+  let h = `<button class="btn btn-ghost btn-sm" onclick="A.backToRole()">← Voltar</button><h1>${title}</h1>${banner()}${pushPasswordBannerHtml()}`;
   if (role === 'manager') {
     if (!A.managerSetupNeeded && mode === 'managerForgot') {
       h += `<p class="muted">Recupere a senha sem apagar nenhum dado. O código secreto é o valor que você mesmo criou no Render em <b>MANAGER_RECOVERY_SECRET</b>; ele funciona uma única vez.</p>`;
@@ -1114,6 +1121,7 @@ function viewAuth(){
     </form>
     <button class="btn btn-ghost" onclick="A.setAuthMode('login')">Voltar ao login</button>`;
   } else {
+    if (['worker','caregiver','transport','family'].includes(role)) h += visitCounterHtml();
     h += `${A.googleSignup ? `<div class="ok">✅ <b>Conta Google confirmada:</b> ${esc(A.googleSignup.email)}. Complete o cadastro abaixo com os documentos obrigatórios do seu tipo — sem criar senha. Depois você entra sempre em "Já tem conta? Entre com o Google".</div>${googleRoleChooserHtml(role)}` : googleButtonHtml('Primeiro acesso? Cadastre-se com o Google')}
     <form onsubmit="return A.submitRegister(event)" id="reg-form">
       <label>Nome completo</label><input name="name" required placeholder="Seu nome completo" value="${esc((A.googleSignupDraft&&A.googleSignupDraft.name)||(A.googleSignup&&A.googleSignup.name)||'')}">
@@ -6677,7 +6685,7 @@ function viewManagerDashboard(){
     <div class="kv"><span>Aberturas da primeira página do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
     <div class="kv"><span>Aberturas da página de baixar o app</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
     <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
-    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na primeira página o número só aparece depois de passar de 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na tela principal e nos cadastros de trabalhador, cuidador, motoqueiro/motorista e cliente, o número aparece ao chegar a 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama'],['company','🛒 empresas missões'],['worker','🧺 trabalhadores missões']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
