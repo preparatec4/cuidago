@@ -882,7 +882,8 @@ async function registerVisit(){
     let counted = false;
     try { counted = sessionStorage.getItem('cuidago_visit_counted') === '1'; } catch(e){}
     const origin = visitOriginNow();
-    const data = counted
+    const isManager = !!(A.user && A.user.role === 'manager'); // abertura da Gestora nao conta
+    const data = (counted || isManager)
       ? await api('GET','/visits')
       : await api('POST','/visits',{ page:'app', origin, referrer: visitReferrerHost() });
     if (!counted) { try { sessionStorage.setItem('cuidago_visit_counted','1'); } catch(e){} }
@@ -894,6 +895,7 @@ async function registerVisit(){
    em cada pagina (cliente, cuidador, faxineiro, motoqueiro/motorista,
    loja/farmacia) pra Gestora mostrar de onde vem o interesse. */
 async function registerRolePageVisit(role, page){
+  if (A.user && A.user.role === 'manager') return; // Gestora nao conta
   if (!['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'].includes(role)) return;
   try {
     const key = 'cuidago_role_visit_' + role + (page ? '_' + page : '');

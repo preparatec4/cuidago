@@ -1161,6 +1161,7 @@ function recordVisit(page, origin, extra) {
 const VISIT_ROLE_PAGES = ['family','caregiver','cleaner','transport','pharmacy','rental','company','worker'];
 function recordRolePageVisit(role, extra) {
   if (!VISIT_ROLE_PAGES.includes(role)) return null;
+  if (extra && extra.user && extra.user.role === 'manager') return null; // Gestora nao conta
   const v = visitCounterData();
   const now = Date.now();
   if (!v.rolePageStartedAt) v.rolePageStartedAt = now;
@@ -7224,6 +7225,12 @@ async function handleApi(req, res, pathname, body) {
   // Contador de visitas: publico, so contagem agregada (sem dado pessoal).
   // POST registra 1 abertura e devolve o total real; GET so le o total.
   if (method === 'POST' && pathname === '/api/visits') {
+    // Abertura da Gestora nao conta (Bruno 2026-12-31): e o proprio Bruno.
+    const visitUser = authUser(req);
+    if (visitUser && visitUser.role === 'manager') {
+      const sum = visitSummary();
+      return sendJson(res, 200, { total: sum.total, today: sum.today, startedAt: sum.startedAt, counted: false });
+    }
     if (authRateLimited(req, 'visits', 120, 15 * 60000, true)) return sendJson(res, 200, { total: visitSummary().total, counted: false });
     recordVisit(body && body.page, body && body.origin, {
       referrer: (body && body.referrer) || req.headers.referer || '',
