@@ -3410,6 +3410,8 @@ function sanitizeUserLight(u) {
   delete out.cnhPhoto;
   if (out.backgroundCheck) { const { dataUrl, ...meta } = out.backgroundCheck; out.backgroundCheck = { ...meta, hasFile: !!dataUrl }; }
   delete out.lastLocation;
+  if (Array.isArray(out.termsHistory)) out.termsHistory = out.termsHistory.map(t => ({ version:t.version, at:t.at, role:t.role }));
+  if (out.verification) out.verification = { status:out.verification.status, docs:out.verification.docs||[] };
   return out;
 }
 
@@ -4077,9 +4079,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2026-12-30.1';
+const TERMS_VERSION = '2027-01-01.1';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 30/12/2026 (atualização 1).',
+  'TERMOS DE USO DO CUIDAGO — versão 01/01/2027 (atualização 1).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia e locador de camas e utensílios hospitalares, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira, não é dona nem locadora das camas/utensílios anunciados (são do locador cadastrado) e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família, cuidador ou faxineiro chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -4087,6 +4089,10 @@ const TERMS_COMMON = [
   '5. Dados e localização: seus dados e documentos devem ser verdadeiros. A localização (GPS) é usada para mostrar proximidade, chegada, rastreio da corrida/plantão e segurança, quando você autoriza e enquanto o app está em uso/online/em corrida. Não compartilhe telefone nem combine por fora para burlar a comissão do app; isso pode gerar bloqueio da conta.',
   '6. Identidade e documentos: no cadastro, a foto do rosto deve ser tirada na hora pela câmera do app (não da galeria) e os documentos pedidos são conferidos automaticamente pelo conteúdo legível (nome e número, quando houver). Documento errado, ilegível ou de outra pessoa bloqueia a conclusão/troca até enviar o documento correto. Essa conferência reduz fraude, mas não é garantia absoluta de autenticidade; a Gestora pode pedir nova foto/documento e bloquear cadastro falso.',
   '7. Conduta: respeito, sigilo das informações do idoso e da família, nada de itens proibidos (drogas, armas, dinheiro vivo para transporte, produtos ilícitos) e nada de discriminação ou assédio. Cuidador, faxineiro, motorista e motoqueiro com cadastro e documentos obrigatórios completos são liberados automaticamente para trabalhar, sem esperar aprovação prévia; a Gestora confere os cadastros e pode bloquear, suspender ou excluir quem descumprir estes termos ou enviar dado/documento errado, sem apagar o histórico financeiro já registrado.',
+  '8. Contrato direto e ocorrência: cada plantão, faxina, corrida, entrega, compra, locação ou missão aceita forma um contrato direto entre contratante (família/cliente/empresa/loja) e o profissional/loja/locador que aceita, registrado no app com partes, serviço, endereço, data/hora, valor e versão destes termos. O CuidaGo é o intermediador tecnológico desse contrato, não a parte que executa o serviço. Quem pratica ato ilícito ou causa dano responde por ele; contratante responde pelo local, pelas informações e pela contratação que faz; profissional responde pela execução e pela própria conduta. Em ocorrência (furto, dano, acidente, violência ou qualquer crime), acione as autoridades (190; 192 em emergência de saúde), preserve provas e registre no app/suporte o quanto antes. A plataforma coopera com autoridades e com as partes na forma da lei, fornecendo os registros do chamado quando houver base legal ou ordem competente.',
+  '9. Habitualidade: usar o mesmo profissional de forma contínua, com escala fixa, horário imposto e subordinação — dentro ou fora do app — pode caracterizar vínculo de emprego de quem contrata assim, conforme a lei. Quem quer relação contínua deve formalizar a contratação como a lei manda; o app é para chamados avulsos intermediados, sem exclusividade.',
+  '10. Suspensão e bloqueio: a Gestora pode suspender ou bloquear conta com dado/documento falso, ocorrência grave, descumprimento destes termos ou risco a terceiros, registrando motivo, data e hora. Suspensão não apaga histórico financeiro nem registros de chamados já feitos. A pessoa pode apresentar sua versão pelo suporte; a reativação depende de conferência.',
+  '11. Dados pessoais e documentos (LGPD): documentos de identidade, selfie ao vivo, certificado, CNH, atestado e foto da empresa são coletados para cadastro, verificação e segurança, ficam guardados com acesso restrito à Gestora e ao próprio titular, não são expostos publicamente e são mantidos enquanto a conta existir e pelo prazo necessário para cumprir obrigações legais e defender direitos. O aceite destes termos fica registrado com versão, data/hora, IP e aparelho/navegador, para prova da contratação. Você pode pedir acesso, correção ou exclusão dos seus dados pelo suporte, respeitados os prazos legais de guarda.',
 ].join('\n');
 const TERMS_BY_ROLE = {
   family: TERMS_COMMON + '\n' + [
@@ -4167,6 +4173,57 @@ function canDrive(u, vehicleType) { return vehicleTypesOf(u).includes(vehicleTyp
 function plateFor(u, vehicleType) {
   return (u && u.plates && u.plates[vehicleType]) || (u && u.plate) || '—';
 }
+
+function clientIp(req){ const f=String((req&&req.headers&&req.headers['x-forwarded-for'])||'').split(',').map(x=>x.trim()).filter(Boolean).pop()||''; return (f||(req&&req.socket&&req.socket.remoteAddress)||'').replace(/^::ffff:/,'')||null; }
+function recordTermsAcceptance(u, req, origin){
+  const t=termsForRole(u.role); const at=Date.now();
+  const rec={ version:TERMS_VERSION, role:t.role, at, origin:origin||'cadastro',
+    ip:clientIp(req), userAgent:String((req&&req.headers&&req.headers['user-agent'])||'').slice(0,300)||null,
+    textSha256:crypto.createHash('sha256').update(t.text).digest('hex') };
+  u.termsAcceptedAt=at; u.termsVersion=TERMS_VERSION;
+  u.termsHistory=[...(u.termsHistory||[]), rec].slice(-20);
+  return rec;
+}
+function verificationDocsOf(u){
+  const docs=[];
+  if(u.photo) docs.push('selfie-ao-vivo');
+  if((u.documents||[]).some(d=>d.dataUrl)) docs.push('documento-identidade');
+  if(u.certPhoto) docs.push('certificado-cuidador');
+  if(u.cnhPhoto||(u.documents||[]).some(d=>d.type==='cnh'&&d.dataUrl)) docs.push('cnh');
+  if(u.backgroundCheck&&u.backgroundCheck.dataUrl) docs.push('atestado-bons-antecedentes');
+  if(u.companyPhoto) docs.push('foto-empresa');
+  if(u.storeLogo) docs.push('logo-loja');
+  return docs;
+}
+function ensureVerification(u){
+  if(!u.verification||typeof u.verification!=='object'){
+    u.verification={ status:'pendente_conferencia_gestora', docs:verificationDocsOf(u),
+      updatedAt:u.createdAt||Date.now(), reviewedBy:null, reviewedAt:null, note:null, audit:[] };
+  } else { u.verification.docs=verificationDocsOf(u); }
+  return u.verification;
+}
+function stampServiceContract(obj, kind, contractor){
+  if(!obj||obj.contractSnapshot) return obj;
+  obj.contractSnapshot={ kind, createdAt:Date.now(), termsVersion:TERMS_VERSION,
+    contractorId:contractor?contractor.id:(obj.familyId||obj.companyId||obj.customerId||obj.clientId||null),
+    contractorName:contractor?contractor.name:(obj.familyName||obj.companyName||obj.customerName||null),
+    professionalId:obj.caregiverId||obj.workerId||obj.driverId||obj.courierId||obj.pharmacyId||obj.storeId||null,
+    professionalName:obj.caregiverName||obj.workerName||obj.driverName||null,
+    service:obj.service||obj.type||obj.functionName||obj.workerProfession||kind,
+    address:obj.address||obj.destinationAddress||obj.pickupAddress||obj.companyAddress||null,
+    scheduledAt:obj.scheduledAt||obj.date||obj.startAt||obj.createdAt||null,
+    total:obj.total??obj.price??obj.amount??obj.value??null,
+    acceptedByContractorAt:Date.now(), acceptedByProfessionalAt:null };
+  return obj;
+}
+function stampContractAcceptance(obj, professional){
+  if(!obj) return;
+  if(!obj.contractSnapshot) stampServiceContract(obj,'servico',null);
+  const c=obj.contractSnapshot;
+  if(professional){ c.professionalId=professional.id; c.professionalName=professional.name; }
+  if(!c.acceptedByProfessionalAt) c.acceptedByProfessionalAt=Date.now();
+}
+
 const TERMS_TEXT = TERMS_BY_ROLE.family;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -5206,7 +5263,7 @@ async function materializeRecurrencesInner(familyId) {
         order.creditApplied = creditNow;
         order.chargeAmount = round2(listTotal - creditNow);
       }
-      db.orders.push(order);
+      stampServiceContract(order,'cuidador-faxina',null); db.orders.push(order);
       if (order.creditApplied > 0) db.walletEntries.push({ id: nextId('w'), userId: rec.familyId, orderId: order.id, type: 'debit', amount: order.creditApplied, status: 'done', kind: 'family_credit_use', createdAt: Date.now() });
       if (order.chargeAmount <= 0) { order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null }; markOrderPaid(order, 'credito'); }
       else if (pagamentoReal()) {
@@ -5647,7 +5704,7 @@ function markShopOrderPaid(order, via) {
         pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null, rating: null,
         courierDispatchAt: Date.now(), searchRadiusKm: dcfg.acceptRadiusKm, lastRadiusExpandAt: Date.now(), history: [{ status: 'waiting_courier', at: Date.now(), note: 'Pedido da lojinha pago; aguardando ' + (order.deliveryVehicle === 'car' ? 'motorista' : 'motoqueiro') + '.' }],
         createdAt: Date.now(), paidAt: Date.now() };
-      db.deliveryOrders.push(ride);
+      stampServiceContract(ride,'transporte-entrega',null); db.deliveryOrders.push(ride);
       order.deliveryOrderId = ride.id;
       pushDeliveryToCouriers(ride);
     }
@@ -7277,8 +7334,7 @@ async function handleApi(req, res, pathname, body) {
     const u = needAuth(); if (!u) return;
     if (!body || body.termsAccepted !== true) return sendErr(res, 400, 'É obrigatório ler e aceitar os Termos de Uso.');
     if (body.termsVersion !== TERMS_VERSION) return sendErr(res, 409, 'A versão dos termos mudou. Recarregue e aceite a versão atual.', { termsVersion: TERMS_VERSION });
-    u.termsAcceptedAt = Date.now(); u.termsVersion = TERMS_VERSION;
-    u.termsHistory = [...(u.termsHistory || []), { version: TERMS_VERSION, at: u.termsAcceptedAt, role: u.role }];
+    recordTermsAcceptance(u, req, 'aceite-no-app');
     await saveDb();
     return sendJson(res, 200, { ok: true, user: sanitizeUser(u, true) });
   }
@@ -7460,6 +7516,8 @@ async function handleApi(req, res, pathname, body) {
       const referrer = db.users.find(x => x.role === 'family' && !x.deletedAt && ensureUserExtras(x).referralCode === String(referralCode).trim().toUpperCase());
       if (referrer) user.referredBy = referrer.id;
     }
+    recordTermsAcceptance(user, req, googleSignupRec ? 'cadastro-google' : 'cadastro');
+    ensureVerification(user);
     db.users.push(user);
     if (role === 'pharmacy') {
       const addr = await ensureAddressGeo(cleanAddress(pharmacyAddress));
@@ -9967,7 +10025,7 @@ async function handleApi(req, res, pathname, body) {
       payment: null, paymentError: null, pixUnavailable: false,
       stockDecremented: false, history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
       createdAt: Date.now(), paidAt: null };
-    db.shopOrders.push(order);
+    stampServiceContract(order,'loja',null); db.shopOrders.push(order);
     if (credit.chargeAmount <= 0) {
       order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
       markShopOrderPaid(order, 'credito');
@@ -10474,7 +10532,7 @@ async function handleApi(req, res, pathname, body) {
       pickupPhoto: null, deliveryPhoto: null, receiverName: null, settledAt: null,
       history: [{ status: 'awaiting_payment', at: Date.now(), note: 'Pedido criado, aguardando pagamento.' }],
       createdAt: Date.now(), paidAt: null };
-    db.deliveryOrders.push(order);
+    stampServiceContract(order,'transporte-entrega',null); db.deliveryOrders.push(order);
     if (credit.chargeAmount <= 0) {
       order.payment = { provider: 'credito', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
       markDeliveryOrderPaid(order, 'credito');
@@ -11602,7 +11660,7 @@ async function handleApi(req, res, pathname, body) {
       createdAt: Date.now(),
     };
     db.missions = db.missions || [];
-    db.missions.push(mission);
+    stampServiceContract(mission,'missao-empresa',null); db.missions.push(mission);
     if (credit.chargeAmount <= 0) {
       // Crédito no app cobriu tudo: já nasce paga/aberta.
       mission.payment = { provider: 'credito_app', status: 'pending', amount: 0, createdAt: Date.now(), paidAt: null };
@@ -11710,7 +11768,7 @@ async function handleApi(req, res, pathname, body) {
         && m.startTime < mission.endTime && mission.startTime < m.endTime);
       if (conflict) return sendErr(res, 409, 'Você já tem outra missão aceita neste dia e horário (' + conflict.startTime + '–' + conflict.endTime + ').');
       mission.workerId = u.id;
-      mission.status = 'accepted';
+      mission.status = 'accepted'; stampContractAcceptance(mission, u);
       mission.acceptedAt = Date.now();
       mission.history = mission.history || [];
       mission.history.push({ status: 'accepted', at: Date.now(), note: 'Aceita por ' + u.name + ' (' + (u.role === 'worker' ? (MISSION_PROFESSIONS[u.workerProfession] || u.workerProfession || 'trabalhador') : u.role === 'caregiver' ? 'cuidador cadastrado' : u.role === 'driver' ? 'motorista cadastrado' : 'motoqueiro cadastrado') + ').' });
@@ -11895,6 +11953,7 @@ async function handleApi(req, res, pathname, body) {
       const out = sanitizeUserLight(x);
       out.missionsCount = (db.missions || []).filter(m => m.companyId === x.id || m.workerId === x.id).length;
       out.photo = x.photo || null; out.companyPhoto = x.companyPhoto || null; // Gestora ve foto rosto trabalhador / logo-fachada empresa p/ aprovar
+      out.verification = ensureVerification(x); out.termsLast = (x.termsHistory||[]).slice(-1)[0] || null;
       return out;
     };
     const missions = (db.missions || []).map(m => missionView(m, u)).sort((a, b) => b.createdAt - a.createdAt);
@@ -12123,7 +12182,7 @@ async function handleApi(req, res, pathname, body) {
     if (coupon && findUsableCoupon(couponCode) !== coupon) {
       return sendErr(res, 409, 'Este cupom acabou de esgotar ou vencer. Faça o pedido sem ele ou confira o código.');
     }
-    db.orders.push(order);
+    stampServiceContract(order,'cuidador-faxina',null); db.orders.push(order);
     if (coupon) coupon.usedCount = (coupon.usedCount || 0) + 1;
     if (voucher) { voucher.status = 'used'; voucher.usedOrderId = order.id; voucher.usedAt = Date.now(); }
     if (creditApplied > 0) {
@@ -12488,7 +12547,7 @@ async function handleApi(req, res, pathname, body) {
       order.status = 'accepted';
       if (['female','male'].includes(order.caregiverSexPreference) && order.sexPreferenceStatus === 'waiting') order.sexPreferenceStatus = 'accepted';
       order.caregiverId = u.id;
-      order.acceptedAt = Date.now();
+      order.acceptedAt = Date.now(); stampContractAcceptance(order, u);
       if (order.preferredCaregiverId === u.id) order.preferredStatus = 'accepted';
       await saveDb();
       sendPushToUsers([order.familyId], {
@@ -12688,7 +12747,7 @@ async function handleApi(req, res, pathname, body) {
           houseObligation: order.houseObligation || 0,
           ratings: {}, createdAt: now,
         };
-        db.orders.push(substitute);
+        stampServiceContract(substitute,'cuidador-faxina',null); db.orders.push(substitute);
         order.substituteOrderId = substitute.id;
         // Quem saiu recebe só a taxa de saída (20% do valor do plantão);
         // o valor cheio do plantão vai para o próximo cuidador no substituto.
@@ -13391,6 +13450,20 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
     return sendJson(res, 201, sanitizeUser(user, true));
   }
   // Gestora edita / desativa / reativa pessoa ou empresa (Bruno 2026-12-14).
+  const mVerif = pathname.match(/^\/api\/manager\/people\/([^/]+)\/verification$/);
+  if (method === 'PATCH' && mVerif) {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    const target = findUserById(decodeURIComponent(mVerif[1]));
+    if (!target || target.deletedAt) return sendErr(res, 404, 'Cadastro não encontrado.');
+    const status = String((body||{}).status||'');
+    if (!['conferido','recusado','pendente_conferencia_gestora'].includes(status)) return sendErr(res, 400, 'Status de verificação inválido.');
+    const v = ensureVerification(target);
+    const note = String((body||{}).note||'').slice(0,500) || null;
+    v.audit = [...(v.audit||[]), { at:Date.now(), by:mgr.id, byName:mgr.name||'Gestora', from:v.status, to:status, note }].slice(-30);
+    v.status = status; v.reviewedBy = mgr.id; v.reviewedAt = Date.now(); v.note = note; v.updatedAt = Date.now(); v.docs = verificationDocsOf(target);
+    await saveDb();
+    return sendJson(res, 200, { ok:true, verification:v });
+  }
   if ((method === 'PATCH' || method === 'PUT') && pathname.startsWith('/api/manager/people/')) {
     const u = needRole(['manager']); if (!u) return;
     const target = findUserById(pathname.split('/').pop());

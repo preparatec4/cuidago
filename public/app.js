@@ -6314,6 +6314,14 @@ A.mgrMissionPersonToggle = async function(id, action){
   } catch(e){ A.err=e.message; }
   render();
 };
+A.mgrVerify = async function(id,status){
+  const note = prompt(status==='conferido'?'Observação da conferência (opcional):':'Motivo/observação:','') ;
+  if(note===null) return;
+  A.err=''; A.msg='';
+  try{ await api('PATCH','/manager/people/'+id+'/verification',{status,note}); A.msg='✅ Verificação registrada.'; await A.refreshManagerMissions(false); }
+  catch(e){ A.err=e.message; }
+  render();
+};
 function mgrMissionPersonHtml(u){
   const isCompany = u.role==='company';
   const status = u.disabledAt ? '🚫 desativado' : u.approvalStatus==='approved' ? '✅ ativo' : u.approvalStatus==='rejected' ? '🚫 recusado' : '⏳ aguardando aprovação';
@@ -6324,7 +6332,8 @@ function mgrMissionPersonHtml(u){
     <p class="small muted" style="margin:4px 0">${isCompany
       ? esc(({supermercado:'🛒 Supermercado / atacarejo',padaria:'🥖 Padaria',casa_repouso:'🏡 Casa de repouso / ILPI',clinica:'🏥 Clínica / hospital',farmacia:'💊 Farmácia',restaurante:'🍽️ Restaurante / bar / lanchonete',varejo:'🏪 Loja / varejo',shopping:'🛍️ Shopping',hotel:'🏨 Hotel / motel',distribuidora:'📦 Distribuidora / depósito',pet_shop:'🐾 Pet shop',academia:'🏋️ Academia',posto_combustivel:'⛽ Posto de combustível',acougue:'🥩 Açougue',empresa_limpeza:'🧹 Empresa de limpeza',outra:'🏢 Outra empresa'})[u.companyType]||'') + ' · CNPJ ' + esc(u.cnpj||'—') + ' · responsável ' + esc(u.responsible||u.name||'—')
       : esc(workerProfessionsLabel(u)) + (u.city?' · '+esc(u.city):'') + '<br>📍 Quer trabalhar em: ' + esc(workerPlacesLabel(u.workerPlaces))}
-      · ${u.missionsCount||0} missão(ões) · cadastro ${dt(u.createdAt)}<br>📜 Termos: ${u.termsVersion?('aceitos · versão '+esc(u.termsVersion)+(u.termsAcceptedAt?' · '+dt(u.termsAcceptedAt):'')):'sem registro de aceite (cadastro antigo)'}</p>
+      · ${u.missionsCount||0} missão(ões) · cadastro ${dt(u.createdAt)}<br>📜 Termos: ${u.termsVersion?('aceitos · versão '+esc(u.termsVersion)+(u.termsAcceptedAt?' · '+dt(u.termsAcceptedAt):'')):'sem registro de aceite (cadastro antigo)'}<br>🔎 Verificação guardada: <b>${esc((u.verification&&u.verification.status)||'pendente_conferencia_gestora')}</b>${u.verification&&u.verification.docs&&u.verification.docs.length?' · docs: '+esc(u.verification.docs.join(', ')):''}${u.verification&&u.verification.reviewedAt?' · conferido '+dt(u.verification.reviewedAt):''}${u.verification&&u.verification.note?' · obs: '+esc(u.verification.note):''}</p>
+    <div class="row" style="gap:8px;margin:4px 0"><button class="btn btn-green btn-sm" onclick="A.mgrVerify('${u.id}','conferido')">🔎 Marcar documentos conferidos</button><button class="btn btn-ghost btn-sm" onclick="A.mgrVerify('${u.id}','recusado')">Recusar verificação</button></div>
     <div class="row"><div><label>Nome</label><input id="mp-${u.id}-name" value="${esc(u.name||'')}"></div>
     <div><label>Telefone</label><input id="mp-${u.id}-phone" value="${esc(u.phone||'')}"></div></div>
     <label>E-mail</label><input id="mp-${u.id}-email" value="${esc(u.email||'')}">
