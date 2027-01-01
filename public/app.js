@@ -649,12 +649,47 @@ function render(preserveScroll){
   if (A.user.role === 'manager' && A.tab === 'monitoring') initManagerMap();
   finish();
 }
+
+A.acceptNewTerms = async function(){
+  try { const t = await api('GET','/terms?role='+encodeURIComponent(A.user.role||'family'));
+    const d = await api('POST','/auth/accept-terms',{termsAccepted:true,termsVersion:t.version});
+    if(d.user) A.user=d.user; A.msg='✅ Aceite dos termos registrado com data e hora.'; A.err='';
+  } catch(e){ A.err=e.message||'Não consegui registrar o aceite agora.'; }
+  render();
+};
+A.reportIncident = async function(){
+  const description = prompt('Descreva a ocorrência (o que, onde, quando, quem). Em emergência ligue 190/192 antes:');
+  if(!description) return;
+  try { const d = await api('POST','/incidents',{type:'geral',description}); A.msg='✅ '+d.message; A.err=''; }
+  catch(e){ A.err=e.message||'Não consegui registrar.'; }
+  render();
+};
+A.privacyRequest = async function(){
+  const kind = prompt('Pedido LGPD: digite acesso, correcao, exclusao, portabilidade ou revogacao:','acesso');
+  if(!kind) return;
+  try { const d = await api('POST','/privacy/request',{kind:kind.trim().toLowerCase()}); A.msg='✅ '+d.message; A.err=''; }
+  catch(e){ A.err=e.message||'Não consegui registrar.'; }
+  render();
+};
+A.defenseStatement = async function(){
+  const text = prompt('Escreva sua versão/defesa (fica registrada com data e hora):');
+  if(!text) return;
+  try { const d = await api('POST','/account/defense',{text}); A.msg='✅ '+d.message; A.err=''; }
+  catch(e){ A.err=e.message||'Não consegui registrar.'; }
+  render();
+};
 function banner(){
   let h = '';
   if (A.err) h += `<div class="err">${esc(A.err)}</div>`;
   if (A.msg) h += `<div class="ok">${esc(A.msg)}</div>`;
   // Quem ainda não definiu a pergunta de segurança é convidado a definir
   // na Conta, sem travar o uso (Bruno 2026-12-22).
+  if (A.user && A.user.role!=='manager' && A.user.termsNeedsAcceptance) {
+    h += `<div class="cert-banner renewal">📜 <b>Termos atualizados (versão ${esc(A.user.currentTermsVersion||'')}).</b> Leia em <a href="/termos" target="_blank" rel="noopener">Termos</a> e <a href="/privacidade" target="_blank" rel="noopener">Privacidade</a>. Você continua usando normalmente; toque para registrar o aceite da nova versão. <button type="button" class="btn btn-blue btn-sm" onclick="A.acceptNewTerms()">Li e aceito</button></div>`;
+  }
+  if (A.user && A.user.role!=='manager' && A.tab==='account') {
+    h += `<div class="card"><h3>🛡️ Segurança, ocorrência e seus dados</h3><p class="small">Emergência: ligue <b>190/192/193</b> primeiro. Depois registre aqui e guarde o protocolo.</p><button type="button" class="btn btn-red btn-sm" onclick="A.reportIncident()">Registrar ocorrência</button> <button type="button" class="btn btn-blue btn-sm" onclick="A.privacyRequest()">Pedido LGPD (meus dados)</button> <button type="button" class="btn btn-sm" onclick="A.defenseStatement()">Apresentar minha versão/defesa</button></div>`;
+  }
   if (A.user && A.user.role!=='manager' && A.user.hasSecurityQuestion===false && !A.user.mustChangePassword && A.tab!=='account') {
     h += `<div class="cert-banner renewal">🔑 <b>Defina sua pergunta de segurança</b> para refazer a senha sozinho(a) se esquecer, sem depender de ninguém. <button type="button" class="btn btn-blue btn-sm" onclick="A.goTab('account')">Definir agora</button></div>`;
   }

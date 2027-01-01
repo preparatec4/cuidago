@@ -3393,7 +3393,7 @@ function sanitizeUser(u, includeBackgroundCheck = false) {
   rest.photoSuspect = photoSuspect(u);
   rest.mustChangePassword = !!u.mustChangePassword && u.role !== 'manager';
   rest.hasPhoto = !!u.photo;
-  rest.termsNeedsAcceptance = false; // aceite só no cadastro (Bruno 14/12): contas existentes não são bloqueadas
+  rest.termsNeedsAcceptance = u.role!=='manager' && u.termsVersion!==TERMS_VERSION; // reaceite visível, sem bloquear conta antiga (Bruno 14/12)
   rest.currentTermsVersion = TERMS_VERSION;
   return rest;
 }
@@ -4079,9 +4079,9 @@ function durationLabel(order) {
   if (order && order.h24Mode === 'scheduled') return '24h agendado';
   return Number(order && order.duration || 12) + 'h';
 }
-const TERMS_VERSION = '2027-01-01.1';
+const TERMS_VERSION = '2027-01-01.2';
 const TERMS_COMMON = [
-  'TERMOS DE USO DO CUIDAGO — versão 01/01/2027 (atualização 1).',
+  'TERMOS DE USO DO CUIDAGO — versão 01/01/2027 (atualização 2).',
   '1. O que é o CuidaGo: o CuidaGo, serviço da Prepara Téc (CNPJ 64.998.640/0001-15), é uma plataforma de tecnologia de intermediação que conecta cliente/família, cuidador, faxineiro, motorista/motoqueiro, loja/farmácia e locador de camas e utensílios hospitalares, com pedidos, comunicação, registro, rastreio quando autorizado e pagamento pelo provedor conectado (Asaas). A Prepara Téc/CuidaGo é intermediária: não presta diretamente o cuidado nem a faxina, não conduz veículo, não vende o produto da loja parceira, não é dona nem locadora das camas/utensílios anunciados (são do locador cadastrado) e não é empregadora de cuidador, faxineiro, motorista ou motoqueiro. Cuidador, faxineiro, motorista e motoqueiro atuam como profissionais autônomos, por indicação/intermediação da plataforma, sem vínculo empregatício com a Prepara Téc (CNPJ 64.998.640/0001-15): não há subordinação, habitualidade obrigatória nem exclusividade — cada profissional decide se fica online, quais chamados aceita ou recusa e pode trabalhar também por outros meios, respondendo pelos próprios atos, pela sua conduta profissional e pelas suas obrigações fiscais e previdenciárias. Esta cláusula registra a forma de trabalho combinada; se na prática a relação for exercida de outro modo, prevalece o que a lei determinar.',
   '2. Limites honestos: estes termos organizam as responsabilidades entre as partes. Eles não retiram direitos previstos em lei, inclusive do consumidor, e não afastam a responsabilidade da plataforma por falha própria dela (por exemplo, erro de cobrança ou de funcionamento comprovado do app). Em emergência com risco de vida, ligue 192 (SAMU) e, se preciso, 190/193.',
   '3. Transporte é escolha de quem pede: quando cliente/família, cuidador ou faxineiro chama moto ou carro pelo app, é um serviço de transporte escolhido por ele, prestado pelo motorista/motoqueiro autônomo que aceita a corrida. A empresa não conduz o veículo, não controla o trânsito e não garante que nunca haverá acidente, atraso ou imprevisto. Acidente de trânsito é responsabilidade de quem conduzia, de terceiros envolvidos e do seguro aplicável, conforme a lei e a apuração das autoridades. Isso não exclui direitos legais de quem sofreu o dano.',
@@ -4092,7 +4092,13 @@ const TERMS_COMMON = [
   '8. Contrato direto e ocorrência: cada plantão, faxina, corrida, entrega, compra, locação ou missão aceita forma um contrato direto entre contratante (família/cliente/empresa/loja) e o profissional/loja/locador que aceita, registrado no app com partes, serviço, endereço, data/hora, valor e versão destes termos. O CuidaGo é o intermediador tecnológico desse contrato, não a parte que executa o serviço. Quem pratica ato ilícito ou causa dano responde por ele; contratante responde pelo local, pelas informações e pela contratação que faz; profissional responde pela execução e pela própria conduta. Em ocorrência (furto, dano, acidente, violência ou qualquer crime), acione as autoridades (190; 192 em emergência de saúde), preserve provas e registre no app/suporte o quanto antes. A plataforma coopera com autoridades e com as partes na forma da lei, fornecendo os registros do chamado quando houver base legal ou ordem competente.',
   '9. Habitualidade: usar o mesmo profissional de forma contínua, com escala fixa, horário imposto e subordinação — dentro ou fora do app — pode caracterizar vínculo de emprego de quem contrata assim, conforme a lei. Quem quer relação contínua deve formalizar a contratação como a lei manda; o app é para chamados avulsos intermediados, sem exclusividade.',
   '10. Suspensão e bloqueio: a Gestora pode suspender ou bloquear conta com dado/documento falso, ocorrência grave, descumprimento destes termos ou risco a terceiros, registrando motivo, data e hora. Suspensão não apaga histórico financeiro nem registros de chamados já feitos. A pessoa pode apresentar sua versão pelo suporte; a reativação depende de conferência.',
-  '11. Dados pessoais e documentos (LGPD): documentos de identidade, selfie ao vivo, certificado, CNH, atestado e foto da empresa são coletados para cadastro, verificação e segurança, ficam guardados com acesso restrito à Gestora e ao próprio titular, não são expostos publicamente e são mantidos enquanto a conta existir e pelo prazo necessário para cumprir obrigações legais e defender direitos. O aceite destes termos fica registrado com versão, data/hora, IP e aparelho/navegador, para prova da contratação. Você pode pedir acesso, correção ou exclusão dos seus dados pelo suporte, respeitados os prazos legais de guarda.',
+  '11. Dados pessoais e documentos (LGPD): documentos de identidade, selfie ao vivo, certificado, CNH, atestado e foto da empresa são coletados para cadastro, verificação e segurança, ficam guardados com acesso restrito à Gestora e ao próprio titular, não são expostos publicamente e são mantidos enquanto a conta existir e pelo prazo necessário para cumprir obrigações legais e defender direitos. O aceite destes termos fica registrado com versão, data/hora, IP e aparelho/navegador, para prova da contratação. Você pode pedir acesso, correção ou exclusão dos seus dados pelo suporte, respeitados os prazos legais de guarda.',,
+  '12. Maioridade e antecedentes: o CuidaGo é só para maiores de 18 anos; ao aceitar, você declara ser maior de idade e capaz. Para funções de confiança com acesso a residência, idoso, criança, valores ou passageiro (cuidador, faxina, motorista/motoqueiro e missões equivalentes), você autoriza a conferência de identidade e do atestado/certificado de bons antecedentes que você enviar, com a finalidade exclusiva de verificação de cadastro e segurança, acesso restrito à Gestora e guarda conforme a Política de Privacidade. Documento falso, de outra pessoa ou vencido autoriza suspensão e exclusão.',
+  '13. Validade e revalidação: CNH, atestado, certificado e demais documentos devem estar válidos durante todo o uso. A plataforma pode pedir reenvio/revalidação periódica (em regra a cada 12 meses, ou antes se o documento vencer) e suspender novos chamados de quem não regularizar no prazo avisado no app, sem apagar histórico financeiro.',
+  '14. Ocorrência, SOS e provas: em emergência ligue 190/192/193 primeiro. Depois registre a ocorrência no app (botão de ocorrência/SOS), que gera protocolo com data e hora. Guarde fotos, mensagens e comprovantes e não apague registros do chamado. O registro no app não substitui boletim de ocorrência nem atendimento médico.',
+  '15. Suspensão e defesa: em risco grave, fraude ou documento irregular, a suspensão pode ser preventiva e imediata. Nos demais casos e sempre que possível, a pessoa é avisada do motivo e pode apresentar sua versão/defesa pelo app ou suporte em até 5 dias corridos; a decisão e a defesa ficam registradas. Suspensão não é condenação pública.',
+  '16. Habitualidade reforçada: mais de 2 dias por semana com o mesmo profissional na mesma residência, ou missão repetida como quadro fixo na mesma empresa, acende alerta de habitualidade no app. Quem contrata assim deve buscar orientação e formalizar como a lei manda (inclusive LC 150/2015 no trabalho doméstico); o alerta não cria nem afasta vínculo por si só.',
+  '17. Comprovante e retenção: cada serviço gera comprovante/registro no app com partes, serviço, data, endereço, valor e versão dos termos. Registros de aceite, serviço, pagamento e ocorrência são guardados pelo prazo necessário a obrigações legais e defesa de direitos; pedidos LGPD de acesso, correção ou exclusão podem ser feitos no app/suporte, respeitada a guarda legal obrigatória.'
 ].join('\n');
 const TERMS_BY_ROLE = {
   family: TERMS_COMMON + '\n' + [
@@ -4198,7 +4204,8 @@ function verificationDocsOf(u){
 function ensureVerification(u){
   if(!u.verification||typeof u.verification!=='object'){
     u.verification={ status:'pendente_conferencia_gestora', docs:verificationDocsOf(u),
-      updatedAt:u.createdAt||Date.now(), reviewedBy:null, reviewedAt:null, note:null, audit:[] };
+      updatedAt:u.createdAt||Date.now(), reviewedBy:null, reviewedAt:null, note:null, audit:[],
+      deadlineAt:(u.createdAt||Date.now())+30*86400000, revalidateAt:null };
   } else { u.verification.docs=verificationDocsOf(u); }
   return u.verification;
 }
@@ -7327,6 +7334,96 @@ async function handleApi(req, res, pathname, body) {
     if (!/^[A-Za-z0-9_-]{16,80}$/.test(token)) return sendErr(res, 400, 'Código do alerta inválido.');
     const r = (db.alertaRespostas && db.alertaRespostas[token]) || null;
     return sendJson(res, 200, r ? { respondido: true, interesse: !!r.interesse, tipo: r.tipo || '', at: r.at } : { respondido: false });
+  }
+
+
+  // Proteção máxima sem custo (Bruno 2027-01-01): ocorrência c/ protocolo,
+  // pedido LGPD, defesa de suspensão, habitualidade Gestora, comprovante.
+  if (method === 'POST' && pathname === '/api/incidents') {
+    const u = needAuth(); if (!u) return;
+    if (authRateLimited(req, 'incidents', 20, 15 * 60000, true)) return sendErr(res, 429, 'Muitas ocorrências seguidas. Aguarde e, em emergência, ligue 190/192.');
+    const type = String((body||{}).type||'outra').slice(0,60);
+    const description = String((body||{}).description||'').trim().slice(0,3000);
+    if (description.length < 10) return sendErr(res, 400, 'Descreva a ocorrência com pelo menos 10 caracteres. Em emergência, ligue 190/192 primeiro.');
+    if (!Array.isArray(db.incidents)) db.incidents = [];
+    const protocol = 'OC-' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-' + String(db.incidents.length+1).padStart(4,'0');
+    const inc = { id: nextId('inc'), protocol, userId:u.id, userName:u.name||null, role:u.role, type, description,
+      orderId:String((body||{}).orderId||'').slice(0,80)||null, status:'aberta', createdAt:Date.now(), ip:clientIp(req),
+      defense:null, managerNote:null, resolvedAt:null };
+    db.incidents.push(inc); await saveDb();
+    return sendJson(res, 201, { ok:true, protocol, message:'Ocorrência registrada. Guarde o protocolo '+protocol+'. Em crime/emergência, acione 190/192 e preserve provas.' });
+  }
+  if (method === 'GET' && pathname === '/api/manager/incidents') {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    return sendJson(res, 200, { incidents:(db.incidents||[]).slice(-200).reverse(), privacyRequests:(db.privacyRequests||[]).slice(-200).reverse() });
+  }
+  if (method === 'PATCH' && pathname.startsWith('/api/manager/incidents/')) {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    const inc = (db.incidents||[]).find(x=>x.id===pathname.split('/').pop());
+    if (!inc) return sendErr(res, 404, 'Ocorrência não encontrada.');
+    const st = String((body||{}).status||'');
+    if (!['aberta','em_analise','resolvida','arquivada'].includes(st)) return sendErr(res, 400, 'Status inválido.');
+    inc.status=st; inc.managerNote=String((body||{}).note||'').slice(0,1000)||inc.managerNote;
+    inc.resolvedAt = st==='resolvida'||st==='arquivada' ? Date.now() : null;
+    inc.audit=[...(inc.audit||[]),{at:Date.now(),by:mgr.id,to:st}].slice(-30);
+    await saveDb(); return sendJson(res, 200, { ok:true, incident:inc });
+  }
+  if (method === 'POST' && pathname === '/api/privacy/request') {
+    const u = needAuth(); if (!u) return;
+    if (authRateLimited(req, 'privacy', 10, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde alguns minutos.');
+    const kind = String((body||{}).kind||'acesso');
+    if (!['acesso','correcao','exclusao','portabilidade','revogacao'].includes(kind)) return sendErr(res, 400, 'Tipo de pedido inválido.');
+    if (!Array.isArray(db.privacyRequests)) db.privacyRequests = [];
+    const protocol = 'LGPD-' + String(db.privacyRequests.length+1).padStart(4,'0');
+    db.privacyRequests.push({ id:nextId('lgpd'), protocol, userId:u.id, userName:u.name||null, kind,
+      detail:String((body||{}).detail||'').slice(0,2000), status:'aberta', createdAt:Date.now() });
+    await saveDb();
+    return sendJson(res, 201, { ok:true, protocol, message:'Pedido registrado ('+protocol+'). Dados com guarda legal obrigatória podem ser mantidos pelo prazo da lei, com explicação.' });
+  }
+  if (method === 'POST' && pathname === '/api/account/defense') {
+    const u = needAuth(); if (!u) return;
+    const text = String((body||{}).text||'').trim().slice(0,3000);
+    if (text.length < 10) return sendErr(res, 400, 'Escreva sua versão com pelo menos 10 caracteres.');
+    u.defenseStatements = [...(u.defenseStatements||[]), { at:Date.now(), text }].slice(-10);
+    await saveDb(); return sendJson(res, 200, { ok:true, message:'Sua versão foi registrada e fica guardada para análise da Gestora.' });
+  }
+  if (method === 'GET' && pathname === '/api/manager/habitualidade') {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    const since = Date.now()-28*86400000; const pairs = {};
+    for (const o of (db.orders||[])) {
+      const pro = o.caregiverId||o.workerId; const fam = o.familyId||o.customerId;
+      const at = o.createdAt||o.scheduledAt||0;
+      if (!pro||!fam||at<since||['cancelled','canceled'].includes(o.status)) continue;
+      const k=fam+'|'+pro; pairs[k]=pairs[k]||{familyId:fam,professionalId:pro,days:new Set(),count:0};
+      pairs[k].days.add(new Date(at-3*3600000).toISOString().slice(0,10)); pairs[k].count++;
+    }
+    const alerts = Object.values(pairs).map(x=>({familyId:x.familyId,professionalId:x.professionalId,count:x.count,days:x.days.size,perWeek:+(x.days.size/4).toFixed(1)}))
+      .filter(x=>x.perWeek>2).sort((a,b)=>b.perWeek-a.perWeek);
+    const pendingVerification = (db.users||[]).filter(x=>x.role!=='manager'&&!x.deletedAt&&ensureVerification(x).status!=='conferido')
+      .map(x=>({id:x.id,name:x.name,role:x.role,status:x.verification.status,deadlineAt:x.verification.deadlineAt||null,overdue:!!(x.verification.deadlineAt&&x.verification.deadlineAt<Date.now()&&x.verification.status==='pendente_conferencia_gestora')}));
+    return sendJson(res, 200, { alerts, pendingVerification, note:'Alerta >2 dias/semana mesma família (28 dias). Não bloqueia sozinho; orientar formalização.' });
+  }
+  if (method === 'GET' && /^\/api\/orders\/[^/]+\/receipt$/.test(pathname)) {
+    const u = needAuth(); if (!u) return;
+    const oid = decodeURIComponent(pathname.split('/')[3]);
+    const all=[...(db.orders||[]),...(db.missions||[]),...(db.deliveryOrders||[]),...(db.shopOrders||[]),...(db.rentalOrders||[])];
+    const o = all.find(x=>x.id===oid);
+    if (!o) return sendErr(res, 404, 'Serviço não encontrado.');
+    const parties=[o.familyId,o.customerId,o.companyId,o.caregiverId,o.workerId,o.driverId,o.courierId,o.pharmacyId,o.storeId].filter(Boolean);
+    if (u.role!=='manager' && !parties.includes(u.id)) return sendErr(res, 403, 'Comprovante só para as partes do serviço.');
+    const c=o.contractSnapshot||{};
+    const escH=v=>String(v??'—').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+    const html='<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Comprovante CuidaGo '+escH(o.id)+'</title>'
+      +'<body style="font-family:system-ui;max-width:720px;margin:32px auto;padding:0 20px;color:#16233a">'
+      +'<h1>Comprovante de serviço — CuidaGo</h1><p>Prepara Téc · CNPJ 64.998.640/0001-15 · plataforma intermediadora</p>'
+      +'<p><b>Serviço:</b> '+escH(c.service||o.service||o.type)+'<br><b>Contratante:</b> '+escH(c.contractorName||o.familyName||o.companyName)
+      +'<br><b>Profissional/loja:</b> '+escH(c.professionalName||o.caregiverName||o.workerName)
+      +'<br><b>Data:</b> '+escH(c.scheduledAt?new Date(c.scheduledAt).toLocaleString('pt-BR'):(o.date||o.createdAt))
+      +'<br><b>Endereço:</b> '+escH(c.address||o.address)+'<br><b>Valor total:</b> R$ '+Number(c.total??o.total??o.price??0).toFixed(2).replace('.',',')
+      +'<br><b>Status:</b> '+escH(o.status)+'<br><b>Termos:</b> versão '+escH(c.termsVersion||TERMS_VERSION)
+      +'<br><b>Código:</b> '+escH(o.id)+'</p><p>Contrato direto entre contratante e profissional, intermediado pelo CuidaGo. Guarde este comprovante. Para imprimir/salvar em PDF, use Imprimir do navegador.</p>'
+      +'<script>/* sem auto-print */</'+'script></body></html>';
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}); res.end(html); return;
   }
 
   // Aceite dos termos SOMENTE no cadastro (Bruno 14/12): sem bloqueio de novo aceite p/ contas existentes.
@@ -13460,7 +13557,7 @@ async function sendPasswordVoiceAutomatic(target, provisional) {
     const v = ensureVerification(target);
     const note = String((body||{}).note||'').slice(0,500) || null;
     v.audit = [...(v.audit||[]), { at:Date.now(), by:mgr.id, byName:mgr.name||'Gestora', from:v.status, to:status, note }].slice(-30);
-    v.status = status; v.reviewedBy = mgr.id; v.reviewedAt = Date.now(); v.note = note; v.updatedAt = Date.now(); v.docs = verificationDocsOf(target);
+    v.status = status; v.reviewedBy = mgr.id; v.reviewedAt = Date.now(); v.note = note; v.updatedAt = Date.now(); v.docs = verificationDocsOf(target); v.revalidateAt = status==='conferido' ? Date.now()+365*86400000 : null; if(status==='pendente_conferencia_gestora') v.deadlineAt = Date.now()+30*86400000;
     await saveDb();
     return sendJson(res, 200, { ok:true, verification:v });
   }
@@ -13696,6 +13793,9 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  if (String(req.url||'').startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   if (String(req.headers['x-forwarded-proto'] || '').includes('https')) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
