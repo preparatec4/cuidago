@@ -7,73 +7,82 @@
 <meta property="og:title" content="Ebooks e guias gratuitos — Prepara Téc / CuidaGo">
 <meta property="og:description" content="Escolha um guia e baixe grátis, sem cadastro.">
 <meta property="og:type" content="website"><meta property="og:url" content="https://cuidagoapp.com.br/materiais">
-<meta property="og:image" content="https://cuidagoapp.com.br/guia-familia-hero.jpg">
+<meta property="og:image" content="https://cuidagoapp.com.br/ebooks-hero.jpg">
 <meta name="theme-color" content="#0a2a5e">
 <style>
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-:root{--navy:#0a2a5e;--blue:#1450b4;--red:#d92b3a;--ink:#16233c;--muted:#5b6b84;--line:#e3e9f2;--bg:#f7f9fc}
-body{margin:0;overflow-x:hidden;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
+:root{--navy:#0a2a5e;--blue:#1450b4;--red:#d92b3a;--ink:#16233c;--muted:#5b6b84;--line:#e3e9f2;--bg:#eaf1fd}
+body{margin:0;overflow-x:hidden;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:linear-gradient(180deg,#dbe9ff 0,#eef4ff 340px,#f7f9fc 720px);-webkit-font-smoothing:antialiased}
 .wrap{width:100%;max-width:720px;margin:0 auto;padding:0 20px 56px}
 header{display:flex;align-items:center;justify-content:space-between;padding:20px 0 18px}
-.brand{font-weight:800;font-size:17px;color:var(--navy);letter-spacing:-.02em}
-.brand small{display:block;font-weight:500;font-size:12.5px;color:var(--muted);margin-top:2px;letter-spacing:0}
-.free-pill{background:var(--red);color:#fff;font-weight:700;font-size:12.5px;padding:7px 13px;border-radius:999px;white-space:nowrap}
-.hero{background:#fff;border:1px solid var(--line);border-radius:24px;overflow:hidden}
-.hero img{width:100%;display:block;aspect-ratio:16/8.2;object-fit:cover;object-position:center 32%}
+.brand{font-weight:900;font-size:21px;color:var(--navy);letter-spacing:-.02em}
+.brand small{display:block;font-weight:650;font-size:14px;color:var(--muted);margin-top:2px;letter-spacing:0}
+.free-pill{background:linear-gradient(135deg,#ff2e42,#c8102e);color:#fff;font-weight:900;font-size:15px;padding:10px 17px;box-shadow:0 10px 24px rgba(217,43,58,.35);border-radius:999px;white-space:nowrap}
+.hero{background:#fff;border:2px solid #c9dcff;border-radius:28px;overflow:hidden;box-shadow:0 24px 50px rgba(10,42,94,.18)}
+.hero img{width:100%;display:block;aspect-ratio:16/10;object-fit:cover}
 .hero-text{padding:26px 26px 28px}
-.eyebrow{font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--red)}
-h1{font-size:34px;line-height:1.12;letter-spacing:-.03em;color:var(--navy);margin:10px 0 10px;font-weight:800}
-.lead{margin:0;font-size:16.5px;line-height:1.55;color:var(--muted);max-width:34em}
-.trust{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:20px;padding-top:18px;border-top:1px solid var(--line);font-size:13.5px;font-weight:600;color:var(--navy)}
+.eyebrow{display:inline-block;background:#ffe3e7;color:#c8102e;font-size:14px;font-weight:900;letter-spacing:.1em;text-transform:uppercase;padding:8px 13px;border-radius:999px}
+h1{font-size:44px;line-height:1.08;letter-spacing:-.03em;color:var(--navy);margin:14px 0 12px;font-weight:900}h1 .hl{color:var(--red)}
+.lead{margin:0;font-size:19px;line-height:1.55;color:#334763;max-width:34em;font-weight:550}.lead b{color:var(--navy)}
+.trust{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:20px;padding-top:18px;border-top:1px solid var(--line);font-size:15.5px;font-weight:750;color:var(--navy)}
 .trust span{display:inline-flex;align-items:center;gap:7px}
 .trust i{width:18px;height:18px;border-radius:50%;background:#e8f6ee;color:#137333;font-style:normal;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex:none}
-.donate{display:flex;gap:16px;align-items:center;background:linear-gradient(135deg,#8f1d29,#c22433 60%,#d92b3a);color:#fff;border-radius:24px;padding:26px 26px;margin-top:16px;box-shadow:0 18px 36px rgba(217,43,58,.25)}
+.donate{position:relative;display:flex;gap:18px;align-items:center;background:linear-gradient(135deg,#7a0f1d,#c8102e 55%,#ff2e42);color:#fff;border:3px solid #ffb3ba;border-radius:28px;padding:30px 28px;margin-top:18px;box-shadow:0 24px 48px rgba(200,16,46,.4);overflow:hidden}
+.donate:before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 8% 18%,rgba(255,255,255,.35),transparent 34%);pointer-events:none}
+.siren{position:relative;width:74px;height:74px;flex:none;display:flex;align-items:center;justify-content:center}
+.siren .ring{position:absolute;inset:0;border-radius:50%;border:3px solid rgba(255,255,255,.85);animation:siren-pulse 1.15s ease-out infinite}
+.siren .ring.r2{animation-delay:.38s}.siren .ring.r3{animation-delay:.76s}
+.siren .lamp{position:relative;width:46px;height:46px;border-radius:50% 50% 14px 14px;background:radial-gradient(circle at 35% 28%,#fff 0 12%,#ffd7db 20%,#ff4658 55%,#c8102e);box-shadow:0 0 34px 12px rgba(255,70,88,.95),inset 0 -8px 14px rgba(122,15,29,.55);animation:siren-flash 1.15s ease-in-out infinite}
+.siren .base{position:absolute;bottom:4px;width:52px;height:10px;border-radius:6px;background:#fff}
+@keyframes siren-pulse{0%{transform:scale(.45);opacity:.95}100%{transform:scale(1.25);opacity:0}}
+@keyframes siren-flash{0%,100%{filter:brightness(1.25)}50%{filter:brightness(.82)}}
+@media(prefers-reduced-motion:reduce){.siren .ring,.siren .lamp{animation:none}}
 .donate .heart{width:52px;height:52px;border-radius:16px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;flex:none}
-.donate h2{margin:0 0 5px;font-size:20px;font-weight:750;letter-spacing:-.01em}
-.donate p{margin:0;font-size:14.5px;line-height:1.55;color:#ffe3e6}.donate p b{color:#fff}
-.donate a{margin-left:auto;flex:none;background:#fff;color:#a51f2c;box-shadow:0 10px 22px rgba(0,0,0,.18);text-decoration:none;font-weight:750;font-size:14.5px;padding:12px 18px;border-radius:12px}
+.donate h2{margin:0 0 7px;font-size:27px;line-height:1.18;font-weight:900;letter-spacing:-.01em}
+.donate p{margin:0;font-size:17.5px;line-height:1.55;color:#ffe9eb;font-weight:550}.donate p b{color:#fff}
+.donate a{position:relative;margin-left:auto;flex:none;background:#fff;color:#c8102e;box-shadow:0 12px 26px rgba(0,0,0,.25);text-decoration:none;font-weight:900;font-size:17px;padding:15px 20px;border-radius:14px}
 .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:36px 0 4px}
-.section-head h2{margin:0;font-size:22px;letter-spacing:-.02em;color:var(--navy)}
-.section-head span{font-size:13.5px;color:var(--muted);white-space:nowrap}
+.section-head h2{margin:0;font-size:29px;font-weight:900;letter-spacing:-.02em;color:var(--navy)}
+.section-head span{font-size:16px;font-weight:700;color:var(--muted);white-space:nowrap}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
 .card{background:#fff;border:1px solid var(--line);border-radius:20px;overflow:hidden;display:flex;flex-direction:column}
 .cover{position:relative;display:block;background:#eef2f8}
 .cover img{width:100%;display:block;aspect-ratio:3/4.25;object-fit:cover}
 .cover .noimg{aspect-ratio:3/4.25;display:flex;align-items:center;justify-content:center;color:var(--blue);font-size:15px;font-weight:700;padding:20px;text-align:center}
-.badge{position:absolute;top:12px;left:12px;background:var(--red);color:#fff;font-size:11.5px;font-weight:800;letter-spacing:.08em;padding:6px 10px;border-radius:8px}
+.badge{position:absolute;top:12px;left:12px;background:linear-gradient(135deg,#ff2e42,#c8102e);color:#fff;font-size:14px;font-weight:900;letter-spacing:.06em;padding:8px 12px;border-radius:10px;box-shadow:0 8px 18px rgba(200,16,46,.45)}
 .card-body{padding:16px 16px 18px;display:flex;flex-direction:column;flex:1}
-.card h3{margin:0 0 7px;font-size:16px;line-height:1.32;letter-spacing:-.01em;color:var(--navy)}
+.card h3{margin:0 0 8px;font-size:19px;font-weight:850;line-height:1.32;letter-spacing:-.01em;color:var(--navy)}
 .card h3 a{color:inherit;text-decoration:none}
-.card p{margin:0;font-size:13.5px;line-height:1.5;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.card p{margin:0;font-size:15.5px;line-height:1.52;color:#46597a;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .card-actions{margin-top:auto;padding-top:16px}
-.btn{display:block;text-align:center;text-decoration:none;font-weight:750;font-size:14.5px;padding:13px 12px;border-radius:12px;background:var(--navy);color:#fff}
-.donate-link{display:block;text-align:center;margin-top:10px;font-size:13.5px;font-weight:750;color:#a51f2c;background:#fdf3f4;border:1px solid #f6d7db;text-decoration:none;padding:11px;border-radius:12px}
+.btn{display:block;text-align:center;text-decoration:none;font-weight:900;font-size:16.5px;padding:15px 12px;border-radius:14px;background:linear-gradient(135deg,#1450b4,#0a2a5e);color:#fff;box-shadow:0 10px 22px rgba(20,80,180,.3)}
+.donate-link{display:block;text-align:center;margin-top:10px;font-size:15.5px;font-weight:900;color:#c8102e;background:#ffe9ec;border:2px solid #ffb3ba;text-decoration:none;padding:13px;border-radius:14px}
 .vazio{background:#fff;border:1px solid var(--line);border-radius:20px;padding:32px 24px;text-align:center;color:var(--muted);margin-top:18px;grid-column:1/-1}
 .foot{margin-top:40px;padding-top:22px;border-top:1px solid var(--line);font-size:13px;line-height:1.65;color:var(--muted)}
 .foot a{color:var(--blue);font-weight:650;text-decoration:none}
-@media(max-width:430px){.wrap{padding:0 16px 48px}h1{font-size:29px}.hero-text{padding:22px 20px 24px}.grid{gap:14px}.card-body{padding:14px 14px 16px}.card h3{font-size:15px}.donate{padding:22px 20px;flex-wrap:wrap}.donate>div:nth-child(2){flex:1;min-width:190px}.donate a{margin-left:68px;padding:12px 18px}}
+@media(max-width:430px){.wrap{padding:0 16px 48px}h1{font-size:36px}.lead{font-size:18px}.donate h2{font-size:24px}.donate p{font-size:16.5px}.hero-text{padding:22px 20px 24px}.grid{gap:14px}.card-body{padding:14px 14px 16px}.card h3{font-size:17.5px}.donate{padding:22px 20px;flex-wrap:wrap}.donate>div:nth-child(2){flex:1;min-width:190px}.donate a{margin-left:92px;padding:14px 18px}}
 @media(max-width:360px){.grid{grid-template-columns:1fr}.cover img,.cover .noimg{aspect-ratio:16/10}}
 </style></head><body><div class="wrap">
-<header><div class="brand">Prepara Téc · CuidaGo<small>Biblioteca de guias práticos</small></div><span class="free-pill">Tudo grátis</span></header>
+<header><div class="brand">Prepara Téc · CuidaGo<small>Biblioteca de ebooks gratuitos</small></div><span class="free-pill">📚 EBOOKS GRÁTIS!</span></header>
 
 <section class="hero">
-<img src="/guia-familia-hero.jpg" alt="Idosa com a filha e a cuidadora em casa">
+<img src="/ebooks-hero.jpg" alt="Capas dos ebooks gratuitos Prepara Téc e CuidaGo">
 <div class="hero-text">
-<div class="eyebrow">Ebooks gratuitos</div>
-<h1>Guias práticos para cuidar melhor</h1>
-<p class="lead">Quando alguém que a gente ama envelhece, surgem dúvidas todos os dias — e nem sempre há quem responda. Estes guias foram feitos para estar ao lado da sua família nesses momentos. Baixe grátis, sem cadastro.</p>
-<div class="trust"><span><i>✓</i> PDF completo</span><span><i>✓</i> Sem cadastro</span><span><i>✓</i> Download imediato</span></div>
+<div class="eyebrow">📚 9 ebooks completos e gratuitos</div>
+<h1>Ebooks que cuidam de <span class="hl">quem você ama</span></h1>
+<p class="lead">Quando alguém que a gente ama envelhece, surgem dúvidas todos os dias — e nem sempre há quem responda. <b>Estes ebooks completos</b> foram feitos para estar ao lado da sua família nesses momentos. Escolha o seu e <b>baixe grátis, sem cadastro</b>.</p>
+<div class="trust"><span><i>✓</i> Ebook em PDF completo</span><span><i>✓</i> Sem cadastro</span><span><i>✓</i> Download imediato</span></div>
 </div>
 </section>
 
 <section class="donate" aria-label="Doação opcional">
-<div class="heart"><svg width="22" height="22" viewBox="0 0 24 24" fill="#ff8a94" aria-hidden="true"><path d="M12 21s-7.5-4.9-10-9.3C.4 8.6 2.3 5 5.7 5c2 0 3.4 1.1 4.3 2.4h4C15 6.1 16.3 5 18.3 5c3.4 0 5.3 3.6 3.7 6.7C19.5 16.1 12 21 12 21z" transform="scale(.92) translate(1,0)"/></svg></div>
-<div><h2>Sua doação mantém estes guias gratuitos para todos</h2><p>Cada contribuição <b>financia a criação de novos ebooks</b> e leva esse conhecimento a famílias que cuidam de quem amam e não teriam como pagar. Quem pode, ajuda. Quem não pode, baixa do mesmo jeito.</p></div>
+<div class="siren" aria-hidden="true"><span class="ring"></span><span class="ring r2"></span><span class="ring r3"></span><span class="lamp"></span><span class="base"></span></div>
+<div><h2>🚨 Sua doação mantém estes ebooks gratuitos para todos</h2><p>Cada contribuição <b>financia a criação de novos ebooks</b> e leva esse conhecimento a famílias que cuidam de quem amam e não teriam como pagar. Quem pode, ajuda. Quem não pode, baixa do mesmo jeito.</p></div>
 <a href="#materiais">❤ Doar agora</a>
 </section>
 
-<div class="section-head" id="materiais"><h2>Todos os guias</h2><span id="count"></span></div>
-<div class="grid" id="lista"><div class="vazio">Carregando guias…</div></div>
+<div class="section-head" id="materiais"><h2>📚 Escolha seu ebook grátis</h2><span id="count"></span></div>
+<div class="grid" id="lista"><div class="vazio">Carregando ebooks…</div></div>
 
 <footer class="foot">
 Contribuições voluntárias recebidas por <b>Prepara Téc / CuidaGo — CNPJ 64.998.640/0001-15</b> (MEI Aline Fernandes Ferreira), Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG.<br>
@@ -86,14 +95,14 @@ fetch('/api/materiais').then(function(r){return r.json();}).then(function(d){
   var lista=document.getElementById('lista');
   var mats=(d.materiais||[]);
   mats.sort(function(a,b){return (a.id==='guia-familia'?-1:0)-(b.id==='guia-familia'?-1:0);});
-  if(!mats.length){lista.innerHTML='<div class="vazio">Nenhum guia ativo no momento. Volte em breve.</div>';return;}
-  document.getElementById('count').textContent=mats.length+(mats.length===1?' guia':' guias');
+  if(!mats.length){lista.innerHTML='<div class="vazio">Nenhum ebook ativo no momento. Volte em breve.</div>';return;}
+  document.getElementById('count').textContent=mats.length+(mats.length===1?' ebook':' ebooks');
   lista.innerHTML=mats.map(function(m){
     var href=m.id==='guia-familia'?'/guia-familia':'/material?id='+encodeURIComponent(m.id);
     var img=m.coverUrl?'<img src="'+esc(m.coverUrl)+'" alt="Capa: '+esc(m.title)+'" loading="lazy">':'<span class="noimg">'+esc(m.title)+'</span>';
     return '<article class="card"><a class="cover" href="'+href+'">'+img+'<span class="badge">GRÁTIS</span></a>'
       +'<div class="card-body"><h3><a href="'+href+'">'+esc(m.title)+'</a></h3><p>'+esc(m.description)+'</p>'
-      +'<div class="card-actions"><a class="btn" href="'+href+'">Baixar grátis</a>'
+      +'<div class="card-actions"><a class="btn" href="'+href+'">⬇ Baixar ebook grátis</a>'
       +'<a class="donate-link" href="'+href+'#doacao">❤ Doar e manter grátis</a></div></div></article>';
   }).join('');
 }).catch(function(){document.getElementById('lista').innerHTML='<div class="vazio">Não consegui carregar agora. Atualize a página.</div>';});
