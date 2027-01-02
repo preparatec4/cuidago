@@ -7194,6 +7194,24 @@ function ensureMateriais() {
       createdAt: Date.now(), updatedAt: Date.now(),
     });
   }
+
+  const SEED_EBOOKS = [
+    ['alzheimer-em-casa','Alzheimer em Casa — guia completo da família','41 páginas: rotina, segurança, banho, comida, sono, crises e comunicação — passo a passo, exemplos, erros comuns e checklists. Grátis.','alzheimer-em-casa.pdf','/ebook-alzheimer-capa.jpg'],
+    ['idoso-acamado','Idoso Acamado em Casa — guia completo','41 páginas: banho no leito, fralda, mudança de posição, feridas, alimentação e mobilidade — passo a passo e checklists. Grátis.','idoso-acamado.pdf','/ebook-acamado-capa.jpg'],
+    ['conseguir-plantao-cuidador','Como Conseguir Plantão de Cuidador','46 páginas: currículo, onde procurar, preço, entrevista, ética e primeiros plantões — passo a passo e checklists. Grátis.','conseguir-plantao-cuidador.pdf','/ebook-plantao-capa.jpg'],
+    ['auxiliar-necropsia-estudos','Auxiliar de Necropsia — guia de estudos','35 páginas: anatomia, biossegurança, ética e rotina da perícia — passo a passo, exemplos e checklists. Grátis.','auxiliar-necropsia-estudos.pdf','/ebook-necropsia-capa.jpg'],
+    ['tanatopraxia-basica','Tanatopraxia Básica — guia completo','35 páginas: preparo com respeito, biossegurança, família, vestimenta e conservação em princípios — passo a passo. Grátis.','tanatopraxia-basica.pdf','/ebook-tanatopraxia-capa.jpg'],
+    ['primeiros-socorros-casa','Primeiros Socorros em Casa','45 páginas: engasgo, queda, AVC, desmaio, queimadura e quando ligar 192 — passo a passo e checklists. Grátis.','primeiros-socorros-casa.pdf','/ebook-socorros-capa.jpg'],
+    ['cuidador-hospital','Cuidador de Hospital e Acompanhante','46 páginas: rotina hospitalar, direitos, higiene, comunicação com equipe e família — passo a passo. Grátis.','cuidador-hospital.pdf','/ebook-hospital-capa.jpg'],
+    ['mei-cuidador','Como Abrir MEI e Cobrar como Cuidador','45 páginas: abrir MEI, DAS, nota, preço de plantão, Pix e contrato simples — passo a passo e checklists. Grátis.','mei-cuidador.pdf','/ebook-mei-capa.jpg'],
+  ];
+  for (const [id,title,description,fileName,coverUrl] of SEED_EBOOKS) {
+    if (!db.materiais.some(m => m.id === id)) {
+      db.materiais.push({ id, title, description, fileName, fileUrl: '/' + fileName, coverUrl,
+        active: true, downloads: 0, valores: [9.9, 19.9, 29.9, 49.9],
+        createdAt: Date.now(), updatedAt: Date.now() });
+    }
+  }
   const guia = db.materiais.find(m => m.id === 'guia-familia');
   if (guia && /^Queda, remédio/.test(guia.description || '')) {
     guia.description = 'Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.';
