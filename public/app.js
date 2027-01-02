@@ -68,7 +68,7 @@ const A = {
   alertedMedicationIds: new Set(),
   installFromQr:false, installHelpOpen:false, installDismissed:false, installDone:false,
   registrationSelfie:null, accountSelfie:null, liveSelfieStreams:{}, liveSelfieSessions:{},
-  visitTotal: null, // contador real de visitas (Bruno 2026-12-22)
+  visitTotal: null, visitToday: null, // contador real de visitas (Bruno 2026-12-22)
 };
 
 /* ---------- helpers ---------- */
@@ -874,15 +874,22 @@ const cleaningPrices = () => (A.settings && A.settings.cleaning) || {small:200,m
    numero so aparece ao chegar a 500 visitas reais (metrica combinada
    com Bruno); ate la ele fica so na Gestora, pra numero baixo nao espantar
    cliente nem parecer app parado. */
+/* Destaque maximo (Bruno 2027-01-01): selo grande pulsante, numero real,
+   total + hoje, sem teto. Abaixo de 500 continua oculto (regra anterior). */
+function visitBadgeInner(n){
+  const t = Number(A.visitToday) || 0;
+  return `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 0 rgba(34,197,94,.7);animation:cgPulse 1.4s infinite;vertical-align:middle;margin-right:8px"></span><span style="font-size:1.7rem;font-weight:900;vertical-align:middle">${n.toLocaleString('pt-BR')}</span> <span style="font-weight:800;vertical-align:middle">visitas ao CuidaGo</span>${t?`<div style="font-size:.95rem;font-weight:700;opacity:.95;margin-top:2px">🔥 ${t.toLocaleString('pt-BR')} ${t===1?'visita':'visitas'} só hoje — o movimento está crescendo!</div>`:''}<style>@keyframes cgPulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.7)}70%{box-shadow:0 0 0 14px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}</style>`;
+}
+const VISIT_BADGE_STYLE='text-align:center;margin:16px 0;padding:16px 14px;border-radius:18px;background:linear-gradient(135deg,#0b3d91,#0ea5e9 55%,#16a34a);color:#fff;box-shadow:0 10px 28px rgba(11,61,145,.35);border:2px solid rgba(255,255,255,.35)';
 function visitCounterHtml(){
   const n = Number(A.visitTotal) || 0;
   const show = n >= 500;
-  return `<p class="small muted visit-counter-slot" style="text-align:center;margin:14px 0;${show?'':'display:none'}">${show?`👀 <b>${n.toLocaleString('pt-BR')}</b> visitas ao CuidaGo`:''}</p>`;
+  return `<div class="visit-counter-slot" role="status" aria-label="Contador de visitas" style="${VISIT_BADGE_STYLE};${show?'':'display:none'}">${show?visitBadgeInner(n):''}</div>`;
 }
 function paintVisitCounters(){
   const n = Number(A.visitTotal) || 0;
   document.querySelectorAll('.visit-counter-slot').forEach(el=>{
-    if (n >= 500) { el.innerHTML = `👀 <b>${n.toLocaleString('pt-BR')}</b> visitas ao CuidaGo`; el.style.display=''; }
+    if (n >= 500) { el.innerHTML = visitBadgeInner(n); el.style.display=''; }
     else { el.innerHTML=''; el.style.display='none'; }
   });
 }
@@ -922,7 +929,7 @@ async function registerVisit(){
       ? await api('GET','/visits')
       : await api('POST','/visits',{ page:'app', origin, referrer: visitReferrerHost() });
     if (!counted) { try { sessionStorage.setItem('cuidago_visit_counted','1'); } catch(e){} }
-    if (data && typeof data.total === 'number') { A.visitTotal = data.total; paintVisitCounters(); }
+    if (data && typeof data.total === 'number') { A.visitTotal = data.total; A.visitToday = data.today; paintVisitCounters(); }
   } catch(e){}
 }
 
@@ -6731,7 +6738,7 @@ function viewManagerDashboard(){
     <div class="kv"><span>Aberturas da primeira página do app</span><b>${(vis.byPage&&vis.byPage.app)||0}</b></div>
     <div class="kv"><span>Aberturas da página de baixar o app</span><b>${(vis.byPage&&vis.byPage.baixar)||0}</b></div>
     <div class="kv"><span>Aberturas das páginas das cidades (busca do Google)</span><b>${(vis.byPage&&vis.byPage.seo)||0}</b></div>
-    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na tela principal e nos cadastros de trabalhador, cuidador, motoqueiro/motorista e cliente, o número aparece ao chegar a 500 visitas reais; até lá, fica só aqui na Gestora.</p></div>`;
+    <p class="small muted">Contagem real desde ${vis.startedAt?dt(vis.startedAt):'a instalação do contador'} — antes disso o site não tinha contador, então visita antiga não foi registrada. Na tela principal e nos cadastros de trabalhador, cuidador, motoqueiro/motorista e cliente, o número aparece em selo grande pulsante ao chegar a 500 visitas reais (total + visitas de hoje, sem teto); até lá, fica só aqui na Gestora.</p></div>`;
   h+=`<h2>👥 Cadastros por tipo</h2><div class="monitor-stats">
     ${[['caregiver','🧑‍⚕️ cuidadores'],['cleaner','🧹 faxineiros'],['courier','🛵 motoqueiros'],['driver','🚗 motoristas'],['family','👨‍👩‍👧 famílias'],['pharmacy','🏪 lojas/farmácias'],['rental','🛏️ locadores de cama'],['company','🛒 empresas missões'],['worker','🧺 trabalhadores missões']].map(([role,label])=>`<div onclick="${role==='rental'?"A.goTab('rentals')":`A.managerQuickPeople('${role}','all')`}" style="cursor:pointer"><b>${(by[role]||{}).total||0}</b><span>${label}</span><br><small>${(by[role]||{}).online||0} online · ${(by[role]||{}).today||0} hoje</small></div>`).join('')}
     <div onclick="A.managerQuickPeople('all','pending')" style="cursor:pointer"><b>${at.documentsPending||0}</b><span>docs pendentes</span></div>
