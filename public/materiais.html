@@ -17,7 +17,7 @@ body{margin:0;overflow-x:hidden;font-family:Inter,system-ui,-apple-system,"Segoe
 header{display:flex;align-items:center;justify-content:space-between;padding:20px 0 18px}
 .brand{font-weight:800;font-size:17px;color:var(--navy);letter-spacing:-.02em}
 .brand small{display:block;font-weight:500;font-size:12.5px;color:var(--muted);margin-top:2px;letter-spacing:0}
-.free-pill{background:#e8f6ee;color:#137333;font-weight:700;font-size:12.5px;padding:7px 13px;border-radius:999px;white-space:nowrap}
+.free-pill{background:var(--red);color:#fff;font-weight:700;font-size:12.5px;padding:7px 13px;border-radius:999px;white-space:nowrap}
 .hero{background:#fff;border:1px solid var(--line);border-radius:24px;overflow:hidden}
 .hero img{width:100%;display:block;aspect-ratio:16/8.2;object-fit:cover;object-position:center 32%}
 .hero-text{padding:26px 26px 28px}
@@ -27,11 +27,11 @@ h1{font-size:34px;line-height:1.12;letter-spacing:-.03em;color:var(--navy);margi
 .trust{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:20px;padding-top:18px;border-top:1px solid var(--line);font-size:13.5px;font-weight:600;color:var(--navy)}
 .trust span{display:inline-flex;align-items:center;gap:7px}
 .trust i{width:18px;height:18px;border-radius:50%;background:#e8f6ee;color:#137333;font-style:normal;font-size:11px;display:inline-flex;align-items:center;justify-content:center;flex:none}
-.donate{display:flex;gap:16px;align-items:center;background:var(--navy);color:#fff;border-radius:24px;padding:22px 24px;margin-top:16px}
-.donate .heart{width:46px;height:46px;border-radius:14px;background:rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;flex:none}
-.donate h2{margin:0 0 4px;font-size:18px;font-weight:750;letter-spacing:-.01em}
-.donate p{margin:0;font-size:14px;line-height:1.5;color:#c7d6ef}
-.donate a{margin-left:auto;flex:none;background:#fff;color:var(--navy);text-decoration:none;font-weight:750;font-size:14.5px;padding:12px 18px;border-radius:12px}
+.donate{display:flex;gap:16px;align-items:center;background:linear-gradient(135deg,#8f1d29,#c22433 60%,#d92b3a);color:#fff;border-radius:24px;padding:26px 26px;margin-top:16px;box-shadow:0 18px 36px rgba(217,43,58,.25)}
+.donate .heart{width:52px;height:52px;border-radius:16px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;flex:none}
+.donate h2{margin:0 0 5px;font-size:20px;font-weight:750;letter-spacing:-.01em}
+.donate p{margin:0;font-size:14.5px;line-height:1.55;color:#ffe3e6}.donate p b{color:#fff}
+.donate a{margin-left:auto;flex:none;background:#fff;color:#a51f2c;box-shadow:0 10px 22px rgba(0,0,0,.18);text-decoration:none;font-weight:750;font-size:14.5px;padding:12px 18px;border-radius:12px}
 .section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:36px 0 4px}
 .section-head h2{margin:0;font-size:22px;letter-spacing:-.02em;color:var(--navy)}
 .section-head span{font-size:13.5px;color:var(--muted);white-space:nowrap}
@@ -47,29 +47,29 @@ h1{font-size:34px;line-height:1.12;letter-spacing:-.03em;color:var(--navy);margi
 .card p{margin:0;font-size:13.5px;line-height:1.5;color:var(--muted);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .card-actions{margin-top:auto;padding-top:16px}
 .btn{display:block;text-align:center;text-decoration:none;font-weight:750;font-size:14.5px;padding:13px 12px;border-radius:12px;background:var(--navy);color:#fff}
-.donate-link{display:block;text-align:center;margin-top:10px;font-size:13.5px;font-weight:650;color:var(--red);text-decoration:none;padding:4px}
+.donate-link{display:block;text-align:center;margin-top:10px;font-size:13.5px;font-weight:750;color:#a51f2c;background:#fdf3f4;border:1px solid #f6d7db;text-decoration:none;padding:11px;border-radius:12px}
 .vazio{background:#fff;border:1px solid var(--line);border-radius:20px;padding:32px 24px;text-align:center;color:var(--muted);margin-top:18px;grid-column:1/-1}
 .foot{margin-top:40px;padding-top:22px;border-top:1px solid var(--line);font-size:13px;line-height:1.65;color:var(--muted)}
 .foot a{color:var(--blue);font-weight:650;text-decoration:none}
-@media(max-width:430px){.wrap{padding:0 16px 48px}h1{font-size:29px}.hero-text{padding:22px 20px 24px}.grid{gap:14px}.card-body{padding:14px 14px 16px}.card h3{font-size:15px}.donate{padding:20px}.donate a{padding:11px 14px}}
+@media(max-width:430px){.wrap{padding:0 16px 48px}h1{font-size:29px}.hero-text{padding:22px 20px 24px}.grid{gap:14px}.card-body{padding:14px 14px 16px}.card h3{font-size:15px}.donate{padding:22px 20px;flex-wrap:wrap}.donate>div:nth-child(2){flex:1;min-width:190px}.donate a{margin-left:68px;padding:12px 18px}}
 @media(max-width:360px){.grid{grid-template-columns:1fr}.cover img,.cover .noimg{aspect-ratio:16/10}}
 </style></head><body><div class="wrap">
-<header><div class="brand">Prepara Téc · CuidaGo<small>Biblioteca de guias práticos</small></div><span class="free-pill">Download gratuito</span></header>
+<header><div class="brand">Prepara Téc · CuidaGo<small>Biblioteca de guias práticos</small></div><span class="free-pill">Tudo grátis</span></header>
 
 <section class="hero">
 <img src="/guia-familia-hero.jpg" alt="Idosa com a filha e a cuidadora em casa">
 <div class="hero-text">
 <div class="eyebrow">Ebooks gratuitos</div>
 <h1>Guias práticos para cuidar melhor</h1>
-<p class="lead">Escolha um tema e baixe o PDF completo. Sem cadastro, sem pagamento e sem pegadinha.</p>
+<p class="lead">Quando alguém que a gente ama envelhece, surgem dúvidas todos os dias — e nem sempre há quem responda. Estes guias foram feitos para estar ao lado da sua família nesses momentos. Baixe grátis, sem cadastro.</p>
 <div class="trust"><span><i>✓</i> PDF completo</span><span><i>✓</i> Sem cadastro</span><span><i>✓</i> Download imediato</span></div>
 </div>
 </section>
 
 <section class="donate" aria-label="Doação opcional">
 <div class="heart"><svg width="22" height="22" viewBox="0 0 24 24" fill="#ff8a94" aria-hidden="true"><path d="M12 21s-7.5-4.9-10-9.3C.4 8.6 2.3 5 5.7 5c2 0 3.4 1.1 4.3 2.4h4C15 6.1 16.3 5 18.3 5c3.4 0 5.3 3.6 3.7 6.7C19.5 16.1 12 21 12 21z" transform="scale(.92) translate(1,0)"/></svg></div>
-<div><h2>Ajude a manter tudo gratuito</h2><p>A doação é opcional e nunca bloqueia o download.</p></div>
-<a href="#materiais">Contribuir</a>
+<div><h2>Sua doação mantém estes guias gratuitos para todos</h2><p>Cada contribuição <b>financia a criação de novos ebooks</b> e leva esse conhecimento a famílias que cuidam de quem amam e não teriam como pagar. Quem pode, ajuda. Quem não pode, baixa do mesmo jeito.</p></div>
+<a href="#materiais">❤ Doar agora</a>
 </section>
 
 <div class="section-head" id="materiais"><h2>Todos os guias</h2><span id="count"></span></div>
@@ -94,7 +94,7 @@ fetch('/api/materiais').then(function(r){return r.json();}).then(function(d){
     return '<article class="card"><a class="cover" href="'+href+'">'+img+'<span class="badge">GRÁTIS</span></a>'
       +'<div class="card-body"><h3><a href="'+href+'">'+esc(m.title)+'</a></h3><p>'+esc(m.description)+'</p>'
       +'<div class="card-actions"><a class="btn" href="'+href+'">Baixar grátis</a>'
-      +'<a class="donate-link" href="'+href+'#doacao">Contribuir com este guia</a></div></div></article>';
+      +'<a class="donate-link" href="'+href+'#doacao">❤ Doar e manter grátis</a></div></div></article>';
   }).join('');
 }).catch(function(){document.getElementById('lista').innerHTML='<div class="vazio">Não consegui carregar agora. Atualize a página.</div>';});
 </script></body></html>

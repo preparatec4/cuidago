@@ -34,15 +34,15 @@ h1{font-size:30px;line-height:1.16;letter-spacing:-.03em;color:var(--navy);margi
 .btn-download:active,.btn:active{transform:scale(.99)}
 .note{margin:11px 0 0;text-align:center;font-size:13px;color:var(--muted)}
 .note b{color:var(--green)}
-.donate{background:#fff;border:1px solid #f0d4d8;border-radius:24px;padding:28px;margin-top:16px;scroll-margin-top:18px}
+.donate{background:linear-gradient(180deg,#fff7f7,#fff 55%);border:1.5px solid #f0c4ca;border-top:6px solid var(--red);border-radius:24px;padding:28px;margin-top:16px;scroll-margin-top:18px;box-shadow:0 18px 36px rgba(217,43,58,.10)}
 .donate-head{display:flex;gap:15px;align-items:flex-start}
-.heart{width:46px;height:46px;border-radius:14px;background:#fdf0f1;display:flex;align-items:center;justify-content:center;flex:none}
-.donate h2{margin:2px 0 5px;font-size:21px;letter-spacing:-.02em;color:var(--navy)}
+.heart{width:52px;height:52px;border-radius:16px;background:var(--red);box-shadow:0 10px 22px rgba(217,43,58,.30);display:flex;align-items:center;justify-content:center;flex:none}
+.donate h2{margin:2px 0 6px;font-size:22px;letter-spacing:-.02em;color:var(--navy)}
 .donate .sub{margin:0;font-size:14.5px;line-height:1.55;color:var(--muted)}
 .valores{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:22px}
 .valor{border:1.5px solid var(--line);background:#fff;color:var(--navy);border-radius:14px;padding:15px 6px;font-size:16px;font-weight:750;cursor:pointer;font-family:inherit}
 .valor small{display:block;font-size:10px;letter-spacing:.06em;color:var(--red);margin-top:3px;text-transform:uppercase}
-.valor.sel{border-color:var(--red);background:#fdf3f4;color:#a51f2c}
+.valor.sel{border-color:var(--red);background:var(--red);color:#fff;box-shadow:0 10px 22px rgba(217,43,58,.28)}.valor.sel small{color:#ffd9dd}
 .custom{display:flex;gap:10px;margin-top:12px}
 .custom input{flex:1;min-width:0;font-size:15.5px;padding:14px 16px;border:1.5px solid var(--line);border-radius:14px;background:#fff;outline:none;font-family:inherit}
 .custom input:focus{border-color:var(--blue)}
@@ -66,12 +66,12 @@ footer a{color:var(--blue);font-weight:650;text-decoration:none}
 .sticky{position:fixed;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));width:min(640px,calc(100% - 24px));z-index:50;display:grid;grid-template-columns:1.25fr 1fr;gap:10px;padding:10px;border-radius:18px;background:rgba(255,255,255,.94);backdrop-filter:blur(14px);border:1px solid var(--line);box-shadow:0 16px 40px rgba(10,42,94,.18)}
 .sticky a{text-align:center;text-decoration:none;font-weight:750;border-radius:12px;padding:14px 8px;font-size:14.5px}
 .sticky .s-download{background:var(--navy);color:#fff}
-.sticky .s-donate{background:#fdf3f4;color:#a51f2c;border:1px solid #f0d4d8}
+.sticky .s-donate{background:var(--red);color:#fff;border:1px solid var(--red);box-shadow:0 10px 22px rgba(217,43,58,.30)}
 @media(max-width:520px){.product,.donate{padding:22px 20px}.product-top{grid-template-columns:118px 1fr;gap:18px}h1{font-size:24px}.lead{font-size:14.5px}.valores{grid-template-columns:1fr 1fr}.wrap{padding:0 16px 116px}}
 </style></head><body><div class="wrap">
 <header><div class="brand">Prepara Téc · CuidaGo<small>Biblioteca de guias práticos</small></div><a class="back" href="/materiais">Todos os guias</a></header>
 
-<div class="obrigado" id="obrigado" style="display:none"><b>Muito obrigado pela contribuição.</b> Ela ajuda a manter este guia gratuito para mais famílias.</div>
+<div class="obrigado" id="obrigado" style="display:none"><b>Muito obrigado pela contribuição.</b> Ela financia novos ebooks e leva esse conhecimento a mais famílias.</div>
 
 <section class="product">
 <div class="product-top">
@@ -91,8 +91,8 @@ footer a{color:var(--blue);font-weight:650;text-decoration:none}
 
 <section class="donate" id="doacao">
 <div class="donate-head">
-<div class="heart"><svg width="22" height="22" viewBox="0 0 24 24" fill="#d92b3a" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></div>
-<div><h2>Ajude a manter gratuito</h2><p class="sub">Se este guia ajudar você, contribua com um valor. É opcional.</p></div>
+<div class="heart"><svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg></div>
+<div><h2>Sua doação mantém este guia gratuito para todos</h2><p class="sub">Criar cada ebook leva tempo, estudo e cuidado. Sua contribuição <b>financia a criação de novos guias</b> e leva esse conhecimento a famílias que enfrentam sozinhas o cuidado com quem amam — e que não teriam como pagar por ele. Baixe grátis de qualquer forma. Se puder, ajude outra família a receber também.</p></div>
 </div>
 <div class="valores" id="valores"></div>
 <div class="custom">
@@ -126,7 +126,7 @@ Material educativo: não substitui médico, enfermeiro ou atendimento de urgênc
 </div>
 <nav class="sticky" aria-label="Baixar ou contribuir">
 <a class="s-download" id="baixar-fixo" href="/api/materiais/guia-familia/download">Baixar grátis</a>
-<a class="s-donate" href="#doacao">Contribuir</a>
+<a class="s-donate" href="#doacao">❤ Doar</a>
 </nav>
 <script>
 (function(){
