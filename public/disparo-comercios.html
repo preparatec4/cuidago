@@ -30,6 +30,8 @@
   #msg{white-space:pre-wrap;background:#f6f9ff;border:1px solid #dbe7fa;border-radius:12px;padding:12px;line-height:1.45}
   .hidden{display:none!important}.err{background:#fde8e8;color:#8f1d1d;border-radius:12px;padding:12px;font-weight:700}
   .ok{background:#e7f7ee;color:#075e31;border-radius:12px;padding:12px;font-weight:700}
+  .rotation{background:#fff7e6;border:2px solid #f2b705;border-radius:14px;padding:12px;margin:12px 0;line-height:1.45}
+  .rotation b{font-size:16px}.bar{height:12px;background:#e8edf5;border-radius:999px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:#0b3d91;border-radius:999px;transition:width .3s}
 </style>
 </head>
 <body>
@@ -43,6 +45,7 @@
     <div class="card">
       <div class="count" id="count"></div>
       <p class="muted" id="hint"></p>
+      <div class="rotation" id="rotation"></div>
       <label>Mensagem pronta desta campanha</label>
       <div id="msg"></div>
       <details><summary style="margin-top:10px;font-weight:800;color:#0b3d91">Editar mensagem</summary>
@@ -108,6 +111,12 @@ function render(){
     ?'Convite para a empresa pedir profissional freelancer e salvar a escala 5x2. Toque em Chamar, escolha o WhatsApp Business e envie. Não mande rápido demais para não restringir o número.'
     :'Convite para farmácia, supermercado e padaria venderem pelo delivery do CuidaGo. Toque em Chamar, escolha o WhatsApp Business e envie devagar.';
   $('msg').textContent=message(); $('msgEdit').value=message();
+  const rot=state.rotation&&state.rotation[campaign];
+  $('rotation').innerHTML=rot?`<b>🔄 Troca automática de texto: variante ${rot.variantNumber} de ${rot.variantCount}</b><br>`+
+    `<span class="muted">${rot.inBlock} de 10 envios confirmados neste texto · faltam <b>${rot.remainingToRotate}</b> para mudar sozinho para a variante ${rot.nextVariantNumber} (mesmo assunto e mesmo link).</span>`+
+    `<div class="bar"><i style="width:${rot.inBlock*10}%"></i></div>`+
+    `<span class="muted">⚠️ Trocar o texto ajuda a não repetir, mas não garante evitar bloqueio: envie devagar, um por um, e pare se o WhatsApp avisar.</span>`
+    :'🔄 A cada 10 envios confirmados o texto muda sozinho.';
   const list=visible(),slice=list.slice(0,shown);
   $('list').innerHTML=slice.length?slice.map(card).join(''):'<div class="card"><b>Nenhum contato aqui.</b><p class="muted">'+
     (page==='telegram'?'Ainda não há Telegram confirmado nesta campanha. Use “Testar Telegram” para conferir.':'Mude o filtro ou a busca.')+'</p></div>';
@@ -137,8 +146,15 @@ function feedback(t){const el=$('feedback');el.textContent=t;el.classList.remove
 async function refreshCounts(d){if(d&&d.counts&&state)state.counts=d.counts;}
 window.markSent=async(id,sent)=>{
   const c=state.contacts.find(x=>x.id===id); if(!c)return;
-  c[sentField()]=sent?new Date().toISOString():null; render();
-  try{await api('/api/disparo-comercios/sent',{method:'POST',body:JSON.stringify({id,campaign,sent})});}
+  const was=!!c[sentField()];
+  c[sentField()]=sent?(was?c[sentField()]:new Date().toISOString()):null; render();
+  try{const d=await api('/api/disparo-comercios/sent',{method:'POST',body:JSON.stringify({id,campaign,sent})});
+    if(d.message)state.message=d.message;
+    if(d.deliveryMessage)state.deliveryMessage=d.deliveryMessage;
+    if(d.rotation)state.rotation=d.rotation;
+    render();
+    if(d.rotated){const r=d.rotation[campaign];feedback(`🔄 10 envios completos: o texto mudou sozinho para a variante ${r.variantNumber} de ${r.variantCount}.`);window.scrollTo({top:0,behavior:'smooth'});}
+  }
   catch(e){feedback('Não salvou a marcação: '+e.message);await load();}
 };
 window.markTelegram=async(id,status)=>{
@@ -161,7 +177,7 @@ $('search').oninput=()=>{shown=60;render();};
 $('more').onclick=()=>{shown+=60;render();};
 $('saveMsg').onclick=async()=>{
   try{const d=await api('/api/disparo-comercios/message',{method:'POST',body:JSON.stringify({campaign,message:$('msgEdit').value})});
-    state.message=d.message;state.deliveryMessage=d.deliveryMessage;render();feedback('Mensagem salva para todos os telefones.');}
+    state.message=d.message;state.deliveryMessage=d.deliveryMessage;if(d.rotation)state.rotation=d.rotation;render();feedback('Mensagem salva nesta variante, para todos os telefones.');}
   catch(e){feedback('Não salvou a mensagem: '+e.message);}
 };
 load();

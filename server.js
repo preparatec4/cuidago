@@ -2509,14 +2509,80 @@ function loadFamilyLeadSeed() {
 // chamar-comercios-whatsapp para dentro do CuidaGo, com link próprio
 // /disparo-comercios com entrada direta (Bruno 2026-12-31: sem login/senha)
 // e marcações sincronizadas no servidor (abre em qualquer telefone).
+
+// Disparo Comércios — rotação de texto (Bruno 2027-01-02): a cada 10
+// envios confirmados (marcação "já enviei"/Chamar) de cada campanha, o
+// texto muda sozinho para uma variante natural do mesmo contexto e mesmo
+// link. Trocar o texto NÃO garante evitar bloqueio do WhatsApp: o envio
+// continua manual, devagar, e para ao primeiro aviso.
+const DISPARO_VARIANTES = {
+  missoes: [
+    'Oi! Faltou funcionário? Pelo CuidaGo você pede um profissional freelancer pra função, dia e horário que precisar, paga pelo app, ele aceita pelo celular e vai trabalhar na sua empresa — sem vínculo empregatício, salvando sua escala 5x2. Menor taxa do aplicativo: 12%. Cadastre sua empresa aqui: https://cuidagoapp.com.br/missoes-empresas',
+    'Olá! A escala 5x2 apertou aí? No CuidaGo sua empresa pede um profissional freelancer para o dia e horário que precisar: você paga pelo app, ele aceita pelo celular e chega pra trabalhar, sem vínculo empregatício. Menor taxa do aplicativo: 12%. Veja como funciona: https://cuidagoapp.com.br/missoes-empresas',
+    'Oi, tudo bem? Quando falta gente na equipe, pelo CuidaGo você chama um freelancer pra função que precisar, no dia certo. O pagamento é feito pelo app antes, o profissional aceita pelo celular e vai direto trabalhar — sem vínculo e sem bagunçar a escala 5x2. Taxa de só 12%. Cadastre aqui: https://cuidagoapp.com.br/missoes-empresas',
+    'Olá! Precisando cobrir folga, falta ou pico de movimento? Pelo CuidaGo você pede um profissional freelancer, escolhe função, dia e horário, paga pelo aplicativo e ele aceita pelo celular. Sem vínculo empregatício e salvando sua escala 5x2. Menor taxa: 12%. https://cuidagoapp.com.br/missoes-empresas',
+    'Oi! Sua empresa já conhece o CuidaGo? É um app pra pedir profissional freelancer quando a equipe não dá conta: você define a função e o horário, paga pelo app, ele aceita pelo celular e vai trabalhar. Sem vínculo, ajudando na escala 5x2, com taxa de 12%. Cadastre sua empresa: https://cuidagoapp.com.br/missoes-empresas',
+    'Olá, tudo bem? Faltou funcionário de última hora? No CuidaGo você solicita um freelancer pra função, dia e horário que precisar. Paga pelo app, o profissional aceita pelo celular e comparece pra trabalhar — sem vínculo empregatício e sem estourar a escala 5x2. Menor taxa do aplicativo: 12%. https://cuidagoapp.com.br/missoes-empresas',
+  ],
+  delivery: [
+    'Oi! Sua loja já vende pelo CuidaGo? Somos um aplicativo voltado pra área do idoso e da família, e já tem muita demanda de remédio, mercado e padaria em casa. Cadastre sua farmácia, supermercado ou padaria na nossa aba de vendas/delivery: você vende pelo app, o cliente paga antes pelo aplicativo e o motoboy entrega. Cadastre sua loja aqui: https://cuidagoapp.com.br/sou-loja-delivery',
+    'Olá! O CuidaGo é um app voltado pra idosos e famílias, com procura por remédio, mercado e padaria entregues em casa. Sua loja pode vender pela nossa aba de delivery: o cliente paga antes pelo app e o motoboy faz a entrega. Cadastre aqui: https://cuidagoapp.com.br/sou-loja-delivery',
+    'Oi, tudo bem? Já pensou em vender pra famílias que cuidam de idosos em casa? No CuidaGo sua farmácia, supermercado ou padaria entra na aba de vendas/delivery, o cliente paga antes pelo aplicativo e a entrega vai de motoboy. Veja como cadastrar: https://cuidagoapp.com.br/sou-loja-delivery',
+    'Olá! Tem muita família pedindo remédio, compras e pão em casa pelo CuidaGo, nosso app da área do idoso. Cadastre sua loja na aba de delivery: você vende pelo app, recebe com o cliente pagando antes e o motoboy entrega. https://cuidagoapp.com.br/sou-loja-delivery',
+    'Oi! Sua loja já está no CuidaGo? Somos um aplicativo para idosos e famílias e abrimos a aba de vendas/delivery para farmácia, supermercado e padaria. O cliente paga antes pelo app e o motoboy entrega na casa dele. Cadastre sua loja: https://cuidagoapp.com.br/sou-loja-delivery',
+    'Olá, tudo bem? No CuidaGo, famílias que cuidam de idosos pedem remédio, mercado e padaria em casa. Sua loja pode atender essa demanda pela nossa aba de delivery, com o cliente pagando antes pelo aplicativo e entrega de motoboy. Cadastre aqui: https://cuidagoapp.com.br/sou-loja-delivery',
+  ],
+};
+function ensureDisparoRotation(dc) {
+  if (!dc || typeof dc !== 'object') return dc;
+  if (!dc.messageVariants || typeof dc.messageVariants !== 'object') dc.messageVariants = {};
+  if (!dc.rotation || typeof dc.rotation !== 'object') dc.rotation = {};
+  const contacts = Array.isArray(dc.contacts) ? dc.contacts.filter(c => c && !c.deletedAt) : [];
+  for (const campaign of ['missoes', 'delivery']) {
+    let variants = dc.messageVariants[campaign];
+    if (!Array.isArray(variants) || variants.length < 2) {
+      variants = DISPARO_VARIANTES[campaign].slice();
+      // Preserva o texto que o Bruno já usa/edita como variante atual (1ª).
+      const current = campaign === 'delivery' ? dc.deliveryMessage : dc.message;
+      if (current && String(current).trim() && !variants.includes(String(current).trim())) variants[0] = String(current).trim();
+      dc.messageVariants[campaign] = variants;
+    }
+    let rot = dc.rotation[campaign];
+    if (!rot || typeof rot !== 'object' || !Number.isFinite(rot.confirmedTotal)) {
+      const field = campaign === 'delivery' ? 'deliverySentAt' : 'sentAt';
+      const confirmedTotal = contacts.filter(c => c[field]).length;
+      rot = { confirmedTotal, inBlock: confirmedTotal % 10, variantIndex: 0 };
+      dc.rotation[campaign] = rot;
+    }
+    rot.variantIndex = ((Number(rot.variantIndex) || 0) % variants.length + variants.length) % variants.length;
+    rot.inBlock = Math.min(9, Math.max(0, Number(rot.inBlock) || 0));
+    rot.confirmedTotal = Math.max(0, Number(rot.confirmedTotal) || 0);
+  }
+  dc.message = dc.messageVariants.missoes[dc.rotation.missoes.variantIndex];
+  dc.deliveryMessage = dc.messageVariants.delivery[dc.rotation.delivery.variantIndex];
+  return dc;
+}
+function disparoRotationState(dc) {
+  ensureDisparoRotation(dc);
+  const out = {};
+  for (const campaign of ['missoes', 'delivery']) {
+    const rot = dc.rotation[campaign];
+    const total = dc.messageVariants[campaign].length;
+    out[campaign] = { confirmedTotal: rot.confirmedTotal, inBlock: rot.inBlock,
+      remainingToRotate: 10 - rot.inBlock, variantIndex: rot.variantIndex,
+      variantNumber: rot.variantIndex + 1, variantCount: total,
+      nextVariantNumber: ((rot.variantIndex + 1) % total) + 1, rotateEvery: 10 };
+  }
+  return out;
+}
 function loadDisparoComerciosSeed() {
   try {
     const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'disparo-comercios-seed.json'), 'utf8'));
     return { version: seed.version || 'space-2026-12-31-v1', importedFrom: seed.importedFrom || 'Space chamar-comercios-whatsapp',
       message: seed.message || '', deliveryMessage: seed.deliveryMessage || '',
-      contacts: Array.isArray(seed.contacts) ? seed.contacts : [], deletedPhones: [] };
+      contacts: Array.isArray(seed.contacts) ? seed.contacts : [], deletedPhones: [], messageVariants: null, rotation: null };
   } catch (e) { console.error('Disparo Comércios seed:', e.message);
-    return { version: 'vazio', importedFrom: '', message: '', deliveryMessage: '', contacts: [], deletedPhones: [] }; }
+    return { version: 'vazio', importedFrom: '', message: '', deliveryMessage: '', contacts: [], deletedPhones: [], messageVariants: null, rotation: null }; }
 }
 // Bruno 2026-12-17: lead excluído no Radar NÃO volta ao buscar de novo,
 // nem em migração/seed de rodada futura. Exclusão permanente: guardamos
@@ -2910,6 +2976,7 @@ function normalizeDb(parsed) {
     out.disparoComerciosImportV1 = true;
   }
   if (!Array.isArray(out.disparoComercios.deletedPhones)) out.disparoComercios.deletedPhones = [];
+  ensureDisparoRotation(out.disparoComercios);
   // Excluído pelo Bruno não volta: tira do Radar quem já está na lista
   // permanente de excluídos (id/telefone/e-mail/nome etc.).
   out.managerLeads = out.managerLeads.filter(lead => !isDeletedLead(out.managerLeadsDeleted, lead));
@@ -8510,9 +8577,10 @@ async function handleApi(req, res, pathname, body) {
     }
     const dc = db.disparoComercios;
     if (!Array.isArray(dc.deletedPhones)) dc.deletedPhones = [];
+    ensureDisparoRotation(dc);
     const dcState = () => {
       const contacts = dc.contacts.filter(c => !c.deletedAt);
-      return { ok: true, version: dc.version || '', message: dc.message || '', deliveryMessage: dc.deliveryMessage || '',
+      return { ok: true, version: dc.version || '', message: dc.message || '', deliveryMessage: dc.deliveryMessage || '', rotation: disparoRotationState(dc),
         contacts, counts: { total: contacts.length,
           missoesSent: contacts.filter(c => c.sentAt).length,
           deliveryTotal: contacts.filter(c => ['Supermercados','Farmácias','Padarias'].includes(c.type)).length,
@@ -8523,10 +8591,32 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && pathname === '/api/disparo-comercios/sent') {
       const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
       if (!c) return sendErr(res, 404, 'Contato não encontrado.');
-      const field = body.campaign === 'delivery' ? 'deliverySentAt' : 'sentAt';
-      c[field] = body.sent ? new Date().toISOString() : null;
+      const campaign = body.campaign === 'delivery' ? 'delivery' : 'missoes';
+      const field = campaign === 'delivery' ? 'deliverySentAt' : 'sentAt';
+      const wasSent = !!c[field];
+      const nowSent = !!body.sent;
+      let rotated = false;
+      if (nowSent && !wasSent) {
+        const rot = dc.rotation[campaign];
+        rot.confirmedTotal += 1; rot.inBlock += 1;
+        if (rot.inBlock >= 10) {
+          rot.inBlock = 0;
+          rot.variantIndex = (rot.variantIndex + 1) % dc.messageVariants[campaign].length;
+          rotated = true;
+        }
+      } else if (!nowSent && wasSent) {
+        const rot = dc.rotation[campaign];
+        if (rot.confirmedTotal > 0) {
+          rot.confirmedTotal -= 1;
+          if (rot.inBlock > 0) rot.inBlock -= 1;
+          else { rot.inBlock = 9; rot.variantIndex = (rot.variantIndex - 1 + dc.messageVariants[campaign].length) % dc.messageVariants[campaign].length; }
+        }
+      }
+      c[field] = nowSent ? (wasSent ? c[field] : new Date().toISOString()) : null;
+      ensureDisparoRotation(dc);
       await saveDb();
-      return sendJson(res, 200, { ok: true, contact: c, counts: dcState().counts });
+      return sendJson(res, 200, { ok: true, contact: c, counts: dcState().counts, rotated,
+        message: dc.message, deliveryMessage: dc.deliveryMessage, rotation: disparoRotationState(dc) });
     }
     if (method === 'POST' && pathname === '/api/disparo-comercios/telegram') {
       const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
@@ -8540,9 +8630,11 @@ async function handleApi(req, res, pathname, body) {
     if (method === 'POST' && pathname === '/api/disparo-comercios/message') {
       const text = String((body && body.message) || '').trim().slice(0, 2000);
       if (!text) return sendErr(res, 400, 'Mensagem vazia.');
-      if (body.campaign === 'delivery') dc.deliveryMessage = text; else dc.message = text;
+      const campaign = body.campaign === 'delivery' ? 'delivery' : 'missoes';
+      dc.messageVariants[campaign][dc.rotation[campaign].variantIndex] = text;
+      ensureDisparoRotation(dc);
       await saveDb();
-      return sendJson(res, 200, { ok: true, message: dc.message, deliveryMessage: dc.deliveryMessage });
+      return sendJson(res, 200, { ok: true, message: dc.message, deliveryMessage: dc.deliveryMessage, rotation: disparoRotationState(dc) });
     }
     if (method === 'POST' && pathname === '/api/disparo-comercios/delete') {
       const c = dc.contacts.find(x => x.id === Number(body && body.id) && !x.deletedAt);
