@@ -99,7 +99,15 @@ footer a{color:#0b3d91;font-weight:800}
     </div>
     <button class="btn btn-blue" id="btn-livre" type="button">Contribuir com valor livre</button>
     <div class="erro" id="erro"></div>
-    <p class="small">Você será levado à página segura do Asaas para concluir. Nenhum dado de cartão passa por esta página.</p>
+    <p class="small">No Pix, o valor já vai preenchido — é só escanear ou copiar e pagar, sem digitar valor nem dados. Cartão na página segura do Asaas.</p>
+    <div id="pix-box" style="display:none;text-align:center;margin-top:18px;background:#f4f8ff;border-radius:26px;padding:22px 18px">
+      <div style="font-weight:900;color:#0b3d91;font-size:20px">Pix de <span id="pix-valor"></span> — valor já preenchido ✅</div>
+      <img id="pix-img" alt="QR Code Pix" style="width:230px;max-width:80%;border-radius:18px;margin:16px auto;display:block;background:#fff;padding:10px">
+      <button class="btn btn-download" id="pix-copiar" type="button" style="margin-top:6px">📋 Copiar código Pix</button>
+      <p class="small" id="pix-copiado" style="display:none;color:#16a34a;font-weight:800">Código copiado! Cole no app do seu banco.</p>
+      <a class="btn btn-blue" id="pix-cartao" href="#" style="margin-top:12px">Pagar no cartão (Asaas)</a>
+      <p class="small">Quem recebe: Prepara Téc / CuidaGo — CNPJ 64.998.640/0001-15.</p>
+    </div>
   </section>
 
   <section class="card">
@@ -145,7 +153,23 @@ footer a{color:#0b3d91;font-weight:800}
     fetch('/api/materiais/contribuir',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({materialId:materialId,valor:valor})})
       .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
-      .then(function(x){ if(x.ok&&x.d.url) location.href=x.d.url; else erro((x.d&&x.d.error)||'Não consegui abrir a contribuição agora. O guia continua gratuito.'); })
+      .then(function(x){
+        if(x.ok&&x.d.pix&&x.d.pix.payload){
+          document.getElementById('pix-valor').textContent=brl(x.d.pix.valor);
+          var img=document.getElementById('pix-img');
+          if(x.d.pix.encodedImage){ img.src='data:image/png;base64,'+x.d.pix.encodedImage; img.style.display='block'; } else img.style.display='none';
+          document.getElementById('pix-cartao').href=x.d.url||'#';
+          var box=document.getElementById('pix-box'); box.style.display='block';
+          box.scrollIntoView({behavior:'smooth',block:'center'});
+          document.getElementById('pix-copiar').onclick=function(){
+            function done(){ document.getElementById('pix-copiado').style.display='block'; }
+            if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(x.d.pix.payload).then(done).catch(function(){ prompt('Copie o código Pix:',x.d.pix.payload); });
+            else prompt('Copie o código Pix:',x.d.pix.payload);
+          };
+        }
+        else if(x.ok&&x.d.url) location.href=x.d.url;
+        else erro((x.d&&x.d.error)||'Não consegui abrir a contribuição agora. O guia continua gratuito.');
+      })
       .catch(function(){ erro('Sem conexão agora. O guia continua gratuito — baixe normalmente.'); });
   }
   document.getElementById('btn-outro').onclick=function(){

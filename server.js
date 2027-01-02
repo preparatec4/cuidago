@@ -7219,7 +7219,8 @@ function contribuicaoTotals() {
 function upsertContribuicaoPaga(pay) {
   ensureMateriais();
   const linkId = pay.paymentLink || null;
-  const linkInfo = linkId ? Object.values(db.materiaisLinks).find(l => l && l.linkId === linkId) : null;
+  const pixQrId = pay.pixQrCodeId || null;
+  const linkInfo = Object.values(db.materiaisLinks).find(l => l && ((linkId && l.linkId === linkId) || (pixQrId && l.pixQrCodeId === pixQrId))) || null;
   if (!linkInfo && !(db.contribuicoes || []).some(c => c.linkId === linkId && linkId)) return false;
   const confirmed = ['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status);
   const refunded = ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status);
@@ -7480,11 +7481,40 @@ async function handleApi(req, res, pathname, body) {
       link = { linkId: created.id, url: created.url, materialId: mid, valor, createdAt: Date.now() };
       db.materiaisLinks[key] = link;
     }
+    // Pix direto com valor JA preenchido (Bruno 2027-01-02: nao preencher
+    // valor de novo no Asaas). QR estatico Asaas com value fixo: pessoa
+    // so escaneia/copia e paga, sem digitar valor nem dados pessoais.
+    let pix = null;
+    if (valor != null) {
+      if (!link.pixPayload) {
+        try {
+          let addressKey = db.asaasPixKey || null;
+          if (!addressKey) {
+            const keys = await asaasRequest('GET', '/pix/addressKeys?status=ACTIVE&limit=10');
+            const k = (keys.data || [])[0];
+            if (k && k.key) { addressKey = k.key; db.asaasPixKey = k.key; }
+          }
+          if (addressKey) {
+            const qr = await asaasRequest('POST', '/pix/qrCodes/static', {
+              addressKey, value: valor, format: 'ALL', allowsMultiplePayments: true,
+              description: 'Contribuicao Guia da Familia CuidaGo',
+              externalReference: ('contrib-' + mid + '-' + valor.toFixed(2)).slice(0, 100) });
+            if (qr && qr.payload) {
+              link.pixQrCodeId = qr.id || null;
+              link.pixPayload = qr.payload;
+              link.pixEncodedImage = qr.encodedImage || null;
+            }
+          }
+        } catch (e) { /* sem chave Pix: cai no link Asaas com valor fixo */ }
+      }
+      if (link.pixPayload) pix = { payload: link.pixPayload, encodedImage: link.pixEncodedImage || null, valor };
+    }
     db.contribuicoes.push({ id: nextId('contrib'), materialId: mid, valor,
       linkId: link.linkId, chargeId: null, status: 'aguardando', createdAt: Date.now() });
     await saveDb();
-    return sendJson(res, 200, { ok: true, url: link.url, valor,
-      message: 'Você vai para a página segura do Asaas. Pix ou cartão, contribuição opcional — o guia já é seu.' });
+    return sendJson(res, 200, { ok: true, url: link.url, valor, pix,
+      message: pix ? 'Pix com valor ja preenchido: escaneie ou copie e pague. Cartao pelo botao abaixo.'
+                   : 'Você vai para a página segura do Asaas. Pix ou cartão, contribuição opcional — o guia já é seu.' });
   }
   if (method === 'GET' && pathname === '/api/manager/materiais') {
     const mgr = needRole(['manager']); if (!mgr) return;
@@ -7505,11 +7535,15 @@ async function handleApi(req, res, pathname, body) {
     if (!pagamentoReal()) return sendErr(res, 503, 'Pagamento real não configurado.');
     let found = 0;
     for (const link of Object.values(db.materiaisLinks)) {
-      if (!link || !link.linkId) continue;
+      if (!link || (!link.linkId && !link.pixQrCodeId)) continue;
       try {
         const r = await asaasRequest('GET', '/payments?paymentLink=' + encodeURIComponent(link.linkId) + '&limit=100');
         for (const pay of (r.data || [])) if (upsertContribuicaoPaga(pay)) found++;
       } catch (e) { /* link antigo pode nao listar; webhook continua valendo */ }
+      if (link.pixQrCodeId) try {
+        const r2 = await asaasRequest('GET', '/payments?pixQrCodeId=' + encodeURIComponent(link.pixQrCodeId) + '&limit=100');
+        for (const pay of (r2.data || [])) if (upsertContribuicaoPaga(pay)) found++;
+      } catch (e) {}
     }
     await saveDb();
     return sendJson(res, 200, { ok: true, found, totals: contribuicaoTotals(),
@@ -8298,7 +8332,7 @@ async function handleApi(req, res, pathname, body) {
       return sendJson(res, 200, { ok: true });
     }
 
-    if (pay && pay.paymentLink && upsertContribuicaoPaga(pay)) {
+    if (pay && (pay.paymentLink || pay.pixQrCodeId) && upsertContribuicaoPaga(pay)) {
       await saveDb();
       return sendJson(res, 200, { ok: true, contribuicao: true });
     }
