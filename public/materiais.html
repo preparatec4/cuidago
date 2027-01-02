@@ -10,10 +10,10 @@
 <meta property="og:image" content="https://cuidagoapp.com.br/guia-familia-hero.jpg">
 <meta name="theme-color" content="#0b3d91">
 <style>
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+*{box-sizing:border-box;min-width:0}-webkit-tap-highlight-color:transparent}
 body{margin:0;overflow-x:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#14264a;background:linear-gradient(180deg,#071f4d 0,#0b3d91 320px,#dbe9ff 600px,#f4f8ff 100%);min-height:100vh}
 .wrap{width:100%;max-width:640px;margin:0 auto;padding:18px 16px 48px}
-.top{display:flex;align-items:center;justify-content:space-between;color:#fff;padding:4px 4px 16px}
+.top{display:flex;gap:10px;align-items:center;justify-content:space-between;color:#fff;padding:4px 4px 16px}
 .top b{font-size:19px}.top span{font-size:12.5px;opacity:.85;display:block;margin-top:2px}
 .top .pill{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);padding:7px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
 .hero{position:relative;border-radius:34px;overflow:hidden;box-shadow:0 24px 50px rgba(3,20,55,.45)}
@@ -24,23 +24,45 @@ body{margin:0;overflow-x:hidden;font-family:system-ui,-apple-system,"Segoe UI",R
 .hero p{margin:0;opacity:.95;font-size:16.5px;line-height:1.45}
 h2{color:#0b3d91;font-size:23px;font-weight:900;margin:26px 4px 4px}
 .sub{margin:0 4px 14px;color:#3d5a8a;font-size:15.5px;line-height:1.5}
-.card{display:flex;overflow:hidden;gap:16px;background:rgba(255,255,255,.97);border-radius:30px;padding:20px;margin-top:16px;box-shadow:0 18px 40px rgba(11,61,145,.16);border:1px solid rgba(255,255,255,.7);text-decoration:none;color:inherit}
+.card{display:flex;overflow:hidden;max-width:100%;gap:16px;background:rgba(255,255,255,.97);border-radius:30px;padding:20px;margin-top:16px;box-shadow:0 18px 40px rgba(11,61,145,.16);border:1px solid rgba(255,255,255,.7);text-decoration:none;color:inherit}
 .card img{width:104px;height:140px;object-fit:cover;border-radius:18px;box-shadow:0 10px 24px rgba(11,61,145,.28);flex:none}
 .card .noimg{width:104px;height:140px;border-radius:18px;flex:none;background:linear-gradient(160deg,#0b3d91,#1d6fe0);color:#fff;display:flex;align-items:center;justify-content:center;font-size:44px}
 .card>div{min-width:0;flex:1}.card h3{margin:2px 0 6px;font-size:19px;color:#0b3d91;font-weight:900;line-height:1.25}
 .card p{margin:0;font-size:14.5px;line-height:1.5;color:#3d5a8a;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-.badge{display:inline-block;background:linear-gradient(90deg,#e11d2e,#ff4757);color:#fff;font-weight:900;border-radius:999px;padding:5px 13px;font-size:13px;letter-spacing:.6px;margin-bottom:8px}
-.btn{display:block;text-align:center;margin-top:14px;padding:14px;border-radius:999px;font-weight:900;font-size:16px;color:#fff;background:linear-gradient(90deg,#16a34a,#22c55e);box-shadow:0 12px 26px rgba(22,163,74,.4)}
+.badge{display:inline-block;max-width:100%;white-space:normal;text-align:center;background:linear-gradient(90deg,#e11d2e,#ff4757);color:#fff;font-weight:900;border-radius:999px;padding:5px 13px;font-size:13px;letter-spacing:.6px;margin-bottom:8px}
+.btn{display:block;overflow-wrap:anywhere;text-align:center;margin-top:14px;padding:14px;border-radius:999px;font-weight:900;font-size:16px;color:#fff;background:linear-gradient(90deg,#16a34a,#22c55e);box-shadow:0 12px 26px rgba(22,163,74,.4)}
 .foot{margin-top:26px;background:rgba(255,255,255,.92);border-radius:26px;padding:20px;font-size:14px;line-height:1.6;color:#3d5a8a;box-shadow:0 14px 34px rgba(11,61,145,.14)}
 .foot a{color:#0b3d91;font-weight:800}
+.donate-banner{position:relative;overflow:hidden;margin-top:18px;border-radius:32px;padding:24px 22px;color:#fff;background:radial-gradient(circle at 88% 12%,rgba(255,255,255,.34),transparent 34%),linear-gradient(135deg,#e11d2e,#ff4757 52%,#0b3d91 135%);box-shadow:0 22px 46px rgba(225,29,46,.38);border:2px solid rgba(255,255,255,.55)}
+.donate-banner:before{content:"❤️";position:absolute;right:12px;top:2px;font-size:86px;opacity:.18;transform:rotate(12deg)}
+.donate-banner .seal{display:inline-flex;gap:7px;align-items:center;background:#fff;color:#d90429;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;letter-spacing:.5px;box-shadow:0 10px 24px rgba(0,0,0,.18)}
+.donate-banner h2{color:#fff;margin:14px 0 6px;font-size:29px;line-height:1.12;max-width:88%}
+.donate-banner p{margin:0;font-size:16px;line-height:1.5;max-width:92%}
+.donate-values{display:flex;flex-wrap:wrap;gap:9px;margin-top:16px;position:relative;z-index:1}
+.donate-values span{background:rgba(255,255,255,.96);color:#b3001b;border-radius:999px;padding:10px 14px;font-weight:900;box-shadow:0 8px 18px rgba(0,0,0,.16)}
+.donate-note{margin-top:13px!important;font-size:14px!important;font-weight:800}
+.badges{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:8px}.badge{margin-bottom:0!important}
+.badge-heart{background:#fff0f3;color:#d90429;border:1.5px solid #ffb3c1;box-shadow:none}
+.actions{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}
+.btn{margin-top:0!important}
+.btn-donate{background:linear-gradient(90deg,#e11d2e,#ff4757);box-shadow:0 12px 26px rgba(225,29,46,.38)}
+.card-link{text-decoration:none;color:inherit}
+@media(min-width:520px){.actions{grid-template-columns:1.15fr 1fr}.btn{font-size:15px;padding:14px 10px}}
 .vazio{background:#fff;border-radius:26px;padding:26px;text-align:center;color:#3d5a8a;margin-top:16px}
-</style></head><body><div class="wrap">
+</style><style>@media(max-width:430px){.card{gap:12px;padding:16px}.card img,.card .noimg{width:82px;height:112px}.card h3{font-size:17px}.badge{font-size:11px;padding:5px 9px}.hero h1{font-size:32px}.top .pill{font-size:11px;padding:6px 9px}}</style></head><body><div class="wrap">
 <div class="top"><div><b>Prepara Téc • CuidaGo</b><span>Ebooks e guias para a família</span></div><div class="pill">100% GRÁTIS</div></div>
 <div class="hero"><img src="/guia-familia-hero.jpg" alt="Idosa com a filha e a cuidadora em casa">
 <div class="fade"><span class="free">TUDO GRÁTIS!</span><h1>Escolha o guia<br>que você mais gosta</h1>
-<p>Baixe sem cadastro. Se o material ajudar, contribua com o valor que quiser — opcional, sempre.</p></div></div>
+<p>Baixe sem cadastro e sem pagar nada. Se ajudar, você pode fazer uma <b>doação opcional</b> para manter tudo gratuito.</p></div></div>
+<section class="donate-banner" aria-label="Doação opcional">
+<span class="seal">❤️ DOAÇÃO OPCIONAL</span>
+<h2>Baixou e ajudou?<br>Ajude a manter grátis</h2>
+<p>Sua contribuição mantém os ebooks gratuitos e divulga o CuidaGo para mais famílias.</p>
+<div class="donate-values"><span>❤️ R$ 9,90</span><span>❤️ R$ 19,90</span><span>❤️ R$ 29,90</span><span>❤️ R$ 49,90</span></div>
+<p class="donate-note">✅ Download liberado sem doar &nbsp;•&nbsp; Pix com valor já preenchido</p>
+</section>
 <h2>📚 Materiais gratuitos</h2>
-<p class="sub">Toque no material para abrir a página dele e baixar o PDF.</p>
+<p class="sub">Toque em baixar grátis ou, se quiser apoiar, em contribuir. A doação nunca bloqueia o download.</p>
 <div id="lista"><div class="vazio">Carregando materiais…</div></div>
 <div class="foot">Quem recebe as contribuições voluntárias: <b>Prepara Téc / CuidaGo — CNPJ 64.998.640/0001-15 (MEI Aline Fernandes Ferreira)</b>, Av. José Faria da Rocha, 6202, sala 7, Eldorado, Contagem/MG.<br>
 Precisa de cuidador em casa ou no hospital? <a href="https://cuidagoapp.com.br/baixar">Chame pelo CuidaGo</a> • WhatsApp <a href="https://wa.me/5531982603167">31 98260-3167</a></div>
@@ -56,7 +78,7 @@ fetch('/api/materiais').then(function(r){return r.json();}).then(function(d){
   lista.innerHTML=mats.map(function(m){
     var href=m.id==='guia-familia'?'/guia-familia':'/material?id='+encodeURIComponent(m.id);
     var img=m.coverUrl?'<img src="'+esc(m.coverUrl)+'" alt="">':'<div class="noimg">📘</div>';
-    return '<a class="card" href="'+href+'">'+img+'<div><span class="badge">GRÁTIS</span><h3>'+esc(m.title)+'</h3><p>'+esc(m.description)+'</p><span class="btn">⬇️ BAIXAR GRÁTIS</span></div></a>';
+    return '<article class="card"><a class="card-link" href="'+href+'">'+img+'</a><div><div class="badges"><span class="badge">GRÁTIS</span><span class="badge badge-heart">❤️ DOAÇÃO OPCIONAL</span></div><a class="card-link" href="'+href+'"><h3>'+esc(m.title)+'</h3></a><p>'+esc(m.description)+'</p><div class="actions"><a class="btn" href="'+href+'">⬇️ BAIXAR GRÁTIS</a><a class="btn btn-donate" href="'+href+'#doacao">❤️ CONTRIBUIR</a></div></div></article>';
   }).join('');
 }).catch(function(){document.getElementById('lista').innerHTML='<div class="vazio">Não consegui carregar agora. Atualize a página.</div>';});
 </script></body></html>

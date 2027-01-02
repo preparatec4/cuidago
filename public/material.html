@@ -13,9 +13,9 @@
 <meta property="og:image" content="https://cuidagoapp.com.br/guia-familia-capa.jpg">
 <meta name="theme-color" content="#0b3d91">
 <style>
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#14264a;background:linear-gradient(180deg,#071f4d 0,#0b3d91 340px,#dbe9ff 620px,#f4f8ff 100%);min-height:100vh}
-.wrap{max-width:580px;margin:0 auto;padding:18px 16px 44px}
+*{box-sizing:border-box;min-width:0}-webkit-tap-highlight-color:transparent}
+body{margin:0;overflow-x:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#14264a;background:linear-gradient(180deg,#071f4d 0,#0b3d91 340px,#dbe9ff 620px,#f4f8ff 100%);min-height:100vh}
+.wrap{width:100%;max-width:580px;margin:0 auto;padding:18px 16px 112px}
 .top{display:flex;align-items:center;justify-content:space-between;color:#fff;padding:4px 4px 16px}
 .top b{font-size:19px;letter-spacing:.2px}.top span{font-size:12.5px;opacity:.85;display:block;margin-top:2px}
 .top .pill{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);padding:7px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -38,7 +38,7 @@ p{line-height:1.55;margin:8px 0;font-size:16px}
 .btn-download{background:linear-gradient(90deg,#16a34a,#22c55e);color:#fff;box-shadow:0 14px 30px rgba(22,163,74,.4)}
 .btn-blue{background:linear-gradient(90deg,#0b3d91,#1463d8);color:#fff;box-shadow:0 14px 30px rgba(11,61,145,.35)}
 .valores{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
-.valor{border:2px solid #c9dcff;background:#f4f8ff;color:#0b3d91;border-radius:999px;padding:16px;font-size:19px;font-weight:900;cursor:pointer;transition:all .15s}
+.valor{min-width:0;overflow-wrap:anywhere;border:2px solid #c9dcff;background:#f4f8ff;color:#0b3d91;border-radius:999px;padding:16px;font-size:19px;font-weight:900;cursor:pointer;transition:all .15s}
 .valor.sel{background:linear-gradient(90deg,#0b3d91,#1463d8);color:#fff;border-color:transparent;box-shadow:0 12px 26px rgba(11,61,145,.35)}
 .custom{display:flex;gap:10px;margin-top:14px}
 .custom input{flex:1;font-size:17px;padding:15px 18px;border:2px solid #c9dcff;border-radius:999px;min-width:0;background:#fbfdff;outline:none}
@@ -49,10 +49,27 @@ p{line-height:1.55;margin:8px 0;font-size:16px}
 ul{margin:10px 0;padding:0;list-style:none}
 ul li{padding:11px 14px 11px 42px;position:relative;background:#f4f8ff;border-radius:18px;margin-top:9px;line-height:1.45;font-size:15.5px}
 ul li:before{content:"✓";position:absolute;left:14px;top:9px;width:20px;height:20px;border-radius:50%;background:#16a34a;color:#fff;font-size:13px;font-weight:900;display:flex;align-items:center;justify-content:center}
+.hero-badges{display:flex;flex-wrap:wrap;gap:8px}.free-heart{background:#fff;color:#d90429;box-shadow:0 8px 20px rgba(0,0,0,.25)}
+#doacao{scroll-margin-top:18px}.donate-card{position:relative;overflow:hidden;border:3px solid #ff8fa3;background:radial-gradient(circle at 92% 0,rgba(255,71,87,.22),transparent 36%),linear-gradient(180deg,#fff7f8,#fff);box-shadow:0 24px 52px rgba(225,29,46,.28)}
+.donate-card:before{content:"❤️";position:absolute;right:8px;top:-16px;font-size:96px;opacity:.12;transform:rotate(12deg);pointer-events:none}
+.donate-seal{display:inline-flex;align-items:center;gap:7px;background:linear-gradient(90deg,#e11d2e,#ff4757);color:#fff;border-radius:999px;padding:9px 15px;font-weight:900;font-size:13px;letter-spacing:.6px;box-shadow:0 12px 26px rgba(225,29,46,.38);animation:heartPulse 1.8s ease-in-out infinite}
+@keyframes heartPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+.donate-card h2{font-size:29px;line-height:1.12;color:#b3001b;margin-top:14px;max-width:92%}
+.donate-lead{font-size:17px!important}
+.donate-trust{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;position:relative;z-index:1}
+.donate-trust span{background:#fff;border:1.5px solid #ffc2cc;color:#8f1020;border-radius:999px;padding:8px 12px;font-size:13.5px;font-weight:800}
+.valor{position:relative;border-color:#ffb3c1;background:#fff;color:#b3001b;box-shadow:0 8px 20px rgba(225,29,46,.12)}
+.valor.sel{background:linear-gradient(90deg,#e11d2e,#ff4757);box-shadow:0 14px 30px rgba(225,29,46,.42)}
+.valor small{display:block;font-size:11px;letter-spacing:.5px;margin-top:3px}
+.btn-donate-main{background:linear-gradient(90deg,#e11d2e,#ff4757);color:#fff;box-shadow:0 14px 30px rgba(225,29,46,.42)}
+.sticky-actions{position:fixed;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));width:min(548px,calc(100% - 24px));z-index:50;display:grid;grid-template-columns:1.12fr 1fr;gap:10px;padding:10px;border-radius:999px;background:rgba(7,31,77,.88);backdrop-filter:blur(14px);box-shadow:0 20px 46px rgba(3,20,55,.45);border:1px solid rgba(255,255,255,.28)}
+.sticky-actions a{text-align:center;text-decoration:none;color:#fff;font-weight:900;border-radius:999px;padding:15px 10px;font-size:16px}
+.sticky-download{background:linear-gradient(90deg,#16a34a,#22c55e)}
+.sticky-donate{background:linear-gradient(90deg,#e11d2e,#ff4757);box-shadow:0 10px 24px rgba(225,29,46,.5)}
 footer{text-align:center;margin-top:24px;color:#40577c}
 footer a{color:#0b3d91;font-weight:800}
 </style>
-</head>
+<style>@media(max-width:430px){.hero h1{font-size:30px}.donate-card{padding:22px 18px}.donate-card h2{font-size:26px}.sticky-actions a{font-size:14px;padding:14px 6px}.top .pill{font-size:11px;padding:6px 9px}.valor{font-size:17px;padding:15px 8px}}</style></head>
 <body>
 <div class="wrap">
   <div class="top"><div><b>Prepara Téc · CuidaGo</b><span>Cuidador de idosos em casa ou no hospital</span></div><div class="pill">27 páginas</div></div>
@@ -62,7 +79,7 @@ footer a{color:#0b3d91;font-weight:800}
   <div class="hero">
     <img src="/guia-familia-hero.jpg" alt="Idosa sorrindo com a filha e a cuidadora em casa">
     <div class="fade">
-      <span class="free">EBOOK GRATUITO</span>
+      <div class="hero-badges"><span class="free">EBOOK GRATUITO</span><span class="free free-heart">❤️ DOAÇÃO OPCIONAL</span></div>
       <h1>Guia da Família</h1>
       <p>30 cuidados com idoso em casa, explicados de um jeito simples para quem cuida.</p>
     </div>
@@ -79,19 +96,20 @@ footer a{color:#0b3d91;font-weight:800}
     <p id="descricao" style="margin-top:16px">Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta — com checklist imprimível da rotina.</p>
     
     <a class="btn btn-download" id="baixar" href="/api/materiais/guia-familia/download">⬇️ BAIXAR GRÁTIS (PDF)</a>
-    <p class="small" style="text-align:center">Sem cadastro. O guia é seu de qualquer forma.</p>
+    <p class="small" style="text-align:center"><b>Sem cadastro e sem obrigação de doar.</b> O material é seu de qualquer forma.</p><a class="btn btn-donate-main" href="#doacao">❤️ Quero ajudar a manter grátis</a>
   </section>
 
-  <section class="card">
-    <h2>❤️ Se o guia te ajudar, contribua</h2>
-    <p>Contribuir é <b>opcional</b>. Sua contribuição mantém este material gratuito e ajuda a divulgar o <b>CuidaGo</b> para mais famílias que cuidam de idoso em casa ou no hospital.</p>
+  <section class="card donate-card" id="doacao">
+    <span class="donate-seal">❤️ DOAÇÃO OPCIONAL</span>
+    <h2>Ajude a manter este ebook GRÁTIS</h2>
+    <p class="donate-lead">Se este material te ajudar, escolha um valor abaixo. Sua doação mantém os ebooks gratuitos e ajuda a divulgar o <b>CuidaGo</b> para mais famílias.</p><div class="donate-trust"><span>✅ Download já liberado</span><span>❤️ Doar é opcional</span><span>⚡ Pix já preenchido</span></div>
     <p class="small"><b>Quem recebe:</b> Prepara Téc / CuidaGo — CNPJ 64.998.640/0001-15 (MEI Aline Fernandes Ferreira). Pagamento seguro pelo Asaas, no Pix ou cartão.</p>
     <div class="valores" id="valores"></div>
     <div class="custom">
       <input id="outro" type="number" inputmode="decimal" min="1" max="1000" step="0.01" placeholder="Outro valor (R$)">
       <button class="valor" id="btn-outro" type="button" style="flex:0 0 auto">Contribuir</button>
     </div>
-    <button class="btn btn-blue" id="btn-livre" type="button">Contribuir com valor livre</button>
+    <button class="btn btn-donate-main" id="btn-livre" type="button">❤️ Contribuir com valor livre</button>
     <div class="erro" id="erro"></div>
     <p class="small">No Pix, o valor já vai preenchido — é só escanear ou copiar e pagar, sem digitar valor nem dados. Cartão na página segura do Asaas.</p>
     <div id="pix-box" style="display:none;text-align:center;margin-top:18px;background:#f4f8ff;border-radius:26px;padding:22px 18px">
@@ -116,6 +134,10 @@ footer a{color:#0b3d91;font-weight:800}
     Material educativo: não substitui médico, enfermeiro ou atendimento de urgência. Em emergência, ligue 192.
   </footer>
 </div>
+<nav class="sticky-actions" aria-label="Baixar ou doar">
+  <a class="sticky-download" id="baixar-fixo" href="/api/materiais/guia-familia/download">⬇️ BAIXAR GRÁTIS</a>
+  <a class="sticky-donate" href="#doacao">❤️ DOAR</a>
+</nav>
 <script>
 (function(){
   var materialId = new URLSearchParams(location.search).get('id') || 'guia-familia';
@@ -127,7 +149,7 @@ footer a{color:#0b3d91;font-weight:800}
     var box=document.getElementById('valores'); box.innerHTML='';
     vals.forEach(function(v){
       var b=document.createElement('button'); b.type='button'; b.className='valor'+(v===selecionado?' sel':'');
-      b.textContent=brl(v);
+      b.innerHTML='❤️ '+brl(v)+(v===19.9?'<small>MAIS ESCOLHIDO</small>':'');
       b.onclick=function(){ selecionado=v; renderValores(vals); contribuir(v); };
       box.appendChild(b);
     });
@@ -139,7 +161,7 @@ footer a{color:#0b3d91;font-weight:800}
     document.getElementById('titulo').textContent=m.title; document.title=m.title+' (grátis) | Prepara Téc / CuidaGo'; document.querySelector('.hero h1').textContent=m.title;
     if(m.description) document.getElementById('descricao').textContent=m.description;
     if(m.coverUrl) document.getElementById('capa').src=m.coverUrl;
-    document.getElementById('baixar').href=m.downloadUrl;
+    document.getElementById('baixar').href=m.downloadUrl; document.getElementById('baixar-fixo').href=m.downloadUrl;
     if(m.valores&&m.valores.length){ selecionado=m.valores[Math.min(1,m.valores.length-1)]; renderValores(m.valores); }
   }).catch(function(){});
   function contribuir(valor){
