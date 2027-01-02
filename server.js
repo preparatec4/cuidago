@@ -7541,7 +7541,7 @@ async function handleApi(req, res, pathname, body) {
       materiais: db.materiais.map(m => ({ ...materialPublic(m), active: m.active !== false,
         hasFile: !!(m.fileDataUrl || m.fileUrl), fileUrl: m.fileUrl || null,
         coverUrl: m.coverUrl || null, hasCover: !!(m.coverDataUrl || m.coverUrl),
-        createdAt: m.createdAt || null, updatedAt: m.updatedAt || null })),
+        createdAt: m.createdAt || null, updatedAt: m.updatedAt || null, lastDownloadAt: m.lastDownloadAt || null })),
       contribuicoes: (db.contribuicoes || []).slice(-100).reverse(),
       totals: contribuicaoTotals(),
       downloadsTotal: db.materiais.reduce((a, m) => a + (m.downloads || 0), 0),

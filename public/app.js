@@ -8142,6 +8142,10 @@ function viewManagerMateriais(){
     <div><b>${(data.materiais||[]).length}</b><span>materiais cadastrados</span></div>
     <div><b>${data.pagamentoReal?'✅ Asaas ligado':'⚠️ Asaas desligado'}</b><span>contribuição</span></div>
   </div>`;
+  const ranking=[...(data.materiais||[])].sort((x,y)=>(y.downloads||0)-(x.downloads||0));
+  const maxDl=Math.max(1,...ranking.map(m=>m.downloads||0));
+  h+=`<div class="card" style="border:3px solid #d90429;background:linear-gradient(180deg,#fff5f6,#fff)"><h2 style="margin:0 0 4px;font-size:26px">⬇️ Downloads dos ebooks: ${data.downloadsTotal||0}</h2><p class="small muted" style="margin:0 0 12px">Acompanhe aqui quantas vezes cada ebook foi baixado. Atualiza sozinho a cada download na página pública.</p>`+
+    ranking.map((m,i)=>`<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline"><span style="font-weight:700">${i+1}º ${esc(m.title)}</span><b style="font-size:24px;color:#d90429;white-space:nowrap">${m.downloads||0} ⬇️</b></div><div style="height:14px;background:#e8edf5;border-radius:99px;overflow:hidden"><div style="height:100%;width:${Math.round(((m.downloads||0)/maxDl)*100)}%;background:linear-gradient(90deg,#073b8f,#d90429);border-radius:99px"></div></div>${m.lastDownloadAt?`<span class="small muted">último download: ${new Date(m.lastDownloadAt).toLocaleString('pt-BR')}</span>`:''}</div>`).join('')+`</div>`;
   const editing=(data.materiais||[]).find(m=>m.id===A.editMaterialId)||null;
   h+=`<div class="card" style="border:2px solid var(--blue)"><h3 style="margin-top:0">${editing?'✏️ Editar material':'➕ Colocar novo material'}</h3>
   <p class="small muted">PDF ou imagem até ~12 MB. Capa em imagem até ~3 MB. Valores de contribuição separados por ponto e vírgula (ex.: 9,90; 19,90) (a pessoa também pode contribuir valor livre).</p>
@@ -8161,7 +8165,7 @@ function viewManagerMateriais(){
     <div class="row" style="align-items:flex-start">
       ${m.coverUrl?`<img src="${esc(m.coverUrl)}" alt="" style="width:64px;border-radius:8px">`:''}
       <div style="flex:1;min-width:200px"><b>${esc(m.title)}</b><br>
-      <span class="small muted">${m.active?'🟢 Ativo na página':'⏸️ Desativado'} · ⬇️ ${m.downloads||0} download(s) · valores: ${(m.valores||[]).map(v=>BRL(v)).join(' · ')}</span><br>
+      <span class="small muted">${m.active?'🟢 Ativo na página':'⏸️ Desativado'} · <b style="font-size:18px;color:#d90429">⬇️ ${m.downloads||0} download(s)</b> · valores: ${(m.valores||[]).map(v=>BRL(v)).join(' · ')}</span><br>
       <span class="small">${esc(m.description||'')}</span></div>
     </div>
     <div class="row" style="flex-wrap:wrap;margin-top:8px">
