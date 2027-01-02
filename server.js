@@ -7469,8 +7469,10 @@ async function handleApi(req, res, pathname, body) {
       const payload = { name: 'Contribuição — ' + m.title.slice(0, 80),
         description: 'Contribuição voluntária para manter o material gratuito e divulgar o CuidaGo. Quem recebe: Prepara Téc / CuidaGo, CNPJ 64.998.640/0001-15. O guia é gratuito de qualquer forma.',
         billingType: 'UNDEFINED', chargeType: 'DETACHED', dueDateLimitDays: 30,
-        notificationEnabled: false,
-        callback: { successUrl: 'https://cuidagoapp.com.br/guia-familia?obrigado=1', autoRedirect: true } };
+        notificationEnabled: false };
+      // Sem callback: Asaas exige dominio cadastrado na conta p/ successUrl
+      // (erro 2027-01-02 "Nenhum dominio configurado"); link sem retorno
+      // automatico funciona e webhook confirma o pagamento.
       if (valor != null) payload.value = valor;
       let created;
       try { created = await asaasRequest('POST', '/paymentLinks', payload); }
