@@ -402,7 +402,7 @@ function setTabbar(){
     ? [['home','Minhas missões','🛒'],['new','Lançar missão','＋'],['messages','Mensagens','✉'],['account','Conta','⚙']]
     : A.user.role === 'worker'
     ? [['home','Missões','🧺'],['wallet','Carteira','💰'],['messages','Mensagens','✉'],['account','Conta','⚙']]
-    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['missions','Missões Empresas','🛒'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['distribui','Alertas Push','📣'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
+    : [['dashboard','Painel','▦'],['orders','Pedidos','🧾'],['missions','Missões Empresas','🛒'],['rentals','Locações','🛏️'],['passwords','Senhas','🔑'],['radar','Radar','◎'],['buscador','Buscador de Clientes','🔎'],['mega','Mega Aulão','🎓'],['materiais','Materiais','📚'],['distribui','Alertas Push','📣'],['alerts','Mensagens','✉'],['people','Pessoas','⚇'],['monitoring','Mapa','◎'],['statement','Extrato','💰'],['finances','Finanças','▤'],['prices','Preços','R$'],['ads','Anúncios','▣']];
   bar.classList.remove('hidden');
   bar.classList.toggle('tabbar-manager', A.user.role==='manager');
   bar.innerHTML = tabs.map(([id,label,ic]) => `<button class="${A.tab===id?'on':''}" onclick="A.goTab('${id}')"><span class="ic">${ic}</span>${label}${id==='messages'&&A.unreadMessages>0?`<span class="msg-badge blink">${A.unreadMessages}</span>`:''}${id==='passwords'&&A.managerPasswordPending>0?`<span class="msg-badge blink">${A.managerPasswordPending}</span>`:''}${id==='rentals'&&A.managerRentalPending>0?`<span class="msg-badge blink">${A.managerRentalPending}</span>`:''}</button>`).join('');
@@ -425,6 +425,7 @@ A.goTab = function(tab){ A.tab = tab; A.currentOrder = null; A.currentChat = nul
   if (A.user && A.user.role==='manager' && tab==='radar') A.refreshManagerLeads();
   if (A.user && A.user.role==='manager' && tab==='buscador') A.refreshBuscador();
   if (A.user && A.user.role==='manager' && tab==='mega') A.refreshMega();
+  if (A.user && A.user.role==='manager' && tab==='materiais') A.refreshMateriais();
   if (A.user && A.user.role==='manager' && tab==='distribui') A.refreshDistribui();
   if (tab==='rentals' && A.user && A.user.role==='manager') A.refreshManagerRentals();
   if (tab==='missions' && A.user && A.user.role==='manager') A.refreshManagerMissions();
@@ -6445,6 +6446,7 @@ function viewManager(){
   if (A.tab==='radar') return viewManagerRadar();
   if (A.tab==='buscador') return viewManagerBuscador();
   if (A.tab==='mega') return viewManagerMega();
+  if (A.tab==='materiais') return viewManagerMateriais();
   if (A.tab==='distribui') return viewManagerDistribui();
   if (A.tab==='alerts') return viewManagerAlerts();
   if (A.tab==='rentals') return viewManagerRentals();
@@ -8065,6 +8067,118 @@ A.exportMegaCsv = function(){
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download='mega-aulao-inscritos.csv'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 };
+
+/* ---------- 📚 Materiais gratuitos + contribuições (Bruno 2027-01-02) ----------
+   Página pública /guia-familia: download grátis + contribuição opcional
+   Asaas. Aqui a Gestora coloca/edita materiais e vê downloads/contribuições. */
+A.refreshMateriais = async function(){
+  try { A.manager.materiais = await api('GET','/manager/materiais');
+    if (A.tab==='materiais' && !isEditing()) render();
+  } catch(e){ if (A.tab==='materiais'){ A.err=e.message; render(); } }
+};
+function materiaisApply(r,msg){ A.manager.materiais=r; A.msg=msg||''; A.err=''; A.editMaterialId=''; render(); }
+function readFileDataUrl(file){
+  return new Promise((resolve,reject)=>{
+    if(!file) return resolve(null);
+    const r=new FileReader();
+    r.onload=()=>resolve({dataUrl:r.result,name:file.name});
+    r.onerror=()=>reject(new Error('Não consegui ler o arquivo '+file.name));
+    r.readAsDataURL(file);
+  });
+}
+A.saveMaterial = async function(ev){
+  ev.preventDefault();
+  const f=new FormData(ev.target);
+  const id=String(f.get('id')||'');
+  try{
+    const file=await readFileDataUrl(ev.target.querySelector('input[name=file]').files[0]);
+    const cover=await readFileDataUrl(ev.target.querySelector('input[name=cover]').files[0]);
+    const payload={ title:f.get('title'), description:f.get('description'),
+      valores:String(f.get('valores')||''), active:f.get('active')==='on' };
+    if(file){ payload.fileDataUrl=file.dataUrl; payload.fileName=file.name; }
+    if(cover){ payload.coverDataUrl=cover.dataUrl; }
+    if(id) await api('PATCH','/manager/materiais/'+encodeURIComponent(id),payload);
+    else await api('POST','/manager/materiais',payload);
+    const r=await api('GET','/manager/materiais');
+    materiaisApply(r, id?'✅ Material atualizado — a página pública já reflete.':'✅ Material publicado na página /guia-familia.');
+  }catch(e){ A.err=e.message; render(); }
+  return false;
+};
+A.editMaterial = function(id){ A.editMaterialId=id||''; render(); window.scrollTo(0,0); };
+A.toggleMaterial = async function(id,active){
+  try{ await api('PATCH','/manager/materiais/'+encodeURIComponent(id),{active:!!active});
+    materiaisApply(await api('GET','/manager/materiais'), active?'✅ Material ativado na página pública.':'⏸️ Material desativado — some da página pública, downloads param.');
+  }catch(e){ A.err=e.message; render(); }
+};
+A.deleteMaterial = async function(id){
+  const m=((A.manager.materiais||{}).materiais||[]).find(x=>x.id===id);
+  if(!confirm('Excluir o material "'+(m?m.title:id)+'"?\n\nSai da página pública e o arquivo enviado é apagado. Contribuições já feitas continuam registradas.')) return;
+  try{ await api('DELETE','/manager/materiais/'+encodeURIComponent(id));
+    materiaisApply(await api('GET','/manager/materiais'),'🗑️ Material excluído.');
+  }catch(e){ A.err=e.message; render(); }
+};
+A.syncContribuicoes = async function(){
+  try{ const r=await api('POST','/manager/materiais/sync-contribuicoes',{});
+    A.msg='🔄 Conferido no Asaas: '+(r.found||0)+' contribuição(ões) localizada(s). Total pago: '+BRL((r.totals||{}).somaPaga||0)+'.';
+    A.refreshMateriais();
+  }catch(e){ A.err=e.message; render(); }
+};
+function viewManagerMateriais(){
+  const data=A.manager.materiais;
+  let h=`<h1>📚 Materiais e Guia da Família</h1>${banner()}
+  <p class="muted small"><b>Só você, Gestora, vê esta aba.</b> A página pública é <b>cuidagoapp.com.br/guia-familia</b>: a família baixa o material <b>grátis</b> e, se quiser, contribui pelo Asaas (Pix/cartão, valor sugerido ou livre). Quem recebe aparece na página: Prepara Téc / CuidaGo, CNPJ 64.998.640/0001-15.</p>
+  <div class="row" style="flex-wrap:wrap;margin-bottom:10px">
+    <a class="btn btn-blue btn-sm" href="/guia-familia" target="_blank" rel="noopener">👀 Abrir a página do guia</a>
+    <button class="btn btn-ghost btn-sm" onclick="A.refreshMateriais()">↻ Atualizar</button>
+    <button class="btn btn-ghost btn-sm" onclick="A.syncContribuicoes()">🔄 Conferir contribuições no Asaas</button>
+  </div>`;
+  if(!data) return h+`<div class="empty">Carregando materiais…</div>`;
+  const t=data.totals||{};
+  h+=`<div class="monitor-stats">
+    <div><b>${data.downloadsTotal||0}</b><span>downloads no total</span></div>
+    <div><b>${t.pagas||0}</b><span>contribuições pagas</span></div>
+    <div><b>${BRL(t.somaPaga||0)}</b><span>contribuído (bruto)</span></div>
+    <div><b>${BRL(t.somaLiquida||0)}</b><span>líquido registrado</span></div>
+    <div><b>${(data.materiais||[]).length}</b><span>materiais cadastrados</span></div>
+    <div><b>${data.pagamentoReal?'✅ Asaas ligado':'⚠️ Asaas desligado'}</b><span>contribuição</span></div>
+  </div>`;
+  const editing=(data.materiais||[]).find(m=>m.id===A.editMaterialId)||null;
+  h+=`<div class="card" style="border:2px solid var(--blue)"><h3 style="margin-top:0">${editing?'✏️ Editar material':'➕ Colocar novo material'}</h3>
+  <p class="small muted">PDF ou imagem até ~12 MB. Capa em imagem até ~3 MB. Valores de contribuição separados por ponto e vírgula (ex.: 9,90; 19,90) (a pessoa também pode contribuir valor livre).</p>
+  <form onsubmit="return A.saveMaterial(event)">
+    <input type="hidden" name="id" value="${editing?esc(editing.id):''}">
+    <label>Título</label><input name="title" required maxlength="140" value="${editing?esc(editing.title):''}" placeholder="Ex.: Guia da Família — 30 cuidados com idoso em casa">
+    <label>Descrição (aparece na página)</label><textarea name="description" rows="3" maxlength="1200" placeholder="O que a família aprende com este material">${editing?esc(editing.description||''):''}</textarea>
+    <div class="row"><div><label>Arquivo (PDF/imagem)${editing?' — deixe vazio p/ manter o atual':''}</label><input type="file" name="file" accept="application/pdf,image/png,image/jpeg,image/webp"></div>
+    <div><label>Capa (imagem)${editing?' — vazio mantém':''}</label><input type="file" name="cover" accept="image/png,image/jpeg,image/webp"></div></div>
+    <div class="row"><div><label>Valores sugeridos (R$)</label><input name="valores" value="${editing?esc((editing.valores||[]).map(v=>String(v).replace('.',',')).join('; ')):'9,90; 19,90; 29,90; 49,90'}"></div>
+    <div><label>Na página pública</label><label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" name="active" ${!editing||editing.active?'checked':''} style="width:auto;margin:0"> Ativo (família vê e baixa)</label></div></div>
+    <button class="btn btn-green" type="submit">${editing?'Salvar alterações':'Publicar material'}</button>
+    ${editing?`<button class="btn btn-ghost" type="button" onclick="A.editMaterial('')">Cancelar edição</button>`:''}
+  </form></div>`;
+  h+=`<h2>Materiais (${(data.materiais||[]).length})</h2>`;
+  h+=(data.materiais||[]).length ? data.materiais.map(m=>`<div class="card">
+    <div class="row" style="align-items:flex-start">
+      ${m.coverUrl?`<img src="${esc(m.coverUrl)}" alt="" style="width:64px;border-radius:8px">`:''}
+      <div style="flex:1;min-width:200px"><b>${esc(m.title)}</b><br>
+      <span class="small muted">${m.active?'🟢 Ativo na página':'⏸️ Desativado'} · ⬇️ ${m.downloads||0} download(s) · valores: ${(m.valores||[]).map(v=>BRL(v)).join(' · ')}</span><br>
+      <span class="small">${esc(m.description||'')}</span></div>
+    </div>
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">
+      <a class="btn btn-ghost btn-sm" href="${esc(m.downloadUrl)}" target="_blank" rel="noopener">⬇️ Baixar arquivo</a>
+      <button class="btn btn-ghost btn-sm" onclick="A.editMaterial('${esc(m.id)}')">✏️ Editar</button>
+      <button class="btn btn-ghost btn-sm" onclick="A.toggleMaterial('${esc(m.id)}',${m.active?'false':'true'})">${m.active?'⏸️ Desativar':'🟢 Ativar'}</button>
+      <button class="btn btn-ghost btn-sm" style="color:#b00020;border-color:#e5a3ad" onclick="A.deleteMaterial('${esc(m.id)}')">🗑️ Excluir</button>
+    </div></div>`).join('')
+    : `<div class="empty">Nenhum material ainda. Coloque o primeiro no formulário acima.</div>`;
+  const contribs=data.contribuicoes||[];
+  h+=`<h2>💰 Contribuições (${contribs.length})</h2>`;
+  h+=contribs.length ? contribs.map(c=>`<div class="card"><div class="kv"><span>${c.status==='pago'?'✅ Paga':c.status==='estornado'?'↩️ Estornada':'⏳ Aguardando'} · ${esc(c.materialId||'')}</span><b>${c.valor!=null?BRL(c.valor):'valor livre'}</b></div>
+    <p class="small muted" style="margin:4px 0 0">${c.createdAt?new Date(c.createdAt).toLocaleString('pt-BR'):''}${c.paidAt?' · paga em '+new Date(c.paidAt).toLocaleString('pt-BR'):''}${c.metodo?' · '+esc(c.metodo):''}${c.valorLiquido!=null?' · líquido '+BRL(c.valorLiquido):''}</p></div>`).join('')
+    : `<div class="empty">Nenhuma contribuição ainda. Divulgue cuidagoapp.com.br/guia-familia no status, story e reel — download é grátis, contribuição é opcional.</div>`;
+  return h;
+}
+
 function viewManagerMega(){
   const data=A.manager.mega;
   let h=`<h1>🎓 Mega Aulão</h1>${banner()}

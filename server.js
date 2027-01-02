@@ -2547,6 +2547,9 @@ function seedData() {
   return {
     users: [],
     orders: [],
+    materiais: [],
+    contribuicoes: [],
+    materiaisLinks: {},
     messages: [],
     walletEntries: [],
     settings: {
@@ -7144,7 +7147,7 @@ const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp',
   '.webmanifest': 'application/manifest+json; charset=utf-8', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg',
-  '.apk': 'application/vnd.android.package-archive',
+  '.pdf': 'application/pdf', '.apk': 'application/vnd.android.package-archive',
   '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
 // Páginas públicas de SEO (Google orgânico): URL limpa -> arquivo .html em public/
@@ -7167,6 +7170,71 @@ function staticEntry(file) {
   if (data.length <= 1024 * 1024) staticCache.set(file, entry);
   return entry;
 }
+
+// ---- Materiais gratuitos + contribuicao voluntaria (Bruno 2027-01-02) ----
+// Pagina publica /guia-familia: download gratis sempre; contribuicao
+// opcional via link de pagamento Asaas (criado so no clique, valor
+// sugerido ou livre). Quem recebe: Prepara Tec/CuidaGo CNPJ MEI.
+// Gestora cadastra/edita materiais (PDF/imagem, titulo, descricao,
+// ativo, valores) e ve downloads + contribuicoes.
+function ensureMateriais() {
+  if (!Array.isArray(db.materiais)) db.materiais = [];
+  if (!Array.isArray(db.contribuicoes)) db.contribuicoes = [];
+  if (!db.materiaisLinks || typeof db.materiaisLinks !== 'object') db.materiaisLinks = {};
+  if (!db.materiais.some(m => m.id === 'guia-familia')) {
+    db.materiais.unshift({
+      id: 'guia-familia',
+      title: 'Guia da Família — 30 cuidados com idoso em casa',
+      description: 'Queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.',
+      fileName: 'guia-familia-30-cuidados.pdf',
+      fileUrl: '/guia-familia-30-cuidados.pdf',
+      coverUrl: '/guia-familia-capa.jpg',
+      active: true, downloads: 0,
+      valores: [9.9, 19.9, 29.9, 49.9],
+      createdAt: Date.now(), updatedAt: Date.now(),
+    });
+  }
+  return db.materiais;
+}
+function materialPublic(m) {
+  return { id: m.id, title: m.title, description: m.description || '',
+    coverUrl: m.coverDataUrl || m.coverUrl || null,
+    fileName: m.fileName || 'material.pdf',
+    valores: Array.isArray(m.valores) && m.valores.length ? m.valores : [9.9, 19.9, 29.9, 49.9],
+    downloads: m.downloads || 0, active: m.active !== false,
+    downloadUrl: '/api/materiais/' + encodeURIComponent(m.id) + '/download' };
+}
+function contribuicaoTotals() {
+  const list = db.contribuicoes || [];
+  const pagas = list.filter(c => c.status === 'pago');
+  return { total: list.length, pagas: pagas.length,
+    somaPaga: round2(pagas.reduce((a, c) => a + (Number(c.valor) || 0), 0)),
+    somaLiquida: round2(pagas.reduce((a, c) => a + (Number(c.valorLiquido != null ? c.valorLiquido : c.valor) || 0), 0)) };
+}
+function upsertContribuicaoPaga(pay) {
+  ensureMateriais();
+  const linkId = pay.paymentLink || null;
+  const linkInfo = linkId ? Object.values(db.materiaisLinks).find(l => l && l.linkId === linkId) : null;
+  if (!linkInfo && !(db.contribuicoes || []).some(c => c.linkId === linkId && linkId)) return false;
+  const confirmed = ['CONFIRMED','RECEIVED','RECEIVED_IN_CASH'].includes(pay.status);
+  const refunded = ['REFUNDED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE'].includes(pay.status);
+  let c = (db.contribuicoes || []).find(x => x.chargeId === pay.id);
+  if (!c) c = (db.contribuicoes || []).find(x => x.linkId === linkId && !x.chargeId && x.status === 'aguardando');
+  if (!c) {
+    c = { id: nextId('contrib'), materialId: (linkInfo && linkInfo.materialId) || 'guia-familia',
+      linkId, status: 'aguardando', createdAt: Date.now() };
+    db.contribuicoes.push(c);
+  }
+  c.chargeId = pay.id;
+  c.valor = Number(pay.value) || c.valor || null;
+  c.valorLiquido = pay.netValue != null ? Number(pay.netValue) : c.valorLiquido || null;
+  c.metodo = pay.billingType || c.metodo || null;
+  if (confirmed) { c.status = 'pago'; c.paidAt = c.paidAt || Date.now(); }
+  else if (refunded) { c.status = 'estornado'; }
+  c.updatedAt = Date.now();
+  return true;
+}
+
 function serveStatic(req, res, pathname, search) {
   const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   const seoSlug = cleanPath.toLowerCase().replace(/^\/+/, '');
@@ -7195,7 +7263,7 @@ function serveStatic(req, res, pathname, search) {
   }
   let decodedPath = cleanPath;
   try { decodedPath = decodeURIComponent(cleanPath); } catch (e) { return sendErr(res, 400, 'bad path'); }
-  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'alerta' ? 'alerta.html' : seoSlug === 'disparo-comercios' ? 'disparo-comercios.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
+  let rel = cleanPath === '/' ? 'index.html' : seoSlug === 'baixar' ? 'baixar.html' : seoSlug === 'guia-familia' ? 'guia-familia.html' : seoSlug === 'alerta' ? 'alerta.html' : seoSlug === 'disparo-comercios' ? 'disparo-comercios.html' : (seoSlug === 'alertas' || seoSlug === 'receber') ? 'alertas.html' : SEO_PAGES.has(seoSlug) ? seoSlug + '.html' : decodedPath.replace(/^\/+/, '');
   if (rel.includes('..')) return sendErr(res, 400, 'bad path');
   let file = path.join(PUBLIC_DIR, rel);
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -7207,7 +7275,7 @@ function serveStatic(req, res, pathname, search) {
   const versioned = /[?&]v=/.test(String(search || ''));
   const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'ETag': entry.etag };
   if (versioned && (rel === 'app.js' || rel === 'style.css' || /^tutorial-(cliente|cuidador|motorista)(-poster)?\.(mp4|jpg)$/.test(rel))) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'alerta.html' || rel === 'alertas.html' || rel === 'disparo-comercios.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
+  else if (rel === 'index.html' || rel === 'sw.js' || rel === 'baixar.html' || rel === 'guia-familia.html' || rel === 'alerta.html' || rel === 'alertas.html' || rel === 'disparo-comercios.html' || rel === 'cuidago.apk' || SEO_PAGES.has(rel.replace(/\.html$/, ''))) headers['Cache-Control'] = 'no-cache';
   if (rel === 'cuidago.apk') headers['Content-Disposition'] = 'attachment; filename="cuidago.apk"';
   else if (!headers['Cache-Control']) headers['Cache-Control'] = 'public, max-age=86400, stale-while-revalidate=604800';
   if (req.headers['if-none-match'] === entry.etag && !req.headers.range) {
@@ -7353,6 +7421,140 @@ async function handleApi(req, res, pathname, body) {
     db.incidents.push(inc); await saveDb();
     return sendJson(res, 201, { ok:true, protocol, message:'Ocorrência registrada. Guarde o protocolo '+protocol+'. Em crime/emergência, acione 190/192 e preserve provas.' });
   }
+
+  // ---- Materiais gratuitos / guia da familia (Bruno 2027-01-02) ----
+  if (method === 'GET' && pathname === '/api/materiais') {
+    ensureMateriais();
+    return sendJson(res, 200, { materiais: db.materiais.filter(m => m.active !== false).map(materialPublic),
+      recebedor: 'Prepara Téc / CuidaGo — CNPJ 64.998.640/0001-15 (MEI Aline Fernandes Ferreira)' });
+  }
+  if (method === 'GET' && /^\/api\/materiais\/[^/]+\/download$/.test(pathname)) {
+    ensureMateriais();
+    const mid = decodeURIComponent(pathname.split('/')[3]);
+    const m = db.materiais.find(x => x.id === mid);
+    if (!m || m.active === false) return sendErr(res, 404, 'Material não encontrado ou desativado.');
+    if (authRateLimited(req, 'material-download', 120, 15 * 60000, true)) return sendErr(res, 429, 'Muitos downloads seguidos. Aguarde um pouco.');
+    m.downloads = (m.downloads || 0) + 1; m.lastDownloadAt = Date.now();
+    await saveDb();
+    if (m.fileDataUrl) {
+      const mm = /^data:([^;]+);base64,(.+)$/.exec(m.fileDataUrl);
+      if (mm) {
+        const data = Buffer.from(mm[2], 'base64');
+        res.writeHead(200, { 'Content-Type': mm[1], 'Content-Length': data.length,
+          'Content-Disposition': 'attachment; filename="' + String(m.fileName || 'material.pdf').replace(/"/g, '') + '"',
+          'Cache-Control': 'no-store' });
+        return res.end(data);
+      }
+    }
+    if (m.fileUrl) { res.writeHead(302, { Location: m.fileUrl, 'Cache-Control': 'no-store' }); return res.end(); }
+    return sendErr(res, 404, 'Arquivo ainda não enviado. Fale com a Prepara Téc no WhatsApp 31 98260-3167.');
+  }
+  if (method === 'POST' && pathname === '/api/materiais/contribuir') {
+    ensureMateriais();
+    if (authRateLimited(req, 'contribuir', 30, 15 * 60000, true)) return sendErr(res, 429, 'Muitas tentativas. Aguarde um pouco.');
+    const mid = String((body || {}).materialId || 'guia-familia');
+    const m = db.materiais.find(x => x.id === mid && x.active !== false);
+    if (!m) return sendErr(res, 404, 'Material não encontrado.');
+    let valor = (body || {}).valor == null || (body || {}).valor === '' ? null : round2(Number(body.valor));
+    if (valor != null && (!(valor >= 1) || valor > 1000)) return sendErr(res, 400, 'Valor de contribuição entre R$ 1,00 e R$ 1.000,00 — ou escolha valor livre.');
+    if (!pagamentoReal()) return sendErr(res, 503, 'Contribuição indisponível no momento. O guia continua gratuito — baixe normalmente.');
+    const key = mid + '|' + (valor == null ? 'livre' : valor.toFixed(2));
+    let link = db.materiaisLinks[key];
+    if (!link || !link.url) {
+      const payload = { name: 'Contribuição — ' + m.title.slice(0, 80),
+        description: 'Contribuição voluntária para manter o material gratuito e divulgar o CuidaGo. Quem recebe: Prepara Téc / CuidaGo, CNPJ 64.998.640/0001-15. O guia é gratuito de qualquer forma.',
+        billingType: 'UNDEFINED', chargeType: 'DETACHED', dueDateLimitDays: 30,
+        notificationEnabled: false,
+        callback: { successUrl: 'https://cuidagoapp.com.br/guia-familia?obrigado=1', autoRedirect: true } };
+      if (valor != null) payload.value = valor;
+      let created;
+      try { created = await asaasRequest('POST', '/paymentLinks', payload); }
+      catch (e) { return sendErr(res, 502, 'Não consegui abrir a contribuição agora: ' + e.message + ' O guia continua gratuito.'); }
+      link = { linkId: created.id, url: created.url, materialId: mid, valor, createdAt: Date.now() };
+      db.materiaisLinks[key] = link;
+    }
+    db.contribuicoes.push({ id: nextId('contrib'), materialId: mid, valor,
+      linkId: link.linkId, chargeId: null, status: 'aguardando', createdAt: Date.now() });
+    await saveDb();
+    return sendJson(res, 200, { ok: true, url: link.url, valor,
+      message: 'Você vai para a página segura do Asaas. Pix ou cartão, contribuição opcional — o guia já é seu.' });
+  }
+  if (method === 'GET' && pathname === '/api/manager/materiais') {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    ensureMateriais();
+    return sendJson(res, 200, {
+      materiais: db.materiais.map(m => ({ ...materialPublic(m), active: m.active !== false,
+        hasFile: !!(m.fileDataUrl || m.fileUrl), fileUrl: m.fileUrl || null,
+        coverUrl: m.coverUrl || null, hasCover: !!(m.coverDataUrl || m.coverUrl),
+        createdAt: m.createdAt || null, updatedAt: m.updatedAt || null })),
+      contribuicoes: (db.contribuicoes || []).slice(-100).reverse(),
+      totals: contribuicaoTotals(),
+      downloadsTotal: db.materiais.reduce((a, m) => a + (m.downloads || 0), 0),
+      pagamentoReal: pagamentoReal() });
+  }
+  if (method === 'POST' && pathname === '/api/manager/materiais/sync-contribuicoes') {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    ensureMateriais();
+    if (!pagamentoReal()) return sendErr(res, 503, 'Pagamento real não configurado.');
+    let found = 0;
+    for (const link of Object.values(db.materiaisLinks)) {
+      if (!link || !link.linkId) continue;
+      try {
+        const r = await asaasRequest('GET', '/payments?paymentLink=' + encodeURIComponent(link.linkId) + '&limit=100');
+        for (const pay of (r.data || [])) if (upsertContribuicaoPaga(pay)) found++;
+      } catch (e) { /* link antigo pode nao listar; webhook continua valendo */ }
+    }
+    await saveDb();
+    return sendJson(res, 200, { ok: true, found, totals: contribuicaoTotals(),
+      contribuicoes: (db.contribuicoes || []).slice(-100).reverse() });
+  }
+  if ((method === 'POST' && pathname === '/api/manager/materiais') ||
+      ((method === 'PATCH' || method === 'PUT') && /^\/api\/manager\/materiais\/[^/]+$/.test(pathname))) {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    ensureMateriais();
+    const b = body || {};
+    let m = null;
+    if (method === 'POST') { m = { id: nextId('mat'), downloads: 0, createdAt: Date.now() }; }
+    else { m = db.materiais.find(x => x.id === decodeURIComponent(pathname.split('/').pop())); if (!m) return sendErr(res, 404, 'Material não encontrado.'); }
+    const title = String(b.title != null ? b.title : (m.title || '')).trim().slice(0, 140);
+    if (title.length < 3) return sendErr(res, 400, 'Dê um título ao material.');
+    m.title = title;
+    if (b.description != null) m.description = String(b.description).trim().slice(0, 1200);
+    if (b.active != null) m.active = !!b.active; else if (m.active == null) m.active = true;
+    if (b.valores != null) {
+      const vals = (Array.isArray(b.valores) ? b.valores : String(b.valores).split(/[;\s]+/))
+        .map(v => round2(Number(String(v).replace(',', '.')))).filter(v => v >= 1 && v <= 1000);
+      m.valores = [...new Set(vals)].slice(0, 6);
+      if (!m.valores.length) m.valores = [9.9, 19.9, 29.9, 49.9];
+    }
+    if (b.fileDataUrl) {
+      const mm = /^data:(application\/pdf|image\/(png|jpeg|webp));base64,/.exec(String(b.fileDataUrl));
+      if (!mm) return sendErr(res, 400, 'Arquivo precisa ser PDF ou imagem (PNG/JPG/WebP).');
+      if (String(b.fileDataUrl).length > 17 * 1024 * 1024) return sendErr(res, 400, 'Arquivo grande demais (máx. ~12 MB). Comprima o PDF e tente de novo.');
+      m.fileDataUrl = String(b.fileDataUrl); m.fileUrl = null;
+      m.fileName = String(b.fileName || 'material.pdf').slice(0, 120);
+    }
+    if (b.coverDataUrl) {
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(String(b.coverDataUrl))) return sendErr(res, 400, 'Capa precisa ser imagem (PNG/JPG/WebP).');
+      if (String(b.coverDataUrl).length > 4.5 * 1024 * 1024) return sendErr(res, 400, 'Capa grande demais (máx. ~3 MB).');
+      m.coverDataUrl = String(b.coverDataUrl); m.coverUrl = null;
+    }
+    m.updatedAt = Date.now(); m.updatedBy = mgr.id;
+    if (method === 'POST') db.materiais.push(m);
+    await saveDb();
+    return sendJson(res, method === 'POST' ? 201 : 200, { ok: true, material: materialPublic(m) });
+  }
+  if (method === 'DELETE' && /^\/api\/manager\/materiais\/[^/]+$/.test(pathname)) {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    ensureMateriais();
+    const mid = decodeURIComponent(pathname.split('/').pop());
+    const before = db.materiais.length;
+    db.materiais = db.materiais.filter(x => x.id !== mid);
+    if (db.materiais.length === before) return sendErr(res, 404, 'Material não encontrado.');
+    await saveDb();
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (method === 'GET' && pathname === '/api/manager/incidents') {
     const mgr = needRole(['manager']); if (!mgr) return;
     return sendJson(res, 200, { incidents:(db.incidents||[]).slice(-200).reverse(), privacyRequests:(db.privacyRequests||[]).slice(-200).reverse() });
@@ -8087,6 +8289,11 @@ async function handleApi(req, res, pathname, body) {
       else if (state === 'refunded') { primeUser.prime.paidUntil = Math.min(primeUser.prime.paidUntil || Date.now(), Date.now()); primeUser.prime.active = primeIsActive(primeUser); }
       await saveDb();
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (pay && pay.paymentLink && upsertContribuicaoPaga(pay)) {
+      await saveDb();
+      return sendJson(res, 200, { ok: true, contribuicao: true });
     }
     const order = pay && (db.orders.find(o => o.payment && o.payment.chargeId === pay.id)
       || (pay.externalReference ? findOrder(pay.externalReference) : null));
