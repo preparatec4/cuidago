@@ -7279,6 +7279,14 @@ function ensureMateriais() {
         createdAt: Date.now(), updatedAt: Date.now() });
     }
   }
+  // Bruno 2027-01-02: zerar downloads de teste p/ comecar divulgacao do zero.
+  // Uma vez so (flag), sem apagar ebooks nem contribuicoes.
+  if (db.materiaisDownloadsReset !== '2027-01-02-divulgacao') {
+    for (const m of db.materiais) { m.downloads = 0; m.lastDownloadAt = null; }
+    db.materiaisDownloadsReset = '2027-01-02-divulgacao';
+    db.materiaisDownloadsResetAt = Date.now();
+    try { const p = saveDb(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
   const guia = db.materiais.find(m => m.id === 'guia-familia');
   if (guia && /^Queda, remédio/.test(guia.description || '')) {
     guia.description = 'Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.';
@@ -7613,6 +7621,15 @@ async function handleApi(req, res, pathname, body) {
       totals: contribuicaoTotals(),
       downloadsTotal: db.materiais.reduce((a, m) => a + (m.downloads || 0), 0),
       pagamentoReal: pagamentoReal() });
+  }
+  if (method === 'POST' && pathname === '/api/manager/materiais/reset-downloads') {
+    const mgr = needRole(['manager']); if (!mgr) return;
+    ensureMateriais();
+    for (const m of db.materiais) { m.downloads = 0; m.lastDownloadAt = null; }
+    db.materiaisDownloadsResetAt = Date.now();
+    await saveDb();
+    return sendJson(res, 200, { ok: true, downloadsTotal: 0,
+      materiais: db.materiais.map(m => ({ id: m.id, downloads: 0 })) });
   }
   if (method === 'POST' && pathname === '/api/manager/materiais/sync-contribuicoes') {
     const mgr = needRole(['manager']); if (!mgr) return;
