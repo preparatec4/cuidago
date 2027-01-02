@@ -7185,7 +7185,7 @@ function ensureMateriais() {
     db.materiais.unshift({
       id: 'guia-familia',
       title: 'Guia da Família — 30 cuidados com idoso em casa',
-      description: 'Queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.',
+      description: 'Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.',
       fileName: 'guia-familia-30-cuidados.pdf',
       fileUrl: '/guia-familia-30-cuidados.pdf',
       coverUrl: '/guia-familia-capa.jpg',
@@ -7193,6 +7193,11 @@ function ensureMateriais() {
       valores: [9.9, 19.9, 29.9, 49.9],
       createdAt: Date.now(), updatedAt: Date.now(),
     });
+  }
+  const guia = db.materiais.find(m => m.id === 'guia-familia');
+  if (guia && /^Queda, remédio/.test(guia.description || '')) {
+    guia.description = 'Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta. Guia gratuito para quem cuida de idoso em casa ou no hospital, com checklist imprimível da rotina.';
+    guia.updatedAt = Date.now();
   }
   return db.materiais;
 }
