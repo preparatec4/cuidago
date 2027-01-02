@@ -13,43 +13,70 @@
 <meta property="og:image" content="https://cuidagoapp.com.br/guia-familia-capa.jpg">
 <meta name="theme-color" content="#0b3d91">
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#eef3fb;color:#16233a}
-.wrap{max-width:560px;margin:0 auto;padding:16px 16px 40px}
-.top{background:#0b3d91;color:#fff;border-radius:18px;padding:18px;text-align:center}
-.top b{font-size:20px}.top span{display:block;opacity:.9;font-size:14px;margin-top:4px}
-.card{background:#fff;border-radius:18px;padding:18px;margin-top:14px;box-shadow:0 2px 10px rgba(11,61,145,.08)}
-.cover{width:100%;border-radius:14px;display:block}
-h1{font-size:26px;line-height:1.15;margin:14px 0 8px;color:#0b3d91}
-h2{font-size:20px;color:#0b3d91;margin:0 0 8px}
-p{line-height:1.5;margin:8px 0}
-.free{display:inline-block;background:#d92323;color:#fff;font-weight:800;border-radius:999px;padding:5px 14px;font-size:14px}
-.btn{display:block;width:100%;text-align:center;border:0;border-radius:14px;padding:16px;font-size:18px;font-weight:800;cursor:pointer;text-decoration:none;margin-top:12px}
-.btn-download{background:#16a34a;color:#fff}
-.btn-blue{background:#0b3d91;color:#fff}
-.valores{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
-.valor{border:2px solid #0b3d91;background:#fff;color:#0b3d91;border-radius:14px;padding:14px;font-size:18px;font-weight:800;cursor:pointer}
-.valor.sel{background:#0b3d91;color:#fff}
-.custom{display:flex;gap:8px;margin-top:10px}
-.custom input{flex:1;font-size:17px;padding:13px;border:2px solid #c7d6ef;border-radius:12px;min-width:0}
-.small{font-size:13.5px;color:#4b5a72}
-.obrigado{background:#e8f7ee;border:2px solid #16a34a;border-radius:14px;padding:14px;margin-top:14px;font-weight:700}
-.erro{background:#fdecec;border:2px solid #d92323;border-radius:14px;padding:12px;margin-top:12px;display:none}
-ul{margin:8px 0;padding-left:20px;line-height:1.55}
-footer{text-align:center;margin-top:18px}
-footer a{color:#0b3d91;font-weight:700}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#14264a;background:linear-gradient(180deg,#071f4d 0,#0b3d91 340px,#dbe9ff 620px,#f4f8ff 100%);min-height:100vh}
+.wrap{max-width:580px;margin:0 auto;padding:18px 16px 44px}
+.top{display:flex;align-items:center;justify-content:space-between;color:#fff;padding:4px 4px 16px}
+.top b{font-size:19px;letter-spacing:.2px}.top span{font-size:12.5px;opacity:.85;display:block;margin-top:2px}
+.top .pill{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);padding:7px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+.hero{position:relative;border-radius:34px;overflow:hidden;box-shadow:0 24px 50px rgba(3,20,55,.45)}
+.hero img{width:100%;display:block;aspect-ratio:1/1;object-fit:cover}
+.hero .fade{position:absolute;inset:auto 0 0 0;padding:64px 22px 20px;background:linear-gradient(180deg,transparent,rgba(4,26,68,.88));color:#fff}
+.free{display:inline-block;background:linear-gradient(90deg,#e11d2e,#ff4757);color:#fff;font-weight:800;border-radius:999px;padding:7px 15px;font-size:13px;letter-spacing:.6px;box-shadow:0 8px 20px rgba(225,29,46,.45)}
+.hero h1{font-size:34px;line-height:1.08;margin:12px 0 6px;font-weight:900;text-shadow:0 2px 14px rgba(0,0,0,.35)}
+.hero p{margin:0;opacity:.94;font-size:16px;line-height:1.45}
+.card{background:rgba(255,255,255,.96);border-radius:30px;padding:24px 22px;margin-top:18px;box-shadow:0 18px 40px rgba(11,61,145,.16);border:1px solid rgba(255,255,255,.7)}
+h2{font-size:22px;color:#0b3d91;margin:0 0 8px;font-weight:900}
+p{line-height:1.55;margin:8px 0;font-size:16px}
+.capa-row{display:flex;gap:16px;align-items:center}
+.capa-row img{width:92px;border-radius:16px;box-shadow:0 10px 24px rgba(11,61,145,.28);transform:rotate(-3deg)}
+.capa-row .t{font-weight:900;color:#0b3d91;font-size:18px;line-height:1.25}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.chip{background:#eaf2ff;color:#0b3d91;border-radius:999px;padding:8px 13px;font-size:13.5px;font-weight:700}
+.btn{display:block;width:100%;text-align:center;border:0;border-radius:999px;padding:18px;font-size:18px;font-weight:900;cursor:pointer;text-decoration:none;margin-top:16px;transition:transform .15s}
+.btn:active{transform:scale(.98)}
+.btn-download{background:linear-gradient(90deg,#16a34a,#22c55e);color:#fff;box-shadow:0 14px 30px rgba(22,163,74,.4)}
+.btn-blue{background:linear-gradient(90deg,#0b3d91,#1463d8);color:#fff;box-shadow:0 14px 30px rgba(11,61,145,.35)}
+.valores{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+.valor{border:2px solid #c9dcff;background:#f4f8ff;color:#0b3d91;border-radius:999px;padding:16px;font-size:19px;font-weight:900;cursor:pointer;transition:all .15s}
+.valor.sel{background:linear-gradient(90deg,#0b3d91,#1463d8);color:#fff;border-color:transparent;box-shadow:0 12px 26px rgba(11,61,145,.35)}
+.custom{display:flex;gap:10px;margin-top:14px}
+.custom input{flex:1;font-size:17px;padding:15px 18px;border:2px solid #c9dcff;border-radius:999px;min-width:0;background:#fbfdff;outline:none}
+.custom input:focus{border-color:#1463d8}
+.small{font-size:13.5px;color:#4b5a72;line-height:1.5}
+.obrigado{background:#e8f7ee;border-radius:24px;padding:18px;margin-top:16px;font-weight:700;box-shadow:0 12px 28px rgba(22,163,74,.2)}
+.erro{background:#fdecec;border-radius:20px;padding:14px 16px;margin-top:14px;display:none;color:#8f1212;font-weight:600}
+ul{margin:10px 0;padding:0;list-style:none}
+ul li{padding:11px 14px 11px 42px;position:relative;background:#f4f8ff;border-radius:18px;margin-top:9px;line-height:1.45;font-size:15.5px}
+ul li:before{content:"✓";position:absolute;left:14px;top:9px;width:20px;height:20px;border-radius:50%;background:#16a34a;color:#fff;font-size:13px;font-weight:900;display:flex;align-items:center;justify-content:center}
+footer{text-align:center;margin-top:24px;color:#40577c}
+footer a{color:#0b3d91;font-weight:800}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="top"><b>Prepara Téc · CuidaGo</b><span>Cuidador de idosos em casa ou no hospital</span></div>
+  <div class="top"><div><b>Prepara Téc · CuidaGo</b><span>Cuidador de idosos em casa ou no hospital</span></div><div class="pill">27 páginas</div></div>
 
   <div class="obrigado" id="obrigado" style="display:none">❤️ Muito obrigado pela contribuição! Ela ajuda a manter este guia gratuito e a divulgar o CuidaGo para mais famílias. O guia é seu — baixe abaixo quando quiser.</div>
 
+  <div class="hero">
+    <img src="/guia-familia-hero.jpg" alt="Idosa sorrindo com a filha e a cuidadora em casa">
+    <div class="fade">
+      <span class="free">EBOOK GRATUITO</span>
+      <h1>Guia da Família</h1>
+      <p>30 cuidados com idoso em casa, explicados de um jeito simples para quem cuida.</p>
+    </div>
+  </div>
+
   <section class="card" id="material">
-    <span class="free">GRATUITO PARA A FAMÍLIA</span>
-    <h1 id="titulo">Guia da Família — 30 cuidados com idoso em casa</h1>
-    <img class="cover" id="capa" src="/guia-familia-capa.jpg" alt="Capa do Guia da Família">
-    <p id="descricao">Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta — com checklist imprimível da rotina.</p>
+    <div class="capa-row">
+      <img id="capa" src="/guia-familia-capa.jpg" alt="Capa do Guia da Família">
+      <div>
+        <div class="t" id="titulo">Guia da Família — 30 cuidados com idoso em casa</div>
+        <div class="chips"><span class="chip">📄 PDF</span><span class="chip">✅ Sem cadastro</span><span class="chip">🖨️ Checklist</span></div>
+      </div>
+    </div>
+    <p id="descricao" style="margin-top:16px">Edição expandida com 27 páginas: queda, remédio, banho, alimentação, hidratação, sono, pele, mobilidade, memória, demência e sinais de alerta — com checklist imprimível da rotina.</p>
     <ul>
       <li>Como deixar a casa segura e evitar queda</li>
       <li>Remédio na hora certa, sem esquecer nem repetir</li>
